@@ -59,8 +59,23 @@ and vegetables included, gets a pair of large googly eyes.
 | Outline carries identity | same outline, different colours | skirts, long hair, pointed ears, beards, hoods, helmets, spikes, scarf, hat |
 | Enemies are a face with feet | a furry ball with a tiny face | body that is mostly glare, loose shoes, burr shell |
 
+## Second pass: stance, faces, hands, paint
+
+After a side-by-side with the originals the stiff, doll-like look turned out to be the biggest gap, so:
+
+- **Stance.** Arms are two pieces with a bent elbow and can be posed per side; bodies take a slouch, a belly and a
+  wider stance. The carpenter slumps with his arms held off his body, the elder is bent over a staff, the guard
+  plants his feet, the ghoul hunches and reaches, the townswoman clasps her hands.
+- **Faces.** Cartoon eyes are a third larger, ringed, and sit higher. Storybook faces have larger eyes, a shaded
+  brow, cheeks that darken as they turn away, lips and a jaw shadow.
+- **Hands and feet.** Ocarina-style hands are mittens with a thumb, about the size of the face; shoes are wedges.
+  Feet turn outward.
+- **Paint.** Mario 64 style clothing is now truly flat colour (`flatcolor`). Garments carry painted light from the
+  front, dark creases below the belt and shadows under collar and belt. Armour is flat steel, not a rusty texture.
+
 ## What still differs
 
+- Poses are fixed per character. The originals move between authored idle, walk, talk and attack cycles.
 - Ours are rigid pieces even in the Ocarina recipe; there is no skinning, so elbows and knees do not bend.
 - Triangle counts run higher than the originals (480 to 820 against roughly 400), because closed ends are cheap to
   generate and nothing is hand-trimmed.

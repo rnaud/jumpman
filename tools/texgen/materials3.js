@@ -8,6 +8,8 @@ const NEW = {
   // ---- characters
   cloth: { label: 'Plain cloth', cat: 'Characters', A: [215, 0.7, 0.62], B: [215, 0.7, 0.3], bevel: 0.15, grain: 0.5,
     make(c) { const s = c.seed; return (u, v, o) => { const a = fbm(u, v, 3 * c.ax, 3 * c.ay, 3, s); o.h = a; o.t = 0.5 + (a - 0.5) * 0.3; o.m = 0; }; } },
+  flatcolor: { label: 'Flat colour (Mario 64 clothing)', cat: 'Characters', A: [0, 0.85, 0.85], B: [0, 0.85, 0.5], bevel: 0, grain: 0.05,
+    make() { return (u, v, o) => { o.h = 0.5; o.t = 0.56; o.m = 0; }; } }, // no texture to speak of: the run-time light does all the shading
   skin: { label: 'Skin', cat: 'Characters', A: [24, 0.3, 1], B: [15, 0.5, 0.5], bevel: 0.1, grain: 0.3, lum: 1.5,
     make(c) { const s = c.seed; return (u, v, o) => { const a = fbm(u, v, 2 * c.ax, 2 * c.ay, 2, s); o.h = 0.5; o.t = 0.52 + (a - 0.5) * 0.14; o.m = 0; }; } },
   fur: { label: 'Fur', cat: 'Characters', A: [28, 0.6, 0.5], B: [35, 0.5, 0.8], bevel: 0.6, grain: 1.4,
@@ -38,19 +40,20 @@ const NEW = {
         const x = Math.abs(u - 0.5), side = u < 0.5 ? -1 : 1; o.h = 0.5;
         skin(o, 0.56 - sstep(0.3, 0.5, x) * 0.1 - sstep(0.8, 1, v) * 0.1 + sstep(0.25, 0, v) * 0.03);
         if (kind === 0) {
-          const ex = (x - 0.17) / (0.105 * wide), ey = (v - 0.45) / 0.17, e = ex * ex + ey * ey, px = (x - 0.15) / 0.055, py = (v - 0.49) / 0.105, p = px * px + py * py;
-          if (e < 1) { white(o); if (p < 1) { ink(o); if (Math.hypot((u - 0.5) * side - 0.135 * side - 0.02, v - 0.43) < 0.026) white(o); } else if (e > 0.72 && v < 0.45) ink(o); }
-          else if (e < 1.35 && v < 0.4) ink(o);
-          const by = 0.2 + (mood - 0.5) * 0.3 * (0.2 - x); if (Math.abs(v - by) < 0.028 && x > 0.07 && x < 0.3) ink(o);
-          const my = 0.8 - (0.5 + smile) * 1.4 * (x * x - 0.015); if (Math.abs(v - my) < 0.022 && x < 0.17) ink(o); else if (smile > 0.55 && v > my && v < my + 0.07 - x * 0.35 && x < 0.13) hue(o, 0.3);
+          const ex = (x - 0.185) / (0.135 * wide), ey = (v - 0.43) / 0.215, e = ex * ex + ey * ey, px = (x - 0.16) / 0.07, py = (v - 0.48) / 0.135, p = px * px + py * py;
+          if (e < 1) { white(o); if (p < 1) { ink(o); if (Math.hypot(x - 0.185, v - 0.41) < 0.034) white(o); } else if (e > 0.8 || (e > 0.62 && v < 0.4)) ink(o); }
+          else if (e < 1.3 && v < 0.36) ink(o);
+          const by = 0.13 + (mood - 0.5) * 0.3 * (0.2 - x); if (Math.abs(v - by) < 0.03 && x > 0.07 && x < 0.33) ink(o);
+          const my = 0.83 - (0.5 + smile) * 1.4 * (x * x - 0.015); if (Math.abs(v - my) < 0.024 && x < 0.2) ink(o); else if (smile > 0.55 && v > my && v < my + 0.07 - x * 0.35 && x < 0.13) hue(o, 0.3);
           if (Math.hypot(x - 0.31, v - 0.68) < 0.07) o.t += 0.05;
         } else if (kind === 1) {
-          const cy = 0.47, ex = (x - 0.19) / (0.1 * wide), ey = (v - cy) / 0.058, e = ex * ex + ey * ey, ir = Math.hypot(x - 0.185, v - cy);
-          if (e < 1) { white(o); if (ir < 0.05) { hue(o, 0.5 + (cy - v) * 4); if (ir < 0.022) ink(o); if (Math.hypot(x - 0.2, v - cy + 0.02) < 0.014) white(o); } }
-          const lid = cy - 0.06 * Math.sqrt(Math.max(0, 1 - ex * ex)); if (Math.abs(ex) < 1.15 && v > lid - 0.03 && v < lid + 0.008) ink(o);
-          const by = 0.33 - 0.5 * (mood - 0.3) * (x - 0.19) - 0.9 * (x - 0.19) * (x - 0.19); if (Math.abs(v - by) < 0.016 && x > 0.08 && x < 0.31) ink(o);
+          const cy = 0.46, ex = (x - 0.19) / (0.115 * wide), ey = (v - cy) / 0.082, e = ex * ex + ey * ey, ir = Math.hypot(x - 0.185, v - cy - 0.005);
+          o.t -= sstep(0.16, 0.0, Math.abs(v - 0.36)) * 0.07 * sstep(0.02, 0.1, x) + sstep(0.32, 0.5, x) * 0.08 + sstep(0.86, 1, v) * 0.1; // brow shadow, cheek turning away, under the jaw
+          if (e < 1) { white(o); if (v > cy + 0.05) o.t = 0.75; if (ir < 0.066) { hue(o, 0.55 + (cy - v) * 5); if (ir < 0.03) ink(o); if (Math.hypot(x - 0.205, v - cy + 0.03) < 0.02) white(o); } }
+          const lid = cy - 0.085 * Math.sqrt(Math.max(0, 1 - ex * ex)); if (Math.abs(ex) < 1.18 && v > lid - 0.034 && v < lid + 0.01) ink(o); else if (e > 1 && e < 1.5 && v > cy + 0.03) o.t -= 0.07;
+          const by = 0.33 - 0.5 * (mood - 0.3) * (x - 0.19) - 0.9 * (x - 0.19) * (x - 0.19); if (Math.abs(v - by + 0.03) < 0.022 && x > 0.07 && x < 0.33) ink(o);
           if (u - 0.5 > 0.005 && u - 0.5 < 0.04 && v > 0.5 && v < 0.68) o.t -= 0.09; if (Math.abs(v - 0.69) < 0.012 && x < 0.045) o.t -= 0.16;
-          const my = 0.81 - (smile - 0.3) * 1.6 * x * x; if (Math.abs(v - my) < 0.014 && x < 0.1) ink(o); else if (v > my && v < my + 0.04 && x < 0.07) o.t -= 0.08;
+          const my = 0.81 - (smile - 0.3) * 1.6 * x * x; if (Math.abs(v - my) < 0.016 && x < 0.11) ink(o); else if (v > my && v < my + 0.05 && x < 0.085) { hue(o, 0.1); o.k = 0; o.t -= 0.2; } else if (v < my && v > my - 0.03 && x < 0.07) o.t -= 0.1;
           if (Math.hypot(x - 0.3, v - 0.66) < 0.07) o.t += 0.04;
         } else {
           const brow = 0.26 + (0.36 - x) * 0.62, ex = (x - 0.2) / 0.145, ey = (v - 0.46) / 0.17, e = ex * ex + ey * ey, p = Math.hypot((x - 0.15) / 0.05, (v - 0.5) / 0.075);
@@ -67,7 +70,8 @@ const NEW = {
     make(c) {
       const s = c.seed, belt = hash(4, 1, s) < 0.6, motif = Math.floor(hash(4, 2, s) * 4), n = cnt(6, c.sx), placket = hash(4, 3, s) < 0.4;
       return (u, v, o) => {
-        const f = fbm(u, v * 0.3, 5 * c.ax, 1, 2, s); o.h = f; o.t = 0.52 + (f - 0.5) * 0.4 - sstep(0.5, 1, v) * 0.06; o.m = 0; o.k = 0;
+        const f = fbm(u, v * 0.3, 5 * c.ax, 1, 2, s), crease = Math.abs(fract(u * 5 * c.ax + (f - 0.5) * 0.9) - 0.5), lit = 0.09 * Math.cos((u - 0.5) * TAU); // painted light from the front, dark creases below the belt, shadow under collar and belt
+        o.h = f; o.t = 0.52 + (f - 0.5) * 0.3 + lit - sstep(0.5, 1, v) * 0.06 - (v > 0.47 ? sstep(0.09, 0.0, crease) * 0.2 * sstep(0.47, 0.7, v) : 0) - sstep(0.16, 0.06, v) * 0.12 - sstep(0.56, 0.475, v) * (v > 0.475 ? 0.14 : 0) + sstep(0.2, 0.32, v) * sstep(0.42, 0.3, v) * 0.07 * Math.max(0, Math.cos((u - 0.5) * TAU)); o.m = 0; o.k = 0;
         if (v > 0.9 || v < 0.06) { o.m = 1; o.t = 0.55 + (f - 0.5) * 0.2; } else if (v > 0.87) o.t = 0.22;
         if (belt && Math.abs(v - 0.44) < 0.035) { o.k = 1; o.t = 0.5; if (Math.abs(u - 0.5) < 0.035) { o.k = 0; o.m = 1; o.t = 0.8; } }
         else if (placket && Math.abs(u - 0.5) < 0.012 && v < 0.44) o.t = 0.25;
