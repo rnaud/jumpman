@@ -139,21 +139,26 @@ const NEW = {
         }
       };
     } },
-  garment: { label: 'Garment (folds, trim, motif)', cat: 'Characters', A: [150, 0.45, 0.5], B: [42, 0.5, 0.85], C: [20, 0.6, 0.35], bevel: 0.2, grain: 0.6, tileV: false,
-    // One wrap of the body: collar at the top, hem band at the bottom, an optional belt and a row of motifs, as on the
-    // 16- and 32-texel clothing textures of Ocarina's townsfolk. seed picks belt and motif.
+  garment: { label: 'Clothing (one colour, graded; stripes or a hem band)', cat: 'Characters', A: [150, 0.45, 0.5], B: [42, 0.5, 0.85], bevel: 0, grain: 0.12, tileV: false,
+    // What Ocarina's townsfolk wear, read from their textures with the right wrap modes: an 8- or 16-texel swatch of one
+    // colour, lighter at the top and darker at the bottom, clamped up and down, and nothing else. No folds, belts or collars
+    // painted in: those are separate pieces of the model. kind 1 adds vertical bars; kind 2 a band with a motif along the
+    // bottom edge, as on a skirt's hem (seed picks the motif); kind 3 two plain lines along the bottom.
     make(c) {
-      const s = c.seed, belt = hash(4, 1, s) < 0.6, motif = Math.floor(hash(4, 2, s) * 4), n = cnt(6, c.sx), placket = hash(4, 3, s) < 0.4;
+      const s = c.seed, kind = c.kind || 0, n = cnt(4, c.sx), motif = Math.floor(hash(4, 2, s) * 3);
       return (u, v, o) => {
-        const f = fbm(u, v * 0.3, 5 * c.ax, 1, 2, s), crease = Math.abs(fract(u * 5 * c.ax + (f - 0.5) * 0.9) - 0.5), lit = 0.09 * Math.cos((u - 0.5) * TAU); // painted light from the front, dark creases below the belt, shadow under collar and belt
-        o.h = f; o.t = 0.52 + (f - 0.5) * 0.3 + lit - sstep(0.5, 1, v) * 0.06 - (v > 0.47 ? sstep(0.09, 0.0, crease) * 0.2 * sstep(0.47, 0.7, v) : 0) - sstep(0.16, 0.06, v) * 0.12 - sstep(0.56, 0.475, v) * (v > 0.475 ? 0.14 : 0) + sstep(0.2, 0.32, v) * sstep(0.42, 0.3, v) * 0.07 * Math.max(0, Math.cos((u - 0.5) * TAU)); o.m = 0; o.k = 0;
-        if (v > 0.9 || v < 0.06) { o.m = 1; o.t = 0.55 + (f - 0.5) * 0.2; } else if (v > 0.87) o.t = 0.22;
-        if (belt && Math.abs(v - 0.44) < 0.035) { o.k = 1; o.t = 0.5; if (Math.abs(u - 0.5) < 0.035) { o.k = 0; o.m = 1; o.t = 0.8; } }
-        else if (placket && Math.abs(u - 0.5) < 0.012 && v < 0.44) o.t = 0.25;
-        if (v > 0.6 && v < 0.84) {
-          const cu = fract(u * n) - 0.5, cv = (v - 0.72) / 0.12;
-          if (motif === 1 && Math.hypot(cu, cv * 0.5) < 0.25) { o.k = 1; o.t = 0.55; } else if (motif === 2 && Math.abs(cu) + Math.abs(cv) * 0.5 < 0.32) { o.m = 1; o.t = 0.6; } else if (motif === 3 && (Math.abs(cv) > 0.7 || Math.abs(cu) < 0.1)) { o.k = 1; o.t = 0.5; }
-        } else if (motif === 0 && Math.abs(fract(u * n) - 0.5) < 0.08 && v > 0.06 && v < 0.87) o.t -= 0.12;
+        o.h = 0.5; o.m = 0; o.t = 0.6 - 0.17 * v;
+        const trim = () => { o.m = 1; o.t = 0.55; };
+        if (kind === 1) { if (Math.abs(fract(u * n * 1.5) - 0.5) < 0.11) trim(); }
+        else if (kind === 2 && v > 0.66) {
+          const cu = fract(u * n), cv = (v - 0.7) / 0.22; // the band: a line, a motif, a line
+          if (v > 0.94 && v < 0.975) trim();
+          else if (cv > 0 && cv < 1) {
+            if (motif === 0) { if (Math.abs(cv - 0.5 - 0.3 * Math.sin(cu * TAU)) < 0.14) trim(); } // a wave
+            else if (motif === 1) { const x = Math.abs(cu - 0.5); if ((cv > 0.38 && cv < 0.62 && x < 0.36) || (x < 0.09 && cv > 0.1 && cv < 0.9) || ((cv < 0.2 || cv > 0.8) && x < 0.22)) trim(); } // a square knot
+            else if (Math.abs(cu - 0.5) + Math.abs(cv - 0.5) * 0.6 < 0.28) trim(); // lozenges
+          }
+        } else if (kind === 3 && ((v > 0.8 && v < 0.85) || (v > 0.91 && v < 0.96))) trim();
       };
     } },
   // ---- remaining world surfaces

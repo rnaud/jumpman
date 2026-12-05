@@ -185,6 +185,7 @@ function folk(o0) {
     parts.push({ slot: S.body, geometry: loft([[hipY - F(0.03), 0.01, 0.01, 0], [hipY, pw / 2, pd / 2, 0], [y(0.38), ww / 2 + belly * 0.4, wd / 2 + belly * 0.5, lz(y(0.38)) + belly * 0.7], [y(0.74), Math.max(cw / 2, shX + ua0 * 0.2), cd / 2 + bust, lz(y(0.74)) + cd * 0.06 + bust], [y(0.94), shX + ua0 * 0.75, Math.max(cd * 0.38, ua0 * 1.2), sz], [y(1) + ua0 * 0.55, shX * 0.6 + F(0.01), Math.max(cd * 0.3, ua0), sz], [y(1) + ua0 * 0.55 + F(0.03), F(0.042), F(0.042), sz], [y(1) + ua0 * 0.55 + F(0.045), 0.01, 0.01, sz]], 6) }); // the shoulder ring reaches over both arm joints, so the arms grow out of the trunk
     parts.push({ slot: S.skin, geometry: loft([[shY + ua0 * 0.4, F(0.033), F(0.036), sz], [neckY + F(0.035), F(0.03), F(0.033), hz - F(0.01)]], 5) });
     parts.push({ slot: 7, geometry: loft([[shY + ua0 * 0.5, F(0.06), F(0.058), sz + F(0.004)], [shY + ua0 * 0.55 + F(0.04), F(0.04), F(0.045), sz]], 5) }); // collar
+    if (o.belt) parts.push({ slot: 7, geometry: loft([[y(0.33), ww * 0.58 + belly * 0.4, wd * 0.59 + belly * 0.5, lz(y(0.38)) + belly * 0.7], [y(0.43), ww * 0.58 + belly * 0.4, wd * 0.59 + belly * 0.5, lz(y(0.38)) + belly * 0.7]], 6) }); // belt: its own ring of 12 triangles, not paint
     if (o.skirt != null) { const hem = F(o.skirt), [hx, hdp] = o.hem.map(F); parts.push({ slot: S.legs, geometry: loft([[hem, hx / 2, hdp / 2, -F(0.01), 0, 0.07], [hem + (hipY - hem) * 0.45, hx * 0.43, hdp * 0.43, 0, 0, 0.05], [hipY, pw * 0.55, pd * 0.57, 0, 0, 0.015], [y(0.36), ww * 0.53 + belly * 0.4, wd * 0.54 + belly * 0.5, lz(y(0.36)) + belly * 0.7], [y(0.4), 0.01, 0.01, lz(y(0.4))]], 8) }); }
     else parts.push({ slot: S.legs, geometry: loft([[hipY - F(0.06), 0.01], [hipY - F(0.04), pw * 0.5, pd * 0.5], [y(0.1), pw * 0.53, pd * 0.54], [y(0.3), ww * 0.54 + belly * 0.4, wd * 0.56 + belly * 0.5, belly * 0.7], [y(0.33), 0.01, 0.01, belly * 0.7]], 6) });
     if (o.eye != null) { const [skin, eyes, mouth] = faceParts(hw, hs, hd, chin, true); parts.push({ ...head, slot: S.face, geometry: at(skin, 0, hc, hz) }, { ...head, slot: o.eye + 1, geometry: at(mouth, 0, hc, hz) }); for (const e of eyes) parts.push({ ...head, slot: o.eye, geometry: at(e, 0, hc, hz) }); }
@@ -221,11 +222,12 @@ function folk(o0) {
  *  c: [main, second, trim] colours. */
 export const OUTFITS = {
   work: { label: 'Work clothes', c: [[0.95, 0.8, 0.45], [0.86, 0.84, 0.8], [0.2, 0.32, 0.7]], folk: { skirt: null, sleeves: false, socks: true, puff: false }, toon: { pants: true } },
-  tunic: { label: 'Tunic and leggings', c: [[0.25, 0.55, 0.25], [0.9, 0.88, 0.8], [0.5, 0.3, 0.12]], folk: { skirt: 0.4, hem: [0.24, 0.2], sleeves: true, socks: false, puff: false }, toon: { pants: true } },
-  dress: { label: 'Dress', c: [[0.55, 0.25, 0.2], [0.2, 0.42, 0.36], [0.92, 0.88, 0.75]], folk: { skirt: 0.17, hem: [0.26, 0.27], sleeves: true, puff: true }, toon: { pants: false } },
-  robe: { label: 'Robe', c: [[0.42, 0.3, 0.52], [0.42, 0.3, 0.52], [0.85, 0.75, 0.4]], folk: { skirt: 0.03, hem: [0.36, 0.34], sleeves: true, puff: false }, toon: { pants: false } },
+  tunic: { label: 'Tunic', c: [[0.25, 0.55, 0.25], [0.25, 0.55, 0.25], [0.5, 0.3, 0.12]], hem: 3, folk: { skirt: 0.36, hem: [0.24, 0.2], sleeves: true, socks: false, puff: false, belt: true }, toon: { pants: true } },
+  dress: { label: 'Dress', c: [[0.55, 0.25, 0.2], [0.2, 0.42, 0.36], [0.92, 0.88, 0.75]], hem: 2, folk: { skirt: 0.17, hem: [0.26, 0.27], sleeves: true, puff: true }, toon: { pants: false } },
+  robe: { label: 'Robe', c: [[0.42, 0.3, 0.52], [0.42, 0.3, 0.52], [0.85, 0.75, 0.4]], hem: 2, folk: { skirt: 0.03, hem: [0.36, 0.34], sleeves: true, puff: false }, toon: { pants: false } },
   armour: { label: 'Armour', plain: true, c: [[0.62, 0.66, 0.72], [0.42, 0.45, 0.52], [0.85, 0.7, 0.2]], folk: { skirt: null, sleeves: true, socks: false, puff: false }, toon: { pants: true } },
   overalls: { label: 'Shirt and overalls', plain: true, c: [[0.85, 0.15, 0.1], [0.16, 0.18, 0.62], [1, 0.8, 0.1]], folk: { skirt: null, sleeves: true, socks: false, puff: false }, toon: { pants: true } },
+  sailor: { label: 'Striped shirt and trousers', bars: true, c: [[0.95, 0.95, 0.9], [0.2, 0.25, 0.5], [0.2, 0.3, 0.65]], folk: { skirt: null, sleeves: true, socks: false, puff: false, belt: true }, toon: { pants: true } },
   rags: { label: 'Rags', c: [[0.4, 0.34, 0.26], [0.3, 0.26, 0.2], [0.2, 0.16, 0.12]], folk: { skirt: 0.36, hem: [0.2, 0.17], sleeves: false, puff: false }, toon: { pants: false } },
 };
 const own = [['-', "The character's own"]];
@@ -249,18 +251,19 @@ export function restyle(c, k) {
   if (k.eyes != null) slots[e].kind = +k.eyes;
   if (k.mouth != null) slots[e + 1].kind = +k.mouth;
   const fit = OUTFITS[k.outfit];
-  if (fit) { const [a, b, t] = fit.c, toon = c.label.includes('Mario'), seed = slots[S.body].seed || 1;
-    slots[S.body] = toon || fit.plain ? flat(a) : wear(seed, a, t, b); slots[S.legs] = toon || fit.plain ? flat(b) : fit.folk.skirt != null ? wear(seed + 1, b, t, a) : plain(b);
+  if (fit) { const [a, b, t] = fit.c, toon = c.label.includes('Mario'), seed = slots[S.legs].seed || 1;
+    slots[S.body] = toon || fit.plain ? flat(a) : wear(a, fit.bars ? 1 : 0, t); slots[S.legs] = toon || fit.plain ? flat(b) : fit.hem ? wear(b, fit.hem, t, seed) : wear(b);
     slots[S.feet] = flat(t.map((v) => v * 0.6)); if (slots[7] && !toon) slots[7] = flat(t); }
   if (k.mainColor) slots[S.body].colorA = k.mainColor;
   if (k.secondColor) slots[S.legs].colorA = k.secondColor;
-  if (k.trimColor) { if (slots[7]) slots[7].colorA = k.trimColor; if (slots[S.body].material === 'garment') slots[S.body].colorB = k.trimColor; }
+  if (k.trimColor) { if (slots[7]) slots[7].colorA = k.trimColor; for (const i of [S.body, S.legs]) if (slots[i].kind && slots[i].material === 'garment') slots[i].colorB = k.trimColor; }
   return slots;
 }
 const SKIN = [0.98, 0.78, 0.6], face = (seed, skin = SKIN, eyes) => ({ material: 'visage', seed, colorA: skin, ...(eyes ? { colorC: eyes } : {}) });
 /** The three face textures of a figure: head skin, eye, mouth. kind 0 cartoon, 1 storybook, 2 enemy. Use as slot 3 and the last two slots. */
 const faces = (seed, kind, skin = SKIN, iris) => { const c = { seed, kind, colorA: skin, ...(iris ? { colorC: iris } : {}) }; return [{ material: 'faceskin', ...c }, { material: 'eye', ...c }, { material: 'mouth', ...c }]; };
-const plain = (c) => tint('cloth', c), flat = (c) => tint('flatcolor', c), wear = (seed, a, b, c) => ({ material: 'garment', seed, colorA: a, colorB: b, colorC: c });
+/** Clothing as the townsfolk wear it: one graded colour. kind 1 vertical bars, 2 a motif band along the hem, 3 two lines along the hem, in colour b. */
+const wear = (a, kind = 0, b, seed = 1) => ({ material: 'garment', colorA: a, ...(kind ? { kind, colorB: b, seed } : {}), ...(kind === 2 ? { w: 64, h: 64 } : {}) }), plain = (c) => wear(c), flat = (c) => tint('flatcolor', c);
 const armOf = (d, s) => ({ pivot: [s * (d.sw * 0.47 + d.ar * 0.4), d.L + d.T * 0.9, d.sz || 0], anim: swing(s > 0 ? 0 : Math.PI, 0.55) });
 
 export const CHARACTERS = {
@@ -276,22 +279,22 @@ export const CHARACTERS = {
         parts.push({ ...d.head, slot: S.hair, geometry: at(loft([[d.hs * 0.12, d.hw * 0.66, d.hd * 0.66], [d.hs * 0.2, d.hw * 0.7, d.hd * 0.7], [d.hs * 0.45, d.hw * 0.5, d.hd * 0.5], [d.hs * 0.6, d.hw * 0.2, d.hd * 0.2], [d.hs * 0.64, 0.01]], 8), 0, d.hc, 0) });
         parts.push({ ...d.head, slot: S.hair, geometry: place(spike(d.hs * 0.07, d.hs * 0.34, 4), 0, d.hc + d.hs * 0.58, 0, 0.5) });
       } }) },
-  villager: { label: 'Carpenter (Ocarina recipe)', character: true, slots: [wear(2, [0.95, 0.8, 0.45], [0.2, 0.35, 0.7], [0.75, 0.45, 0.2]), plain([0.86, 0.84, 0.8]), tint('skin', [0.93, 0.78, 0.5]), face(1, [0.93, 0.78, 0.5], [0.3, 0.3, 0.2]), tint('fur', [0.2, 0.12, 0.06]), flat([0.15, 0.25, 0.62]), tint('skin', [0.93, 0.78, 0.5]), flat([0.2, 0.32, 0.7])],
+  villager: { label: 'Carpenter (Ocarina recipe)', character: true, slots: [wear([0.95, 0.8, 0.45]), plain([0.86, 0.84, 0.8]), tint('skin', [0.93, 0.78, 0.5]), face(1, [0.93, 0.78, 0.5], [0.3, 0.3, 0.2]), tint('fur', [0.2, 0.12, 0.06]), flat([0.15, 0.25, 0.62]), tint('skin', [0.93, 0.78, 0.5]), flat([0.2, 0.32, 0.7])],
     // measured from the game's carpenter: a chest deeper than it is wide, arms as thick as the neck is long, hands two thirds of a head, baggy thighs over thin shins, long flat shoes
     build: folk({ h: 1.45, neck: 0.775, shoulderY: 0.69, shoulderX: 0.15, hipY: 0.44, kneeY: 0.23, chest: [0.29, 0.3], waist: [0.29, 0.3], hips: [0.31, 0.31], belly: 0.8, slouch: 1, headW: 0.19, headD: 0.2, chin: 1,
       arm: [0.11, 0.095], armLen: [0.19, 0.14], hand: [0.13, 0.12], thigh: 0.17, knee: 0.1, shin: 0.07, legX: 0.1, foot: [0.24, 0.12], hair: 'short', sleeves: false, socks: true, arms: { lean: 0.3, bend: 0.55, fwd: 0.15 },
       facial: 'moustache', extras(parts, d) {
         parts.push({ slot: 7, geometry: loft([[d.y(0.3), d.pw * 0.5, d.pd * 0.55, d.F(0.03)], [d.y(1.0), d.shX * 0.9, d.cd * 0.42, d.sz + d.F(0.01)], [d.y(1.02), 0.01, 0.01, d.sz]], 8).scale(0.5, 1, 1.04).translate(d.shX * 0.45, 0, 0) }); } }) }, // sash over one shoulder
-  woman: { label: 'Townswoman (Ocarina recipe)', character: true, slots: [wear(5, [0.55, 0.25, 0.2], [0.92, 0.88, 0.75], [0.2, 0.3, 0.25]), wear(1, [0.2, 0.42, 0.36], [0.85, 0.8, 0.6], [0.9, 0.85, 0.6]), tint('skin', SKIN), face(4, SKIN, [0.2, 0.35, 0.75]), tint('fur', [0.72, 0.28, 0.1]), plain([0.35, 0.18, 0.1]), tint('skin', SKIN), flat([0.92, 0.88, 0.75])],
+  woman: { label: 'Townswoman (Ocarina recipe)', character: true, slots: [wear([0.55, 0.25, 0.2]), wear([0.2, 0.42, 0.36], 2, [0.85, 0.8, 0.6], 1), tint('skin', SKIN), face(4, SKIN, [0.2, 0.35, 0.75]), tint('fur', [0.72, 0.28, 0.1]), plain([0.35, 0.18, 0.1]), tint('skin', SKIN), flat([0.92, 0.88, 0.75])],
     // measured from the game's townswoman: head a fifth of the height and wider than the ribcage, legs over half, a bell of a skirt, arms folded
     build: folk({ h: 1.42, neck: 0.8, shoulderY: 0.715, shoulderX: 0.08, hipY: 0.55, kneeY: 0.31, chest: [0.14, 0.14], waist: [0.105, 0.1], hips: [0.17, 0.15], bust: 1, headW: 0.16, headD: 0.18,
       arm: [0.048, 0.04], armLen: [0.15, 0.12], hand: [0.055, 0.075], thigh: 0.05, shin: 0.045, foot: [0.15, 0.048], skirt: 0.17, hem: [0.26, 0.27], hair: 'long', ears: 'point', puff: true, arms: { lean: -0.1, bend: 1.35, fwd: 0.2 } }) },
-  elder: { label: 'Elder (Ocarina recipe)', character: true, slots: [wear(3, [0.42, 0.3, 0.52], [0.85, 0.75, 0.4], [0.85, 0.75, 0.4]), wear(7, [0.42, 0.3, 0.52], [0.85, 0.75, 0.4], [0.3, 0.2, 0.4]), tint('skin', [0.9, 0.72, 0.58]), face(7, [0.9, 0.72, 0.58], [0.3, 0.3, 0.35]), tint('fur', [0.88, 0.88, 0.85]), plain([0.3, 0.2, 0.12]), tint('skin', [0.9, 0.72, 0.58]), flat([0.85, 0.75, 0.4]), tint('woodgrain', [0.5, 0.33, 0.16])],
+  elder: { label: 'Elder (Ocarina recipe)', character: true, slots: [wear([0.42, 0.3, 0.52]), wear([0.42, 0.3, 0.52], 2, [0.85, 0.75, 0.4], 3), tint('skin', [0.9, 0.72, 0.58]), face(7, [0.9, 0.72, 0.58], [0.3, 0.3, 0.35]), tint('fur', [0.88, 0.88, 0.85]), plain([0.3, 0.2, 0.12]), tint('skin', [0.9, 0.72, 0.58]), flat([0.85, 0.75, 0.4]), tint('woodgrain', [0.5, 0.33, 0.16])],
     // small, big-headed, bent over a staff, robe to the floor
     build: folk({ h: 1.15, neck: 0.74, shoulderY: 0.66, shoulderX: 0.1, hipY: 0.42, kneeY: 0.24, chest: [0.2, 0.2], waist: [0.19, 0.19], hips: [0.22, 0.2], slouch: 1.6, headW: 0.2, headD: 0.22, arm: [0.06, 0.055], armLen: [0.16, 0.13], hand: [0.075, 0.09],
       skirt: 0.03, hem: [0.36, 0.34], foot: [0.17, 0.07], hair: 'bun', beard: 0.8, armR: { lean: 0.3, bend: 1.3, fwd: 0.45 }, armL: { lean: 0.15, bend: 0.8, fwd: -0.35 },
       extras(parts, d) { const x = d.shX + d.F(0.1), z = d.sz + d.F(0.22); parts.push({ slot: 8, geometry: at(cyl(0.02, 0.026, d.H * 1.05, 4, 1, 1), x, d.H * 0.525, z) }); parts.push({ slot: 8, geometry: at(ball(0.055, 0.055, 0.055, 5, 3), x, d.H * 1.07, z) }); } }) },
-  knight: { label: 'Guard (Ocarina recipe)', character: true, slots: [flat([0.62, 0.66, 0.72]), flat([0.42, 0.45, 0.52]), tint('skin', SKIN), face(10, SKIN, [0.3, 0.25, 0.2]), flat([0.72, 0.75, 0.8]), flat([0.2, 0.2, 0.24]), tint('cloth', [0.4, 0.3, 0.2]), flat([0.85, 0.7, 0.2]), wear(4, [0.72, 0.1, 0.1], [0.9, 0.75, 0.2], [0.9, 0.75, 0.2]), 'diamonds', tint('woodgrain', [0.5, 0.33, 0.16])],
+  knight: { label: 'Guard (Ocarina recipe)', character: true, slots: [flat([0.62, 0.66, 0.72]), flat([0.42, 0.45, 0.52]), tint('skin', SKIN), face(10, SKIN, [0.3, 0.25, 0.2]), flat([0.72, 0.75, 0.8]), flat([0.2, 0.2, 0.24]), wear([0.4, 0.3, 0.2]), flat([0.85, 0.7, 0.2]), wear([0.72, 0.1, 0.1], 3, [0.9, 0.75, 0.2]), 'diamonds', tint('woodgrain', [0.5, 0.33, 0.16])],
     // broad, planted, chest out, spear arm bent
     build: folk({ h: 1.6, neck: 0.815, shoulderY: 0.73, shoulderX: 0.13, hipY: 0.5, kneeY: 0.28, chest: [0.26, 0.21], waist: [0.19, 0.16], hips: [0.2, 0.17], headW: 0.15, headD: 0.17, chin: 0.9, arm: [0.085, 0.075], armLen: [0.18, 0.14], hand: [0.085, 0.09],
       thigh: 0.1, shin: 0.085, legX: 0.065, foot: [0.19, 0.085], hair: 'helmet', armR: { lean: 0.3, bend: 1.15, fwd: 0.1 }, armL: { lean: 0.35, bend: 0.95, fwd: 0.2 },
@@ -303,7 +306,7 @@ export const CHARACTERS = {
         parts.push({ slot: 10, geometry: at(cyl(0.016, 0.016, d.H * 1.2, 4, 1, 1), x, d.H * 0.6, z) }); parts.push({ slot: 4, geometry: at(spike(0.045, 0.2, 4), x, d.H * 1.2, z) }); // spear, planted
         parts.push({ slot: 9, geometry: place(cyl(d.F(0.13), d.F(0.13), 0.04, 8, 1, 1), -d.shX - d.F(0.1), d.hipY + d.F(0.1), d.F(0.1), Math.PI / 2, 0).rotateY(0.5) }); // round shield
       } }) },
-  ghoul: { label: 'Ghoul enemy (Ocarina recipe)', character: true, enemy: true, slots: [tint('skin', [0.7, 0.72, 0.62]), wear(6, [0.3, 0.26, 0.2], [0.18, 0.15, 0.12], [0.3, 0.1, 0.1]), tint('skin', [0.7, 0.72, 0.62]), face(2, [0.7, 0.72, 0.62]), tint('fur', [0.2, 0.2, 0.2]), tint('skin', [0.62, 0.64, 0.55]), tint('skin', [0.62, 0.64, 0.55]), tint('skin', [0.6, 0.62, 0.53])],
+  ghoul: { label: 'Ghoul enemy (Ocarina recipe)', character: true, enemy: true, slots: [tint('skin', [0.7, 0.72, 0.62]), wear([0.3, 0.26, 0.2]), tint('skin', [0.7, 0.72, 0.62]), face(2, [0.7, 0.72, 0.62]), tint('fur', [0.2, 0.2, 0.2]), tint('skin', [0.62, 0.64, 0.55]), tint('skin', [0.62, 0.64, 0.55]), tint('skin', [0.6, 0.62, 0.53])],
     // measured from the game's undead: wide flat ribcage on a pinched waist, head hung forward of the chest, stick limbs, long hands
     build: folk({ h: 1.5, neck: 0.78, shoulderY: 0.74, shoulderX: 0.135, hipY: 0.52, kneeY: 0.27, chest: [0.27, 0.15], waist: [0.14, 0.11], hips: [0.17, 0.13], slouch: 2.6, headW: 0.16, headD: 0.2, chin: 0.5,
       arm: [0.06, 0.05], armLen: [0.19, 0.19], hand: [0.07, 0.13], thigh: 0.085, shin: 0.05, legX: 0.05, foot: [0.17, 0.075], skirt: 0.4, hem: [0.2, 0.17], hair: false, sleeves: false, arms: { lean: 0.15, bend: 0.5, fwd: 0.55 } }) },

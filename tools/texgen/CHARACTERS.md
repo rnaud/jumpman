@@ -55,7 +55,7 @@ and vegetables included, gets a pair of large googly eyes.
 | Face painted into the head, eyes filling it | a small decal floating in front of a ball | head is one shape whose own texture carries the face (`visage`) |
 | Irregular lofted shapes | spheres and lathe-turned tubes | everything lofted from cross-sections with front/back differences |
 | Two distinct builds | one average body for everyone | `toon` (Mario 64) and `folk` (Ocarina) builders |
-| Flat colour or painted clothing | noisy cloth on every part | flat colour for `toon`; `garment` texture with hem, belt, motif for `folk` |
+| Flat colour or painted clothing | noisy cloth on every part | flat colour for `toon`; one graded colour for `folk` (see the seventh pass: the first `garment` was wrong) |
 | Outline carries identity | same outline, different colours | skirts, long hair, pointed ears, beards, hoods, helmets, spikes, scarf, hat |
 | Enemies are a face with feet | a furry ball with a tiny face | body that is mostly glare, loose shoes, burr shell |
 
@@ -70,8 +70,8 @@ After a side-by-side with the originals the stiff, doll-like look turned out to 
   brow, cheeks that darken as they turn away, lips and a jaw shadow.
 - **Hands and feet.** Ocarina-style hands are mittens with a thumb, about the size of the face; shoes are wedges.
   Feet turn outward.
-- **Paint.** Mario 64 style clothing is now truly flat colour (`flatcolor`). Garments carry painted light from the
-  front, dark creases below the belt and shadows under collar and belt. Armour is flat steel, not a rusty texture.
+- **Paint.** Mario 64 style clothing is now truly flat colour (`flatcolor`). (Garments then carried painted light, creases, collar and
+  belt: that was a mistake, undone in the seventh pass.) Armour is flat steel, not a rusty texture.
 
 ## Third pass: proportions measured bone by bone
 
@@ -199,6 +199,33 @@ shape, `restyle(character, tweaks)` for the textures):
   built (skirt or trousers, sleeves) and what it is painted with, plus its main, second and trim colours
 
 A link can carry all of it: `#asset=woman&shape=outfit:robe,hair:hood,skinColor:8cbf80,eyes:2`.
+
+## Seventh pass: clothing textures
+
+The first `garment` texture painted a collar, a belt, a row of motifs, a hem, creases and a front light into one
+image and wrapped it round the trunk, the arms and the skirt alike. That came from reading the originals' clothing
+through the renderer bug fixed in the fifth pass: with every texture tiled instead of clamped or mirrored, small
+swatches repeated into busy bands that are not there. It showed on our figures as blotches on sleeves and shoulders
+and motifs across the middle of skirts.
+
+Read again with the right wrap modes, the townsfolk's clothing textures are:
+
+- **Tiny and nearly plain.** 8x8, 8x16 or 16x16 texels of one colour, lighter at the top and darker at the bottom,
+  clamped up and down. Shirts, bodices, trousers, skirts and sleeves all use these. Skin is the same kind of swatch.
+- **Decoration is a separate texture on its own few triangles.** A 32x32 motif band, repeated sideways and clamped
+  up and down, sits on the 27 triangles of the townswoman's hem and nowhere else. A buckle, a row of buttons, an
+  apron patch each have their own small clamped texture. One 16x16 swatch of three dark vertical bars turns up on
+  several people.
+- **No painted folds, light or shadow.** Shape and vertex shading do that.
+
+So `garment` is now one graded colour with nothing else. `kind: 1` adds vertical bars, `kind: 2` a motif band along
+the bottom edge (wave, square knot or lozenges, by seed; 64x64 so the band has the texel density of the original's
+separate 32x32 patch), `kind: 3` two plain lines along the bottom. Only skirts and robes use the hem kinds, so the
+band can only land on a hem. Belts are no longer paint: an outfit can ask for `belt`, a ring of 12 triangles in the
+trim colour. Collars and cuffs were already their own pieces. The outfit picker gains a striped shirt.
+
+Not done: buckles, buttons and apron patches as their own textured pieces; the carpenter's bare chest under an open
+vest; striped socks.
 
 ## Monsters
 
