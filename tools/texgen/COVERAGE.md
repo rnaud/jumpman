@@ -110,3 +110,8 @@ These are pictures, not surfaces, and are out of scope for a procedural material
 - Cutouts (fences, grates, plants) are 4.5% and are what makes a scene read as more than boxes.
 - Mario Kart is the outlier: a fifth of its textures are signs and adverts, and its world is road, flat colour,
   stripes and night skylines, none of which the other three games use.
+
+
+## Later additions
+
+Road markings with numbers (`roadmark`) and organic flesh (`flesh`) now exist, which were the two material kinds listed as missing. Character surfaces (cloth, skin, fur, face decal), a sky backdrop and three sprites (tree, flame, pickup) were added for characters and worlds; they were not part of the inventory percentages above.

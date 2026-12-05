@@ -3,10 +3,11 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import { generate, resolve, MATERIALS, STYLES, FORMATS, OVERLAYS, CATEGORIES, tmemBytes } from './texgen.js';
 import { ASSETS as PROPS, bake } from './assets.js';
-import { WORLDS } from './worlds.js';
+import { WORLDS, blobShadow } from './worlds.js';
+import { CHARACTERS } from './characters.js';
 import { measure } from './measure.js';
 
-const ASSETS = { ...PROPS, ...WORLDS };
+const ASSETS = { ...PROPS, ...CHARACTERS, ...WORLDS };
 
 const $ = (id) => document.getElementById(id);
 const SLIDERS = [
@@ -30,65 +31,90 @@ const controls = new OrbitControls(camera, renderer.domElement); controls.target
 const group = new THREE.Group(); scene.add(group);
 
 const VERT = `attribute vec3 color; varying vec2 vUv; varying vec3 vCol; varying vec3 vPos;
-void main(){ vUv = uv; vCol = color; vec4 mv = modelViewMatrix * vec4(position, 1.0); vPos = mv.xyz; gl_Position = projectionMatrix * mv; }`;
+#ifdef USE_BLEND
+attribute float mixk; varying float vMix;
+#endif
+void main(){ vUv = uv; vCol = color; vec4 mv = modelViewMatrix * vec4(position, 1.0); vPos = mv.xyz; gl_Position = projectionMatrix * mv;
+#ifdef USE_BLEND
+  vMix = mixk;
+#endif
+}`;
 const FRAG = `uniform sampler2D map; uniform sampler2D nmap; uniform vec2 size; uniform int mode; uniform vec3 tint; uniform float cut; uniform vec3 fogColor; uniform vec2 fogRange;
-uniform float time; uniform float glow; uniform float shine; uniform float bump; uniform float dual; uniform vec2 scroll; uniform vec2 scroll2;
+uniform float time; uniform float glow; uniform float shine; uniform float bump; uniform float lamp; uniform float dual; uniform vec2 scroll; uniform vec2 scroll2;
 varying vec2 vUv; varying vec3 vCol; varying vec3 vPos;
-vec4 threePoint(vec2 uv){ // the N64's cheap bilinear: blends 3 texels instead of 4, which gives the diamond look
-  vec2 o = fract(uv * size - 0.5); o -= step(1.0, o.x + o.y);
-  vec4 c0 = texture2D(map, uv - o / size);
-  vec4 c1 = texture2D(map, uv - vec2(o.x - sign(o.x), o.y) / size);
-  vec4 c2 = texture2D(map, uv - vec2(o.x, o.y - sign(o.y)) / size);
+#ifdef USE_BLEND
+uniform sampler2D map2; uniform vec2 size2; uniform vec3 tint2; varying float vMix;
+#endif
+vec4 threePoint(sampler2D m, vec2 sz, vec2 uv){ // the N64's cheap bilinear: blends 3 texels instead of 4, which gives the diamond look
+  vec2 o = fract(uv * sz - 0.5); o -= step(1.0, o.x + o.y);
+  vec4 c0 = texture2D(m, uv - o / sz);
+  vec4 c1 = texture2D(m, uv - vec2(o.x - sign(o.x), o.y) / sz);
+  vec4 c2 = texture2D(m, uv - vec2(o.x, o.y - sign(o.y)) / sz);
   return c0 + abs(o.x) * (c1 - c0) + abs(o.y) * (c2 - c0);
 }
-vec4 samp(vec2 uv){ return mode == 0 ? threePoint(uv) : texture2D(map, uv); }
+vec4 samp(vec2 uv){ return mode == 0 ? threePoint(map, size, uv) : texture2D(map, uv); }
 void main(){
   vec2 uv = vUv + scroll * time; // scrolling texture: water, lava, waterfalls
   vec4 c = samp(uv);
   if (dual > 0.5) c = mix(c, samp(vUv + scroll2 * time + vec2(0.37, 0.61)), 0.5); // second copy sliding another way
   if (c.a < cut) discard;
-  vec3 dp1 = dFdx(vPos), dp2 = dFdy(vPos), fn = normalize(cross(dp1, dp2)), n = fn;
+  c.rgb *= tint;
+#ifdef USE_BLEND
+  c.rgb = mix(c.rgb, (mode == 0 ? threePoint(map2, size2, vUv) : texture2D(map2, vUv)).rgb * tint2, clamp(vMix, 0.0, 1.0)); // second ground texture, faded in per vertex
+#endif
+  vec3 dp1 = dFdx(vPos), dp2 = dFdy(vPos), fn = normalize(cross(dp1, dp2)), n = fn, v = normalize(-vPos);
   vec3 L = normalize((viewMatrix * vec4(-0.5, 0.8, 0.35, 0.0)).xyz), light = vCol;
+  float spec = 0.0;
   if (bump > 0.0) { // modern extra: per-pixel light from the normal map, on top of the vertex shading
     vec3 t = texture2D(nmap, uv).xyz * 2.0 - 1.0; vec2 d1 = dFdx(vUv), d2 = dFdy(vUv);
     vec3 p2 = cross(dp2, fn), p1 = cross(fn, dp1), T = p2 * d1.x + p1 * d2.x, B = p2 * d1.y + p1 * d2.y;
     float inv = inversesqrt(max(max(dot(T, T), dot(B, B)), 1e-12));
     n = normalize(T * inv * t.x + B * inv * t.y + fn * t.z);
-    light *= clamp(1.0 + (dot(n, L) - dot(fn, L)) * bump, 0.25, 1.9);
+    light *= clamp(1.0 + (dot(n, L) - dot(fn, L)) * 1.6 * bump, 0.2, 2.0);
+    float fall = 1.0 / (1.0 + dot(vPos, vPos) * 0.03); // a lamp carried at the camera: relief changes as you move, which is what sells it
+    light += lamp * fall * vec3(1.0, 0.86, 0.62) * (0.15 + 0.9 * pow(max(dot(n, v), 0.0), 2.0));
+    spec = 0.22 * pow(max(dot(n, normalize(L + v)), 0.0), 20.0) + lamp * fall * 0.3 * pow(max(dot(n, v), 0.0), 24.0);
   }
   light = mix(light, vec3(1.0 + 0.07 * sin(time * 2.3)), glow); // glowing surfaces ignore shading
-  vec3 col = c.rgb * tint * light;
+  vec3 col = c.rgb * light + spec * (1.0 - glow);
   if (shine > 0.0) { // fake reflection that moves with the camera
-    vec3 v = normalize(-vPos); float s = pow(max(dot(n, normalize(L + v)), 0.0), 10.0), fr = pow(1.0 - max(dot(n, v), 0.0), 3.0);
+    float s = pow(max(dot(n, normalize(L + v)), 0.0), 10.0), fr = pow(1.0 - max(dot(n, v), 0.0), 3.0);
     col += shine * (s * vec3(1.0, 0.97, 0.9) + fr * fogColor * 0.6);
   }
   float f = clamp((-vPos.z - fogRange.x) / (fogRange.y - fogRange.x), 0.0, 1.0); // N64-style distance fog
   gl_FragColor = vec4(mix(col, fogColor, f), 1.0); }`;
-const TIME = { value: 0 }, BUMP = { value: 0 };
+const TIME = { value: 0 }, BUMP = { value: 0 }, LAMP = { value: 0 };
+// blob shadows: a disc whose vertex colours darken whatever is behind it
+const shadowMaterial = new THREE.ShaderMaterial({ transparent: true, depthWrite: false, blending: THREE.CustomBlending, blendSrc: THREE.ZeroFactor, blendDst: THREE.SrcColorFactor, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+  vertexShader: 'attribute vec3 color; varying vec3 vCol; void main(){ vCol = color; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }', fragmentShader: 'varying vec3 vCol; void main(){ gl_FragColor = vec4(vCol, 1.0); }' });
 
 // textures that do not tile (doors, windows, capped edges) are clamped, as the games do
 function setWrap(texture, meta) {
   const rep = state.display.wrap === 'mirror' ? THREE.MirroredRepeatWrapping : THREE.RepeatWrapping;
   texture.wrapS = meta.tile ? rep : THREE.ClampToEdgeWrapping; texture.wrapT = meta.tileV ? rep : THREE.ClampToEdgeWrapping;
 }
-function makeMaterial(i, double) {
-  const t = tex[i], d = state.display;
+function makeMaterial(t, double, t2, sky) {
+  const d = state.display, m = t.result.meta;
   t.texture.magFilter = t.texture.minFilter = d.filter === 'linear' ? THREE.LinearFilter : THREE.NearestFilter;
-  setWrap(t.texture, t.result.meta); setWrap(t.ntexture, t.result.meta);
+  setWrap(t.texture, m); setWrap(t.ntexture, m);
   t.ntexture.magFilter = t.ntexture.minFilter = d.filter === 'nearest' ? THREE.NearestFilter : THREE.LinearFilter;
   t.texture.needsUpdate = t.ntexture.needsUpdate = true;
-  const an = t.result.meta.anim;
-  return new THREE.ShaderMaterial({
-    vertexShader: VERT, fragmentShader: FRAG, side: double ? THREE.DoubleSide : THREE.FrontSide,
-    uniforms: { fogColor: { value: new THREE.Color(ASSETS[state.asset].sky ?? SKY) }, fogRange: { value: new THREE.Vector2(...(ASSETS[state.asset].fog || [1e5, 2e5])) }, map: { value: t.texture }, size: { value: new THREE.Vector2(t.result.width, t.result.height) }, mode: { value: d.filter === 'n64' ? 0 : 1 },
-      tint: { value: new THREE.Vector3(...t.result.meta.tint) }, cut: { value: t.result.meta.alpha ? 0.5 : -1 }, nmap: { value: t.ntexture }, time: TIME, bump: BUMP,
-      glow: { value: an.glow || 0 }, shine: { value: an.shine || 0 }, dual: { value: an.scroll2 ? 1 : 0 }, scroll: { value: new THREE.Vector2(...(an.scroll || [0, 0])) }, scroll2: { value: new THREE.Vector2(...(an.scroll2 || [0, 0])) } },
-  });
+  const an = m.anim, a = ASSETS[state.asset];
+  const uniforms = { fogColor: { value: new THREE.Color(a.sky ?? SKY) }, fogRange: { value: new THREE.Vector2(...(sky ? [1e5, 2e5] : a.fog || [1e5, 2e5])) }, map: { value: t.texture }, size: { value: new THREE.Vector2(t.result.width, t.result.height) }, mode: { value: d.filter === 'n64' ? 0 : 1 },
+    tint: { value: new THREE.Vector3(...m.tint) }, cut: { value: m.alpha ? 0.5 : -1 }, nmap: { value: t.ntexture }, time: TIME, bump: sky ? { value: 0 } : BUMP, lamp: LAMP,
+    glow: { value: an.glow || 0 }, shine: { value: an.shine || 0 }, dual: { value: an.scroll2 ? 1 : 0 }, scroll: { value: new THREE.Vector2(...(an.scroll || [0, 0])) }, scroll2: { value: new THREE.Vector2(...(an.scroll2 || [0, 0])) } };
+  const opt = { vertexShader: VERT, fragmentShader: FRAG, side: sky ? THREE.BackSide : double ? THREE.DoubleSide : THREE.FrontSide, uniforms };
+  if (t2) { // second texture blended in by vertex weight
+    t2.texture.magFilter = t2.texture.minFilter = t.texture.magFilter; setWrap(t2.texture, t2.result.meta); t2.texture.needsUpdate = true;
+    opt.defines = { USE_BLEND: 1 }; Object.assign(uniforms, { map2: { value: t2.texture }, size2: { value: new THREE.Vector2(t2.result.width, t2.result.height) }, tint2: { value: new THREE.Vector3(...t2.result.meta.tint) } });
+  }
+  if (sky) Object.assign(opt, { depthWrite: false, depthTest: false });
+  return new THREE.ShaderMaterial(opt);
 }
 
-function regen(i) {
-  const r = generate({ ...state.slots[i], style: state.style });
-  const t = tex[i] || (tex[i] = { canvas: document.createElement('canvas'), ncanvas: document.createElement('canvas') });
+/** Generate a texture and wrap it for the viewer. With normal-map lighting on, the painted light is left out. */
+function makeTex(spec, t = { canvas: document.createElement('canvas'), ncanvas: document.createElement('canvas') }) {
+  const r = generate({ ...spec, style: state.style, flat: BUMP.value > 0 });
   t.result = r; t.canvas.width = r.width; t.canvas.height = r.height;
   t.canvas.getContext('2d').putImageData(new ImageData(r.data, r.width, r.height), 0, 0);
   if (t.texture) t.texture.dispose();
@@ -96,19 +122,49 @@ function regen(i) {
   t.ncanvas.width = r.width; t.ncanvas.height = r.height; t.ncanvas.getContext('2d').putImageData(new ImageData(r.normal, r.width, r.height), 0, 0);
   if (t.ntexture) t.ntexture.dispose();
   t.ntexture = new THREE.CanvasTexture(t.ncanvas); t.ntexture.generateMipmaps = false; t.ntexture.colorSpace = THREE.NoColorSpace;
+  return t;
+}
+function regen(i) { tex[i] = makeTex(state.slots[i], tex[i]); }
+
+/** Turn built parts into meshes. Parts may carry pos / ry (own position), billboard, anim (swinging limb), shadow, sky. */
+function addMeshes(parts, target, texOf, shade) {
+  const bb = new THREE.Box3(); for (const p of parts) if (!p.sky && !p.shadow) { p.geometry.computeBoundingBox(); bb.union(p.geometry.boundingBox); }
+  const mats = {};
+  for (const p of parts) {
+    let mesh;
+    if (p.shadow) mesh = new THREE.Mesh(p.geometry, shadowMaterial);
+    else {
+      const key = p.slot + (p.double ? 'd' : '') + (p.slot2 != null ? '+' + p.slot2 : '') + (p.sky ? 's' : '');
+      const g = p.baked ? p.geometry : bake(p.geometry, shade, bb.min.y, bb.max.y);
+      if (p.pivot && !p.pos) { g.translate(-p.pivot[0], -p.pivot[1], -p.pivot[2]); p.pos = p.pivot; } // a prop viewed on its own
+      mesh = new THREE.Mesh(g, mats[key] || (mats[key] = makeMaterial(texOf(p.slot), !!p.double, p.slot2 != null ? texOf(p.slot2) : null, p.sky)));
+    }
+    if (p.pos) mesh.position.set(...p.pos);
+    mesh.rotation.order = 'YXZ'; mesh.rotation.y = p.ry || 0;
+    mesh.userData = { slot: p.slot, double: !!p.double, shadow: p.shadow, sky: p.sky, billboard: p.billboard, bob: p.bob, anim: p.anim, ry: p.ry || 0, y0: mesh.position.y, nonsolid: p.nonsolid || p.shadow || p.sky || !!p.pivot };
+    if (p.sky) { mesh.renderOrder = -10; mesh.frustumCulled = false; }
+    if (p.shadow) mesh.renderOrder = 5;
+    target.add(mesh);
+  }
+}
+function clearGroup(g) { for (const m of g.children) { m.geometry.dispose(); if (m.material !== shadowMaterial) m.material.dispose(); } g.clear(); }
+/** Per-frame motion: sprites face the camera, limbs swing, pickups bob, the backdrop follows the camera. walkK: 0 to 1 how much of the walk cycle to play. */
+function animate(target, walkK, phase) {
+  for (const m of target.children) {
+    const u = m.userData;
+    if (u.sky) m.position.set(camera.position.x, camera.position.y + 35, camera.position.z);
+    if (u.billboard) { m.getWorldPosition(tmp); m.rotation.y = Math.atan2(camera.position.x - tmp.x, camera.position.z - tmp.z) - target.rotation.y; }
+    if (u.bob) m.position.y = u.y0 + 0.12 * Math.sin(TIME.value * 3 + m.position.x);
+    if (u.anim) m.rotation[u.anim.axis] = u.anim.amp * walkK * Math.sin(phase + u.anim.phase);
+  }
 }
 
 function rebuildScene() {
-  for (const m of group.children) { m.geometry.dispose(); m.material.dispose(); }
-  group.clear();
-  const parts = ASSETS[state.asset].build(state.slots[0].seed, state.display.shade);
-  const bb = new THREE.Box3(); for (const p of parts) { p.geometry.computeBoundingBox(); bb.union(p.geometry.boundingBox); }
-  const mats = {};
-  for (const p of parts) {
-    const key = p.slot + (p.double ? 'd' : ''), mesh = new THREE.Mesh(p.baked ? p.geometry : bake(p.geometry, state.display.shade, bb.min.y, bb.max.y), mats[key] || (mats[key] = makeMaterial(p.slot, !!p.double)));
-    mesh.userData = { slot: p.slot, double: !!p.double }; group.add(mesh);
-  }
-  walk.solids = group.children.filter((m) => m.material.uniforms.cut.value < 0); // see-through cards do not block walking
+  clearGroup(group);
+  addMeshes(ASSETS[state.asset].build(state.slots[0].seed, state.display.shade), group, (i) => tex[i], state.display.shade);
+  if (ASSETS[state.asset].character) addMeshes([{ shadow: true, geometry: blobShadow(0, 0.01, 0, 0.45) }], group);
+  walk.solids = group.children.filter((m) => !m.userData.nonsolid && m.material.uniforms.cut.value < 0); // sprites, shadows and see-through cards do not block walking
+  if (walk.on) buildAvatar();
 }
 
 function drawSwatches() {
@@ -132,7 +188,7 @@ function refresh(what = 'slot') {
 // ---- UI
 const fill = (sel, entries) => { sel.innerHTML = ''; for (const [v, l] of entries) sel.add(new Option(l, v)); };
 fill($('style'), Object.entries(STYLES).map(([k, v]) => [k, v.label]));
-for (const [label, set] of [['Objects', PROPS], ['Test worlds', WORLDS]]) { const g = document.createElement('optgroup'); g.label = label; for (const [k, v] of Object.entries(set)) g.append(new Option(v.label, k)); $('asset').append(g); }
+for (const [label, set] of [['Objects', PROPS], ['Characters', CHARACTERS], ['Test worlds', WORLDS]]) { const g = document.createElement('optgroup'); g.label = label; for (const [k, v] of Object.entries(set)) g.append(new Option(v.label, k)); $('asset').append(g); }
 for (const cat of CATEGORIES) { const g = document.createElement('optgroup'); g.label = cat; for (const [k, v] of Object.entries(MATERIALS)) if (v.cat === cat) g.append(new Option(v.label, k)); $('material').append(g); }
 fill($('overlay'), Object.entries(OVERLAYS).map(([k, v]) => [k, v.label]));
 fill($('format'), Object.entries(FORMATS));
@@ -198,7 +254,7 @@ $('resetA').onclick = () => set('colorA', null); $('resetB').onclick = () => set
 for (const k of ['filter', 'wrap']) $(k).onchange = (e) => { state.display[k] = e.target.value; refresh('none'); };
 $('shade').oninput = (e) => { state.display.shade = +e.target.value; e.target.nextElementSibling.textContent = e.target.value; refresh('none'); };
 $('lowres').onchange = resize;
-$('bump').onchange = (e) => { BUMP.value = e.target.checked ? 1 : 0; };
+$('bump').onchange = (e) => { BUMP.value = e.target.checked ? 1 : 0; LAMP.value = BUMP.value && walk.on ? 1 : 0; refresh('all'); if (walk.on) buildAvatar(); };
 $('explore').onclick = () => setWalk(!walk.on);
 
 // ---- export
@@ -216,8 +272,9 @@ $('saveGlb').onclick = () => {
       userData: Object.keys(m.anim).length ? { n64: m.anim } : {} }); // scroll / glow / shine hints, written as glTF extras
   };
   group.children.forEach((mesh, n) => {
+    if (mesh.userData.shadow || mesh.userData.sky) return; // viewer-only helpers
     const g = mesh.geometry.clone(), uv = g.attributes.uv; for (let i = 0; i < uv.count; i++) uv.setY(i, 1 - uv.getY(i)); // glTF has V pointing down
-    const { slot, double } = mesh.userData, key = slot + (double ? 'd' : ''), m = new THREE.Mesh(g, mats[key] || (mats[key] = mk(slot, double))); m.name = `${state.asset}_${n}`; out.add(m);
+    const { slot, double } = mesh.userData, key = slot + (double ? 'd' : ''), m = new THREE.Mesh(g, mats[key] || (mats[key] = mk(slot, double))); m.name = `${state.asset}_${n}${mesh.userData.billboard ? '_billboard' : ''}`; m.position.copy(mesh.position); m.rotation.set(0, mesh.userData.ry, 0); out.add(m);
   });
   new GLTFExporter().parse(out, (buf) => download(new Blob([buf], { type: 'model/gltf-binary' }), `${state.asset}_${state.style}_${state.slots[0].seed}.glb`), (e) => alert('GLB export failed: ' + e), { binary: true });
 };
@@ -252,7 +309,15 @@ $('savePack').onclick = async () => {
 
 // ---- first-person walk mode for the test worlds
 const EYE = 1.05, RADIUS = 0.3, STEP = 0.55;
-const walk = { on: false, feet: new THREE.Vector3(), vy: 0, yaw: 0, pitch: 0, ground: false, keys: new Set(), solids: [], drag: false };
+const walk = { on: false, feet: new THREE.Vector3(), vy: 0, yaw: 0, pitch: 0, ground: false, keys: new Set(), solids: [], drag: false, third: false, stick: [0, 0], phase: 0, moving: 0, facing: 0 };
+const avatar = new THREE.Group(); scene.add(avatar); avatar.visible = false;
+/** The player's body: the hero character with its own textures in the current look, plus a blob shadow. */
+function buildAvatar() {
+  clearGroup(avatar);
+  const c = CHARACTERS.hero, t = c.slots.map((sp) => makeTex(typeof sp === 'string' ? { material: sp } : sp));
+  addMeshes(c.build(state.slots[0].seed), avatar, (i) => t[i], state.display.shade);
+  addMeshes([{ shadow: true, geometry: blobShadow(0, 0.04, 0, 0.42) }], avatar);
+}
 const ray = new THREE.Raycaster(), DOWN = new THREE.Vector3(0, -1, 0), tmp = new THREE.Vector3(), dir = new THREE.Vector3();
 function cast(x, y, z, d, far) { ray.set(tmp.set(x, y, z), d); ray.near = 0; ray.far = far; return ray.intersectObjects(walk.solids, false)[0]; }
 function lock() { try { renderer.domElement.requestPointerLock()?.catch?.(() => {}); } catch {} } // refused in some embedded views: dragging still looks around
@@ -262,15 +327,16 @@ function spawn() {
 }
 function setWalk(on) {
   walk.on = on; controls.enabled = !on; walk.keys.clear();
-  $('explore').textContent = on ? 'Stop exploring (Esc)' : 'Explore on foot'; $('hud').style.display = on ? '' : 'none';
+  $('explore').textContent = on ? 'Stop exploring (Esc)' : 'Explore on foot'; $('hud').style.display = on ? '' : 'none'; document.body.classList.toggle('walking', on);
+  LAMP.value = on && BUMP.value ? 1 : 0; avatar.visible = on; if (on) buildAvatar(); walk.stick = [0, 0];
   camera.fov = on ? 62 : 45; camera.near = on ? 0.05 : 0.1; camera.updateProjectionMatrix();
   if (on) { $('spin').checked = false; group.rotation.y = 0; group.updateMatrixWorld(true); document.activeElement?.blur(); spawn(); lock(); }
   else { if (document.pointerLockElement) document.exitPointerLock(); const [pos, target] = ASSETS[state.asset].view || [[5, 3.6, 6.5], [0, 1.1, 0]]; camera.position.set(...pos); controls.target.set(...target); }
 }
 function stepWalk(dt) {
-  const k = walk.keys, f = (k.has('KeyW') || k.has('ArrowUp') ? 1 : 0) - (k.has('KeyS') || k.has('ArrowDown') ? 1 : 0), s = (k.has('KeyD') ? 1 : 0) - (k.has('KeyA') ? 1 : 0);
+  const k = walk.keys, f = (k.has('KeyW') || k.has('ArrowUp') ? 1 : 0) - (k.has('KeyS') || k.has('ArrowDown') ? 1 : 0) - walk.stick[1], s = (k.has('KeyD') ? 1 : 0) - (k.has('KeyA') ? 1 : 0) + walk.stick[0];
   const turn = (k.has('ArrowLeft') ? 1 : 0) - (k.has('ArrowRight') ? 1 : 0); walk.yaw += turn * 2.2 * dt;
-  const sp = (k.has('ShiftLeft') || k.has('ShiftRight') ? 8.5 : 4.5) / (Math.hypot(f, s) || 1), sn = Math.sin(walk.yaw), cs = Math.cos(walk.yaw);
+  const sp = (k.has('ShiftLeft') || k.has('ShiftRight') ? 8.5 : 4.5) / Math.max(1, Math.hypot(f, s)), sn = Math.sin(walk.yaw), cs = Math.cos(walk.yaw);
   const move = [(-sn * f + cs * s) * sp * dt, (-cs * f - sn * s) * sp * dt], p = walk.feet;
   for (let ax = 0; ax < 2; ax++) { // one axis at a time, so you slide along walls
     const d = move[ax]; if (!d) continue;
@@ -284,18 +350,41 @@ function stepWalk(dt) {
   if (h) { p.y = h.point.y; walk.vy = 0; walk.ground = true; } else walk.ground = false;
   if (h && state.slots[h.object.userData.slot]?.material === 'lava') return spawn(); // lava sends you back to the start
   if (p.y < -25 || Math.abs(p.x) > 60 || Math.abs(p.z) > 60) spawn();
-  camera.position.set(p.x, p.y + EYE, p.z); camera.rotation.set(walk.pitch, walk.yaw, 0, 'YXZ');
+  const speed = Math.hypot(move[0], move[1]) / dt; walk.moving += ((speed > 0.3 ? 1 : 0) - walk.moving) * Math.min(1, dt * 10); walk.phase += speed * dt * 2.6;
+  if (speed > 0.3) walk.facing = Math.atan2(move[0], move[1]);
+  avatar.position.copy(p); avatar.rotation.y = walk.facing; avatar.visible = walk.third;
+  avatar.position.y += Math.abs(Math.sin(walk.phase)) * 0.04 * walk.moving; animate(avatar, walk.moving, walk.phase);
+  camera.rotation.set(walk.pitch, walk.yaw, 0, 'YXZ');
+  if (walk.third) { // camera behind and above, pulled in when a wall is in the way
+    camera.updateMatrixWorld(); camera.getWorldDirection(dir); const want = 3.6, h = cast(p.x, p.y + EYE + 0.3, p.z, dir.negate(), want + 0.3), d = h ? Math.max(0.6, h.distance - 0.3) : want;
+    camera.position.set(p.x + dir.x * d, p.y + EYE + 0.3 + dir.y * d, p.z + dir.z * d);
+  } else camera.position.set(p.x, p.y + EYE, p.z);
 }
 const cv = renderer.domElement;
 cv.addEventListener('click', () => { if (walk.on && !document.pointerLockElement) lock(); });
-cv.addEventListener('pointerdown', () => { walk.drag = true; }); addEventListener('pointerup', () => { walk.drag = false; });
-addEventListener('pointermove', (e) => { // mouse look; dragging works too when the browser will not capture the mouse
-  if (!walk.on || !(document.pointerLockElement === cv || walk.drag)) return;
+// mouse look; dragging works too when the browser will not capture the mouse. Touch: left half of the view is a move stick, right half looks around.
+const touches = new Map();
+cv.addEventListener('pointerdown', (e) => {
+  if (e.pointerType === 'touch' && walk.on) { const r = cv.getBoundingClientRect(); touches.set(e.pointerId, { stick: e.clientX - r.left < r.width * 0.45, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY }); e.preventDefault(); } else walk.drag = true;
+});
+const endTouch = (e) => { const t = touches.get(e.pointerId); if (t?.stick) walk.stick = [0, 0]; touches.delete(e.pointerId); walk.drag = false; };
+addEventListener('pointerup', endTouch); addEventListener('pointercancel', endTouch);
+addEventListener('pointermove', (e) => {
+  if (!walk.on) return;
+  const t = touches.get(e.pointerId);
+  if (t) {
+    if (t.stick) { const dx = (e.clientX - t.x0) / 50, dy = (e.clientY - t.y0) / 50, l = Math.max(1, Math.hypot(dx, dy)); walk.stick = [dx / l, dy / l]; }
+    else { walk.yaw -= (e.clientX - t.x) * 0.006; walk.pitch = Math.max(-1.45, Math.min(1.45, walk.pitch - (e.clientY - t.y) * 0.006)); }
+    t.x = e.clientX; t.y = e.clientY; return;
+  }
+  if (!(document.pointerLockElement === cv || walk.drag)) return;
   walk.yaw -= e.movementX * 0.0025; walk.pitch = Math.max(-1.45, Math.min(1.45, walk.pitch - e.movementY * 0.0025));
 });
+for (const [id, fn] of [['tJump', () => { walk.keys.add('Space'); setTimeout(() => walk.keys.delete('Space'), 120); }], ['tView', () => { walk.third = !walk.third; }], ['tStop', () => setWalk(false)]]) $(id).addEventListener('click', fn);
 addEventListener('keydown', (e) => {
   if (!walk.on) return;
   if (e.code === 'Escape' && !document.pointerLockElement) return setWalk(false);
+  if (e.code === 'KeyC' && !e.repeat) walk.third = !walk.third; // see yourself / through your own eyes
   walk.keys.add(e.code); if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
 });
 addEventListener('keyup', (e) => walk.keys.delete(e.code));
@@ -314,10 +403,12 @@ renderer.setAnimationLoop((now) => {
   const dt = Math.min(0.05, (now - last) / 1000); last = now;
   if ($('animate').checked) TIME.value += dt;
   if (walk.on) stepWalk(dt); else { if ($('spin').checked) group.rotation.y += 0.004; controls.update(); }
+  const playing = $('animate').checked ? 1 : 0;
+  animate(group, playing * (ASSETS[state.asset].character ? 1 : 0.5), TIME.value * (ASSETS[state.asset].character ? 7 : 3)); // characters on show walk on the spot; in worlds they sway
   renderer.render(scene, camera);
 });
 
 state.display = { filter: 'n64', wrap: 'repeat', shade: STYLES.sm64.shade };
 resize(); setAsset('plane');
-window.__texgen = { state, tex, setAsset, setStyle, refresh, generate, camera, controls, group, walk, setWalk, stepWalk, TIME, BUMP,
-  measure: () => measure(group.children.map((m) => ({ geometry: m.geometry, size: [tex[m.userData.slot].result.width, tex[m.userData.slot].result.height], alpha: tex[m.userData.slot].result.meta.alpha }))) };
+window.__texgen = { state, tex, setAsset, setStyle, refresh, generate, camera, controls, group, walk, setWalk, stepWalk, TIME, BUMP, avatar, ASSETS,
+  measure: () => measure(group.children.filter((m) => !m.userData.shadow && !m.userData.sky).map((m) => ({ geometry: m.geometry, size: [tex[m.userData.slot].result.width, tex[m.userData.slot].result.height], alpha: tex[m.userData.slot].result.meta.alpha }))) };

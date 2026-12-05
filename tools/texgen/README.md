@@ -43,3 +43,23 @@ formats, the tint to multiply in.
 `GEOMETRY.md` holds the measured rules for how the four games build levels and props (flat shelves and cliffs, big
 polygons, stretched textures, dark tinted vertex colours, bowls with a landmark) and how the test worlds compare.
 `worlds.js` builds worlds from those rules: `terraces()` takes a map of digits for shelf heights.
+
+## Characters, sprites, backdrops, more props
+
+- **Characters** (`characters.js`): hero, villager, knight, robot, critter, built from rigid pieces as the games do
+  (measurements in `GEOMETRY.md`). They walk on the spot in the viewer and stand in the test worlds. GLB export is
+  the rest pose: each piece is its own node positioned at its joint, without animation tracks.
+- **Props** (`props2.js`): signpost, lamp, torch, arch, wall with doorway, wall with window, wall corner, long
+  bridge, pipe, chest, floating block, market stall, gravestone, bench, sprite tree, pickup.
+- **Sprites.** Parts flagged `billboard` always face the camera (sprite trees, flames, pickups); in a GLB their node
+  name ends in `_billboard` for the engine to handle.
+- **Blob shadows** under props and characters, and **painted backdrops** (`w.sky(spec)`, material "Sky backdrop
+  with hills"). Both are viewer-only and left out of GLB exports.
+- **Blended ground.** `terraces({ blend: { spec, at(x, z) } })` fades a second texture in per vertex (paths, worn
+  patches). GLB export keeps only the base texture.
+- **New materials:** plain cloth, skin, fur, face decal, flesh, road marking (digits, arrow, grid, stop bar by
+  seed), lantern, sky backdrop, tree sprite, flame sprite, pickup gem.
+- **Normal-map lighting** now regenerates textures without their painted light (`flat: true`, `--flat` in the CLI),
+  so relief is lit once, and adds a highlight and, on foot, a lamp carried at the camera.
+- **Explore on foot:** C switches between first person and seeing your character; on touch screens the left side
+  of the view moves, the right side looks, with Jump / View / Stop buttons.

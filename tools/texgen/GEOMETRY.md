@@ -75,3 +75,25 @@ level geometry use the level's coarse density.
   normals, so those two cells are not measurements of art direction.
 - The player-height conversion assumes the export's shared collision scale (160 units per PH); SM64 models are
   measured at 1/100 of that.
+
+## Characters
+
+Measured on 20 SM64 characters and 71 OoT enemies and residents from the same export.
+
+| | SM64 characters | OoT residents | OoT enemies | generated |
+|---|---|---|---|---|
+| Triangles (typical; range) | 356; 80–1,000 | 400; 180–450 | 95; 18–340 | 98–226 |
+| Body pieces | 11 rigid pieces (5–16), no bending skin | one skinned mesh | one skinned mesh | 8–16 rigid pieces |
+| Materials | 10, about half of them flat colour | 11 small textures | 5 | 4–9 |
+| Height | 0.4–4.3 PH, hero about 1 PH | 0.5–2.2 PH | 0.2–2.5 PH | 1.0–1.5 PH |
+
+Principles used by `characters.js`:
+
+1. **Rigid pieces.** Torso, head, each arm and each leg are separate solid shapes that overlap at the joints. A walk
+   cycle is only rotation of those pieces about the shoulders and hips.
+2. **Big head, big hands and feet, short legs.** The head is about a third of the height so the face reads at 320×240.
+3. **Flat colour for clothes, texture only where it earns it.** The face is a small decal of eyes, brows and mouth.
+4. **Faceted, not smooth.** Limbs are five-sided tubes; hands and feet are boxes.
+5. **Blob shadow.** A dark disc on the ground, not a cast shadow.
+
+Five presets: hero, villager, knight, robot, critter. The seed varies proportions.

@@ -510,21 +510,23 @@ export function generate(opts = {}) {
   const rc = makeRamp(p.colorC ? rgb2hsv(...p.colorC) : mat.C || [0, 0, 0.5], p.colorC ? { ...p, lum: 0.54 } : pa, null);
   const rd = ov ? makeRamp(p.colorD ? rgb2hsv(...p.colorD) : ovd.D, p.colorD ? { ...p, lum: 0.54 } : { ...p, lum: Math.min(0.9, p.lum * (ovd.lum || 1)) }, null) : null;
   // shade at work resolution (light from the top-left, the N64 convention), then box-filter down
-  const out = new Float32Array(W * H * 4), hs = new Float32Array(W * H), d = SS;
+  const out = new Float32Array(W * H * 4), gx = new Float32Array(W * H), gy = new Float32Array(W * H), d = SS;
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const i = y * w + x;
     const e = hh[mod(y + d, h) * w + mod(x + d, w)] - hh[mod(y - d, h) * w + mod(x - d, w)];
-    const tone = clamp(tt[i] + e * 0.5 * p.bevel + (hh[i] - 0.6) * 0.22 * p.bevel);
+    const tone = clamp(tt[i] + (p.flat ? 0 : e * 0.5 * p.bevel + (hh[i] - 0.6) * 0.22 * p.bevel)); // flat: no painted light, for use with the normal map
     const k = Math.min(63, Math.round(tone * 63)) * 3, m = clamp(mm[i]);
     const j = ((y / SS | 0) * W + (x / SS | 0)) * 4;
     let r = mix(ra[k], rb[k], m), g = mix(ra[k + 1], rb[k + 1], m), b = mix(ra[k + 2], rb[k + 2], m);
     const kc = kk[i];
     if (kc > 0) { r = mix(r, rc[k], kc); g = mix(g, rc[k + 1], kc); b = mix(b, rc[k + 2], kc); }
     if (ov && ok[i] > 0) {
-      const k2 = Math.min(63, Math.round(clamp(ot[i] + e * 0.5 * p.bevel) * 63)) * 3, ko = ok[i];
+      const k2 = Math.min(63, Math.round(clamp(ot[i] + (p.flat ? 0 : e * 0.5 * p.bevel)) * 63)) * 3, ko = ok[i];
       r = mix(r, rd[k2], ko); g = mix(g, rd[k2 + 1], ko); b = mix(b, rd[k2 + 2], ko);
     }
-    out[j] += r; out[j + 1] += g; out[j + 2] += b; out[j + 3] += aa[i]; hs[j >> 2] += hh[i];
+    out[j] += r; out[j + 1] += g; out[j + 2] += b; out[j + 3] += aa[i];
+    // slope for the normal map, measured at the fine resolution and averaged: smoother than differencing finished texels
+    gx[j >> 2] += hh[y * w + mod(x + d, w)] - hh[y * w + mod(x - d, w)]; gy[j >> 2] += hh[mod(y + d, h) * w + x] - hh[mod(y - d, h) * w + x];
   }
   const n = SS * SS, data = new Uint8ClampedArray(W * H * 4), hasAlpha = !!(mat.cutout && p.cutout);
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
@@ -576,10 +578,9 @@ export function generate(opts = {}) {
     }
   }
   // normal map from the same height field (not an N64 feature: for engines with per-pixel lighting). Green = up.
-  const normal = new Uint8ClampedArray(W * H * 4), ks = (2.2 * Math.max(0.4, p.bevel)) / n;
+  const normal = new Uint8ClampedArray(W * H * 4), ks = (2.6 * Math.max(0.4, p.bevel)) / n;
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-    const dx = (hs[y * W + mod(x + 1, W)] - hs[y * W + mod(x - 1, W)]) * ks, dy = (hs[mod(y + 1, H) * W + x] - hs[mod(y - 1, H) * W + x]) * ks;
-    const l = Math.hypot(dx, dy, 1), j = (y * W + x) * 4;
+    const i = y * W + x, dx = gx[i] * ks, dy = gy[i] * ks, l = Math.hypot(dx, dy, 1), j = i * 4;
     normal[j] = (-dx / l * 0.5 + 0.5) * 255; normal[j + 1] = (dy / l * 0.5 + 0.5) * 255; normal[j + 2] = (1 / l * 0.5 + 0.5) * 255; normal[j + 3] = 255;
   }
   meta.anim = mat.anim || {};
