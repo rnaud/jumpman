@@ -1,0 +1,123 @@
+# What GoldenEye does differently, measured
+
+Measured from a local copy of the US cartridge with `analysis/goldeneye.py`. Nothing from the game is stored here;
+the script reads your own ROM, writes decoded textures and statistics to a work directory outside the repository,
+and prints every number below in about six seconds:
+
+    python analysis/goldeneye.py <rom> <work dir> --sheets
+
+The other three documents (ANALYSIS.md, GEOMETRY.md, WORLDS.md) describe cartoon platformers. GoldenEye is the
+opposite pole of the same console: photo-sourced, grey, interior, and dressed with furniture instead of collectables.
+
+## Textures
+
+2,698 of 2,700 textures decoded (two use a header the decoder does not recognise).
+
+| | GoldenEye | Mario 64 | Banjo-Kazooie | Ocarina |
+|---|---|---|---|---|
+| Most common size | 32x32 (39%) | 32x32 (49%) | 64x64 (69%) | 32x32 (27%) |
+| Fits in 64x64 | 88% | | | |
+| Median colours per texture | 83 | 62 | 16 | 76 |
+| Greyscale textures | 41% | few | few | 13% |
+| World textures: saturation | 0.24 | 0.47 | 0.67 | 0.41 |
+| World textures: brightness | 0.44 | 0.45 | 0.31 | 0.37 |
+
+- **Four in ten textures have no colour at all.** 860 are stored as 4-bit or 8-bit intensity (with or without
+  alpha) and 1,113 measure as grey. Concrete, steel, floor plates, grilles, pipes, vents and control panels are
+  grey images; the level tints them per vertex. Props are 57% grey, guns 52%, the world 41%, people only 8%.
+- **The colour that exists is weak.** Median saturation of the coloured world textures is 0.24, half of Mario 64's.
+  Colour is spent on a few signal objects: red alarm lights and buttons, yellow and black hazard stripes, green
+  screens, warning signs, wood crates.
+- **They are photographs, not paintings.** Median 83 distinct colours per texture, and on the contact sheets faces,
+  uniforms, rock, rust and foliage are plainly scanned and shrunk. Storage is a 256-colour
+  palette for 65% of textures; 4.7 bits per texel on the cartridge after compression.
+- **Detail is drawn as dark lines on a mid grey**: panel seams, rivets, louvres, keyboard keys, lettering. A wall
+  texture is a flat plate with a border and one feature (a vent, a hatch, a stripe), so tiling it reads as
+  panelling.
+- **Signs and words are everywhere** (seen on the sheets, not counted): stencilled labels, door numbers, warning
+  triangles, Cyrillic lettering, screens with readouts.
+- **Odd sizes exist for a reason**: 32x48 and 32x64 for body parts (faces, torsos, legs: 309 of the 475 people
+  textures), 128x47 strips for wide machinery fronts, 33x33 and 65x65 for images that must not wrap.
+- 83% of textures carry mip levels (built at load from the stored image); 23% have an alpha channel (grilles,
+  fences, glass, foliage).
+
+## Models
+
+| | Count | Triangles: 10th percentile / median / 90th / largest | Textures per model (median) |
+|---|---|---|---|
+| Props | 340 | 12 / 30 / 168 / 1,018 | 3 |
+| People (bodies and heads) | 80 | 59 / 345 / 686 / 1,355 | 11 |
+| Guns (first-person) | 92 | 22 / 191 / 621 / 1,373 | 5 |
+
+- **A prop is a textured box.** 70% of props are 50 triangles or fewer and a fifth are 12 or fewer (a crate, a
+  monitor, a filing cabinet, a desk is 8). The photo texture does the work the geometry does in Mario or Banjo.
+  Only 29 props exceed 200 triangles (vehicles, a helicopter, a satellite dish).
+- **A person is a body of 330 triangles or more (median 476) plus a head of 50 to 220**, in rigid pieces (15 in
+  the one file read by hand), with 14 small
+  textures on the body and 4 on the head (a face photo front, side and back). Heads and bodies are separate
+  models mixed at load: 43 bodies and 37 heads give the game its crowd. That is the same idea as `vary()` here,
+  done with swaps instead of a seed.
+- The gun in the player's hand is the most detailed thing on screen (up to 1,373 triangles), because it is always
+  close.
+
+## Levels
+
+20 levels with geometry: 1,300 to 11,800 triangles, median 5,200, drawn with a median of 57 textures (10 to 117).
+The count is of triangles in the room display lists; rooms are stored separately so only the visible ones are drawn.
+
+Placed objects in the 21 single-player setups: 4,660 in all, 222 per level on average, 20 to 40 different models
+per level.
+
+| Kind | Placed | Share |
+|---|---|---|
+| Scenery props (crates, furniture, plants, screens) | 1,496 | 32% |
+| Weapons (most of them in guards' hands) | 914 | 20% |
+| Guards | 665 | 14% |
+| Doors | 433 | 9% |
+| Hats | 349 | 7% |
+| Monitors and screens | 277 | 6% |
+| Glass panes | 282 | 6% |
+| Body armour, ammunition, keys | 136 | 3% |
+| Security: automatic guns, cameras, alarms | 63 | 1% |
+
+- **A few cheap props, repeated, dress a level.** The most placed scenery: 237 windows, 228 small wooden crates,
+  124 cardboard boxes, 120 palms, 115 wall screens, 81 metal crates, 68 televisions, 64 oil drums, 47 bookshelves,
+  41 desks, 32 lockers, 32 keyboards, 25 chairs. The jungle level places 371 props.
+- **Scenery is what the player's verb acts on.** Each placed prop carries a health value in its record; glass,
+  screens and crates are there to be shot, as pots and grass are there to be cut in Ocarina (WORLDS.md).
+- **Doors are the level structure**: 21 per level on average.
+  Mario 64 gates progress with stars and Banjo with notes; here the gate is literally a door.
+- **Guards are 14% of placements**, twice Mario 64's share of enemies and three times Ocarina's, and each one is a
+  body, a head, a hat and a gun picked separately.
+
+## What this means for the generator
+
+Already in line: variants from separate parts (`vary`), props that answer the player, a small kit per world.
+
+Worth adding, in order of effect for the cost:
+
+1. **Grey textures tinted by vertex colour.** Generate intensity-only plates (panel, grille, vent, pipe, floor
+   tread, concrete) and let the world tint them. One texture then serves many rooms, which is how 834 world
+   textures cover 20 levels.
+2. **A "plate with one feature" texture family**: flat mid grey, dark seam border, one vent, hatch, stripe or label.
+3. **Signal colour only on signal objects**: keep an industrial world near 0.25 saturation and reserve red, yellow
+   and green for lights, hazard stripes and screens.
+4. **Signs, stencils and screens** as a generated sprite family (numbers, arrows, warning triangles, readouts).
+5. **Box props with a picture on them**: monitor, console, locker, cabinet, crate at 12 to 50 triangles, placed by
+   the dozen, each breakable.
+6. **Doors as gates**: a door prop tied to the existing flag and button system, placed 15 to 25 per indoor world.
+7. **Separate head, hat and held item per person**, each picked on its own, for crowds of guards.
+
+## Not done
+
+- **Animations were not extracted.** The animation data is on the cartridge in a bit-packed format whose table
+  could not be located by inspection, so there are no numbers on clip counts, lengths or joint motion.
+- Models were measured by walking their display lists (triangles, vertices, textures). The joint tree, levels of
+  detail and sizes in metres were not decoded, so the triangle counts for people include every level of detail
+  stored in the file, and no model was rebuilt for viewing.
+- Level triangle counts come from classifying the compressed room blocks by their last command; a level whose
+  rooms use a different layout would be under-counted (the multiplayer-only maps are not in the table).
+- Texel density and texture repeats per polygon (measured for the other games) need the room vertex data paired
+  with its display lists, which was not done.
+- The repository linked as the starting point is a recompilation of the Xbox 360 edition of the game. It contains
+  no asset exporter and cannot read the N64 cartridge, so nothing here comes from it.
