@@ -189,6 +189,7 @@ function addMeshes(parts, target, texOf, shade, allLit = false) {
  *  their vertices are written, already placed by their bones, into one shared geometry with one group per texture. A person of 29 pieces becomes about
  *  12 draws and two buffer uploads. Left as separate meshes: blinking eyes and talking mouths (their texture is swapped per mesh) and tagged pieces. */
 function batchFigure(fig, target) {
+  if (LINK.has('nobatch')) return; // for comparing against one mesh per piece
   const ps = fig.meshes.filter((m) => m.parent === target && !m.userData.tag && !m.userData.batched && !m.material.userData.lids && !m.material.userData.mouth && m.geometry.attributes.uv && m.geometry.attributes.color);
   if (ps.length < 3) return;
   const mats = [...new Set(ps.map((m) => m.material))]; ps.sort((a, b) => mats.indexOf(a.material) - mats.indexOf(b.material));
@@ -891,7 +892,7 @@ function stepWalk(dt) {
     if (walk.idleT > 36) clip = 'sit'; else if (into > 0 && into < FIDGETS[n % 3][1]) clip = FIDGETS[n % 3][0];
   } else walk.idleT = 0;
   const again = P.events.includes('punch');
-  for (const fig of avatar.userData.figs || []) { const st = fig.st, was = st.clip; play(st, clip, again); if (st.clip !== was) { if (clip === 'pickup') st.t = 0.12; else if (clip === 'throw') st.t = 0.24; else if (!P.ground && !P.ledge && !P.swim && !P.ladder && !walk.carry) st.t = A === 'jump' ? 0.14 : A === 'backflip' ? 0.1 : A === 'fall' ? 0 : 0.06; } fig.clip = null; fig.inp = { speed, vy: P.vy, climb: P.ladder ? P.climbY : null }; } // in the air a clip starts past its wind-up: the game has already left the ground
+  for (const fig of avatar.userData.figs || []) { const st = fig.st, was = st.clip; play(st, clip, again); if (st.clip !== was) { if (clip === 'pickup') st.t = 0.12; else if (clip === 'throw') st.t = 0.24; else if (!P.ground && !P.ledge && !P.swim && !P.ladder && !walk.carry) st.t = A === 'jump' ? 0.14 : A === 'backflip' ? 0.1 : A === 'fall' ? 0 : 0.06; } if (st.clip !== was || P.ground) fig.v0 = Math.max(2.5, P.vy); fig.clip = null; fig.inp = { speed, vy: P.vy, climb: P.ladder ? P.climbY : null, air: !P.ground && !P.ledge && !P.swim && !P.ladder ? (fig.v0 - P.vy) / (2 * fig.v0) : null }; } // in the air a clip starts past its wind-up: the game has already left the ground
   avatar.rotation.set(0, P.facing, 0, 'YXZ'); avatar.position.copy(p);
   avatar.visible = walk.third && !(P.hurt > 0 && Math.floor(P.hurt * 14) % 2); animate(avatar, walk.moving, walk.phase); stepFigures(avatar, dt);
   const g = P.ground ? null : cast(p.x, p.y + 0.4, p.z, DOWN, 40); avatarShadow.position.set(p.x, (g ? g.point.y : p.y) + 0.05, p.z); avatarShadow.visible = walk.third; // the round shadow stays on the ground: how you judge a landing
