@@ -85,13 +85,13 @@ export const ASSETS = {
     { slot: 0, geometry: at(cyl(0.5, 0.5, 3, 8, 3, 3), 0, 1.8, 0) },
     { slot: 1, geometry: at(box(1.4, 0.3, 1.4), 0, 0.15, 0) }, { slot: 1, geometry: at(box(1.4, 0.3, 1.4), 0, 3.45, 0) }] },
   rock: { label: 'Rock', slots: ['rock'], build: (seed) => [
-    { slot: 0, geometry: at(blob(1.1, seed, 1), 0, 0.6, 0) }, { slot: 0, geometry: at(blob(0.55, seed + 9, 1), 1.2, 0.3, 0.5) }] },
+    { slot: 0, geometry: at(blob(1.1, seed, 0, 0.75, 0.2), 0, 0.6, 0) }, { slot: 0, geometry: at(blob(0.55, seed + 9, 0, 0.75, 0.2), 1.2, 0.3, 0.5) }] },
   tree: { label: 'Tree', slots: ['bark', 'grass'], build: (seed) => [
-    { slot: 0, geometry: at(cyl(0.22, 0.34, 1.8, 6, 2, 1.8), 0, 0.9, 0) },
-    { slot: 1, geometry: at(blob(1.25, seed, 1, 0.85, 0.2), 0, 2.5, 0) }, { slot: 1, geometry: at(blob(0.8, seed + 3, 1, 0.8, 0.2), 0.7, 2.0, 0.4) }] },
+    { slot: 0, geometry: at(cyl(0.22, 0.34, 1.8, 5, 2, 1.8), 0, 0.9, 0) },
+    { slot: 1, geometry: at(blob(1.3, seed, 0, 0.85, 0.14), 0, 2.5, 0) }, { slot: 1, geometry: at(blob(0.85, seed + 3, 0, 0.8, 0.14), 0.8, 2.0, 0.4) }] },
   pine: { label: 'Pine tree', slots: ['bark', 'grass'], build: () => [
-    { slot: 0, geometry: at(cyl(0.2, 0.28, 1, 6, 2, 1), 0, 0.5, 0) },
-    ...[0, 1, 2].map((i) => ({ slot: 1, geometry: at(cyl(0.02, 1.3 - i * 0.3, 1.4, 7, 5 - i, 1.4), 0, 1.4 + i * 0.85, 0) }))] },
+    { slot: 0, geometry: at(cyl(0.2, 0.28, 1, 5, 2, 1), 0, 0.5, 0) },
+    ...[0, 1, 2].map((i) => ({ slot: 1, geometry: at(cyl(0.02, 1.3 - i * 0.3, 1.4, 6, 5 - i, 1.4), 0, 1.4 + i * 0.85, 0) }))] },
   bush: { label: 'Bush (cutout cards)', slots: ['fern'], build: () => [0, 1, 2].map((i) => ({ slot: 0, double: true, geometry: at(card(2, 2), 0, 1, 0, (i * Math.PI) / 3) })) },
   fence: { label: 'Fence', slots: ['picket', { material: 'planks', rot: true }], build: () => [
     ...[-2, 0, 2].map((x) => ({ slot: 0, double: true, geometry: at(card(2, 1.2, 2, 1), x, 0.6, 0) })),
