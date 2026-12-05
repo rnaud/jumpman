@@ -269,6 +269,26 @@ Still open: extreme slider settings (very short with a huge head, arms raised wi
 leaks at elbows and hips; limbs can still pass through the trunk or each other in a stride, since nothing checks
 for that; the baggy trouser top on the carpenter has a jagged lower edge.
 
+## Ninth pass: hands
+
+Our hand was a four-sided mitten ending in a point with a cone for a thumb. The townsfolk's hands (26 to 28 triangles,
+18 or 19 vertices, about half as thick as they are broad) are built differently:
+
+- **A flat palm** that widens from the wrist.
+- **The four fingers as one flat block**, bent at the knuckles towards the palm, ending in a blunt edge. On several
+  figures this block has its own 16x16 texture: skin with three dark vertical lines. Those lines are what make it
+  read as four fingers. (This is the "three dark bars" swatch that the seventh pass took for a clothing texture.)
+- **The thumb as its own wedge** of three or four triangles off the side of the palm near the wrist, with a clear
+  notch between it and the fingers.
+- A working fist (the carpenter) is the same pieces with the finger block folded right under.
+
+`handOf` now builds that: one slab of 24 triangles for palm and fingers, bent at the knuckle line (`curl`, 0.5 radians
+unless the figure says otherwise), and a closed three-sided thumb, 33 triangles in all. The new `hand` texture is
+plain skin in its top half and the finger lines in its bottom half, so the hand needs no extra texture slot. The
+Mario-recipe figures keep their ball fists.
+
+Not done: hands that change shape (open, pointing, gripping the staff or spear), and a separate finger texture.
+
 ## Monsters
 
 35 monsters from the two games were measured. They are far smaller than people:

@@ -12,6 +12,10 @@ const NEW = {
     make() { return (u, v, o) => { o.h = 0.5; o.t = 0.56; o.m = 0; }; } }, // no texture to speak of: the run-time light does all the shading
   skin: { label: 'Skin', cat: 'Characters', A: [24, 0.3, 1], B: [15, 0.5, 0.5], bevel: 0.1, grain: 0.3, lum: 1.5,
     make(c) { const s = c.seed; return (u, v, o) => { const a = fbm(u, v, 2 * c.ax, 2 * c.ay, 2, s); o.h = 0.5; o.t = 0.52 + (a - 0.5) * 0.14; o.m = 0; }; } },
+  hand: { label: 'Hand (skin, finger lines)', cat: 'Characters', A: [24, 0.3, 1], B: [15, 0.5, 0.5], bevel: 0, grain: 0.15, lum: 1.5, tile: false,
+    // Ocarina's hands: the four fingers are one flat block, and a 16-texel texture of three dark lines makes them fingers.
+    // Top half plain skin for the palm and the back of the hand, bottom half the fingers.
+    make() { return (u, v, o) => { o.h = 0.5; o.m = 0; o.t = 0.54 - 0.05 * v; if (v > 0.52) { const x = Math.abs(fract(u * 4) - 0.5), edge = u > 0.12 && u < 0.88; if (edge && x > 0.4) o.t -= 0.3 * sstep(0.52, 0.62, v); } else if (v > 0.47) o.t -= 0.05; }; } },
   fur: { label: 'Fur', cat: 'Characters', A: [28, 0.6, 0.5], B: [35, 0.5, 0.8], bevel: 0.6, grain: 1.4,
     make(c) {
       const s = c.seed, nx = cnt(10, c.sx);

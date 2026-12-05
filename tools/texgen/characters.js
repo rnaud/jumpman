@@ -44,6 +44,20 @@ function faceParts(hw, hs, hd, chin, lite) {
   const eyes = [3, 4].map((side) => span(skull(hw, hs, hd, chin, 8, lite, (j, i) => eyeB.includes(j) && i === side), side === 4));
   return [pin(skull(hw, hs, hd, chin, 8, lite, (j, i) => !is(eyeB)(j, i) && !is(mouthB)(j, i))), eyes, span(skull(hw, hs, hd, chin, 8, lite, is(mouthB)))];
 }
+/** A hand the way Ocarina builds one, hanging from the wrist at the origin: a flat slab (palm, then the four fingers as one block
+ *  bent at the knuckles towards the palm) and a thumb wedge off the front edge. About 33 triangles. The texture's top half is plain
+ *  skin, its bottom half draws the fingers. hb breadth, hl length, wr wrist radius, s which side (the palm faces the body), curl in radians. */
+function handOf(hb, hl, wr, s, curl) {
+  const ky = -hl * 0.45, c = Math.cos(curl), sn = Math.sin(curl) * -s, dims = [[0, 0], [hb * 0.07, hb * 0.4], [hb * 0.15, hb * 0.5], [Math.min(wr * 0.55, hb * 0.16), Math.min(wr * 0.8, hb * 0.4)], [0, 0]]; // [half thickness, half breadth] at each ring
+  const g = loft([[-hl * 1.03, 0.01], [-hl, 1], [ky, 1], [0, 1], [hl * 0.06, 0.01]], 4, (j, x, y, z) => { // from the fingertips up to the wrist
+    const [t, b] = dims[j], px = (x - z) * t, pz = (x + z) * b, dy = y - ky; // the loft's diamond turned into a box
+    return j > 1 ? [px, y, pz] : [px * c - dy * sn, ky + px * sn + dy * c, pz]; // past the knuckles, turned about the knuckle line
+  });
+  const uv = g.attributes.uv; for (let i = 0; i < uv.count; i++) { const k = Math.round(uv.getX(i) * 4), r = Math.round(uv.getY(i) * 4); uv.setXY(i, [0.02, 0.02, 0.98, 0.98, 0.02][k], [0.02, 0.02, 0.5, 0.98, 0.98][r]); }
+  g.computeVertexNormals();
+  const thumb = pin(place(loft([[-hl * 0.08, 0.01], [-hl * 0.02, hb * 0.17], [hl * 0.24, hb * 0.15, hb * 0.19], [hl * 0.36, 0.01]], 3), -s * hb * 0.06, -hl * 0.14, hb * 0.34, 0, 2.45), 0.5, 0.1);
+  return [g, thumb];
+}
 /** Mark the vertices of a tube that sit on its joint ring: they stay with the bone above while the rest turns (see CHARACTERS.md). */
 const ringOf = (g, on) => { const p = g.attributes.position, f = new Uint8Array(p.count); for (let i = 0; i < p.count; i++) f[i] = on(p.getX(i), p.getY(i), p.getZ(i)) ? 1 : 0; return f; };
 /** An arm the way Ocarina skins one: two tubes that share the ring at the joint, tilted half way round the bend, so the
@@ -207,8 +221,8 @@ function folk(o0) {
       const low = { ...arm, ...ELBOW, joint: elbowAt(sh, s * lean, A.fwd, l1) };
       parts.push({ ...low, fixed: ring, slot: o.sleeves === false ? S.skin : S.body, geometry: hg(fore) });
       parts.push({ ...low, slot: 7, geometry: hg(open(loft([[-l2 * 1.02, fa * 0.84], [-l2 * 0.84, fa * 0.93]], 4)), true) }); // cuff
-      parts.push({ ...low, slot: S.hands, geometry: hg(at(loft([[-hl, 0.01], [-hl * 0.9, hb * 0.22, hb * 0.36], [-hl * 0.45, hb * 0.3, hb * 0.52], [0, fa * 0.75], [hl * 0.06, 0.01]], 4), 0, -l2, 0), true) }); // mitten: 4 sides, flat
-      parts.push({ ...low, slot: S.hands, geometry: hg(place(loft([[-hl * 0.04, 0.01], [hl * 0.05, hb * 0.2], [hl * 0.26, hb * 0.17], [hl * 0.34, 0.01]], 3), 0, -l2 - hl * 0.3, hb * 0.34, 0, 2.3), true) }); // thumb: a closed stub
+      const [palm, thumb] = handOf(hb, hl, fa, s, o.curl ?? 0.5);
+      parts.push({ ...low, slot: S.hands, geometry: hg(at(palm, 0, -l2, 0), true) }, { ...low, slot: S.hands, geometry: hg(at(thumb, 0, -l2, 0), true) });
       const stride = o.skirt != null ? Math.min(1, Math.atan2(F(o.hem[1]) * 0.36 - F(o.shin), Math.max(0.01, hipY - Math.max(F(o.skirt), ankY))) / 0.5) : 1; // under a skirt the legs take steps short enough to stay inside the hem
       const lx = s * (o.skirt != null ? Math.min(F(o.legX), F(o.hem[0]) * 0.3 - F(o.shin) * 0.5) : F(o.legX)), leg = { pivot: [lx, hipY, 0], anim: swing(s > 0 ? Math.PI : 0, 0.5 * stride) }, kn = kneeY - hipY, an = ankY - hipY;
       parts.push({ ...leg, slot: o.skirt != null ? S.skin : S.legs, geometry: at(loft([[kn, knR], [kn * 0.45, thR], [-F(0.02), thR * 1.1], [F(0.01), 0.01]], 4), lx, hipY, 0) }); // thigh, down to the shared knee ring, down to the shared knee ring
@@ -245,11 +259,11 @@ export const FEATURES = [
 /** Colours to swap: [key, label]. */
 export const COLOURS = [['skinColor', 'Skin'], ['hairColor', 'Hair'], ['eyeColor', 'Eyes'], ['mainColor', 'Outfit'], ['secondColor', 'Outfit, second'], ['trimColor', 'Trim']];
 export const PALETTES = { skinColor: [[0.98, 0.78, 0.6], [0.93, 0.78, 0.5], [0.8, 0.58, 0.4], [0.55, 0.36, 0.24], [0.36, 0.24, 0.17], [0.7, 0.72, 0.62], [0.55, 0.75, 0.5]], hairColor: [[0.45, 0.25, 0.1], [0.2, 0.12, 0.06], [0.08, 0.07, 0.07], [0.85, 0.7, 0.3], [0.72, 0.28, 0.1], [0.88, 0.88, 0.85], [0.3, 0.4, 0.75], [0.8, 0.3, 0.55]], eyeColor: [[0.2, 0.35, 0.75], [0.3, 0.3, 0.2], [0.2, 0.5, 0.3], [0.35, 0.22, 0.12], [0.5, 0.2, 0.6]] };
-const SKINNED = new Set(['skin', 'faceskin', 'eye', 'mouth']);
+const SKINNED = new Set(['skin', 'faceskin', 'eye', 'mouth', 'hand']);
 /** The texture slots of a figure after swapping features: skin tone, hair and eye colour, eye and mouth style, outfit and its colours. */
 export function restyle(c, k) {
   const slots = c.slots.map((sp) => (typeof sp === 'string' ? { material: sp } : { ...sp })), e = c.build.o && c.build.o.eye; if (!k || e == null) return slots;
-  if (k.skinColor) for (const sp of slots) if (SKINNED.has(sp.material)) sp.colorA = k.skinColor;
+  if (k.skinColor) for (const sp of slots) if (SKINNED.has(sp.material) && !sp.glove) sp.colorA = k.skinColor;
   if (k.hairColor) slots[S.hair].colorA = k.hairColor;
   if (k.eyeColor) slots[e].colorC = k.eyeColor;
   if (k.eyes != null) slots[e].kind = +k.eyes;
@@ -283,22 +297,22 @@ export const CHARACTERS = {
         parts.push({ ...d.head, slot: S.hair, geometry: at(open(loft([[d.hs * 0.12, d.hw * 0.66, d.hd * 0.66], [d.hs * 0.2, d.hw * 0.7, d.hd * 0.7], [d.hs * 0.45, d.hw * 0.5, d.hd * 0.5], [d.hs * 0.6, d.hw * 0.2, d.hd * 0.2], [d.hs * 0.64, 0.01]], 8)), 0, d.hc, 0) });
         parts.push({ ...d.head, slot: S.hair, geometry: place(spike(d.hs * 0.07, d.hs * 0.34, 4), 0, d.hc + d.hs * 0.58, 0, 0.5) });
       } }) },
-  villager: { label: 'Carpenter (Ocarina recipe)', character: true, slots: [wear([0.95, 0.8, 0.45]), plain([0.86, 0.84, 0.8]), tint('skin', [0.93, 0.78, 0.5]), face(1, [0.93, 0.78, 0.5], [0.3, 0.3, 0.2]), tint('hair', [0.2, 0.12, 0.06]), flat([0.15, 0.25, 0.62]), tint('skin', [0.93, 0.78, 0.5]), flat([0.2, 0.32, 0.7])],
+  villager: { label: 'Carpenter (Ocarina recipe)', character: true, slots: [wear([0.95, 0.8, 0.45]), plain([0.86, 0.84, 0.8]), tint('skin', [0.93, 0.78, 0.5]), face(1, [0.93, 0.78, 0.5], [0.3, 0.3, 0.2]), tint('hair', [0.2, 0.12, 0.06]), flat([0.15, 0.25, 0.62]), tint('hand', [0.93, 0.78, 0.5]), flat([0.2, 0.32, 0.7])],
     // measured from the game's carpenter: a chest deeper than it is wide, arms as thick as the neck is long, hands two thirds of a head, baggy thighs over thin shins, long flat shoes
     build: folk({ h: 1.45, neck: 0.775, shoulderY: 0.69, shoulderX: 0.15, hipY: 0.44, kneeY: 0.23, chest: [0.29, 0.3], waist: [0.29, 0.3], hips: [0.31, 0.31], belly: 0.8, slouch: 1, headW: 0.19, headD: 0.2, chin: 1,
       arm: [0.11, 0.095], armLen: [0.19, 0.14], hand: [0.13, 0.12], thigh: 0.17, knee: 0.1, shin: 0.07, legX: 0.1, foot: [0.24, 0.12], hair: 'short', sleeves: false, socks: true, arms: { lean: 0.3, bend: 0.55, fwd: 0.15 },
       facial: 'moustache', extras(parts, d) {
         parts.push({ slot: 7, geometry: open(loft([[d.y(0.3), d.pw * 0.5, d.pd * 0.55, d.F(0.03)], [d.y(1.0), d.shX * 0.9, d.cd * 0.42, d.sz + d.F(0.01)], [d.y(1.02), 0.01, 0.01, d.sz]], 8).scale(0.5, 1, 1.04).translate(d.shX * 0.45, 0, 0)) }); } }) }, // sash over one shoulder
-  woman: { label: 'Townswoman (Ocarina recipe)', character: true, slots: [wear([0.55, 0.25, 0.2]), wear([0.2, 0.42, 0.36], 2, [0.85, 0.8, 0.6], 1), tint('skin', SKIN), face(4, SKIN, [0.2, 0.35, 0.75]), tint('hair', [0.72, 0.28, 0.1]), plain([0.35, 0.18, 0.1]), tint('skin', SKIN), flat([0.92, 0.88, 0.75])],
+  woman: { label: 'Townswoman (Ocarina recipe)', character: true, slots: [wear([0.55, 0.25, 0.2]), wear([0.2, 0.42, 0.36], 2, [0.85, 0.8, 0.6], 1), tint('skin', SKIN), face(4, SKIN, [0.2, 0.35, 0.75]), tint('hair', [0.72, 0.28, 0.1]), plain([0.35, 0.18, 0.1]), tint('hand', SKIN), flat([0.92, 0.88, 0.75])],
     // measured from the game's townswoman: head a fifth of the height and wider than the ribcage, legs over half, a bell of a skirt, arms folded
     build: folk({ h: 1.42, neck: 0.8, shoulderY: 0.715, shoulderX: 0.08, hipY: 0.55, kneeY: 0.31, chest: [0.14, 0.14], waist: [0.105, 0.1], hips: [0.17, 0.15], bust: 1, headW: 0.16, headD: 0.18,
       arm: [0.048, 0.04], armLen: [0.15, 0.12], hand: [0.055, 0.075], thigh: 0.05, shin: 0.045, foot: [0.15, 0.048], skirt: 0.17, hem: [0.26, 0.27], hair: 'long', ears: 'point', puff: true, arms: { lean: 0.1, bend: 1.4, fwd: -0.05, turn: 1.0 } }) },
-  elder: { label: 'Elder (Ocarina recipe)', character: true, slots: [wear([0.42, 0.3, 0.52]), wear([0.42, 0.3, 0.52], 2, [0.85, 0.75, 0.4], 3), tint('skin', [0.9, 0.72, 0.58]), face(7, [0.9, 0.72, 0.58], [0.3, 0.3, 0.35]), tint('hair', [0.88, 0.88, 0.85]), plain([0.3, 0.2, 0.12]), tint('skin', [0.9, 0.72, 0.58]), flat([0.85, 0.75, 0.4]), tint('woodgrain', [0.5, 0.33, 0.16])],
+  elder: { label: 'Elder (Ocarina recipe)', character: true, slots: [wear([0.42, 0.3, 0.52]), wear([0.42, 0.3, 0.52], 2, [0.85, 0.75, 0.4], 3), tint('skin', [0.9, 0.72, 0.58]), face(7, [0.9, 0.72, 0.58], [0.3, 0.3, 0.35]), tint('hair', [0.88, 0.88, 0.85]), plain([0.3, 0.2, 0.12]), tint('hand', [0.9, 0.72, 0.58]), flat([0.85, 0.75, 0.4]), tint('woodgrain', [0.5, 0.33, 0.16])],
     // small, big-headed, bent over a staff, robe to the floor
     build: folk({ h: 1.15, neck: 0.74, shoulderY: 0.66, shoulderX: 0.1, hipY: 0.42, kneeY: 0.24, chest: [0.2, 0.2], waist: [0.19, 0.19], hips: [0.22, 0.2], slouch: 1.6, headW: 0.2, headD: 0.22, arm: [0.06, 0.055], armLen: [0.16, 0.13], hand: [0.075, 0.09],
       skirt: 0.03, hem: [0.36, 0.34], foot: [0.17, 0.07], hair: 'bun', beard: 0.8, armR: { lean: 0.3, bend: 1.3, fwd: 0.45 }, armL: { lean: 0.15, bend: 0.8, fwd: -0.35 },
       extras(parts, d) { const x = d.shX + d.F(0.1), z = d.sz + d.F(0.22); parts.push({ slot: 8, geometry: at(open(cyl(0.02, 0.026, d.H * 1.05, 4, 1, 1)), x, d.H * 0.525, z) }); parts.push({ slot: 8, geometry: at(ball(0.055, 0.055, 0.055, 5, 3), x, d.H * 1.07, z) }); } }) },
-  knight: { label: 'Guard (Ocarina recipe)', character: true, slots: [flat([0.62, 0.66, 0.72]), flat([0.42, 0.45, 0.52]), tint('skin', SKIN), face(10, SKIN, [0.3, 0.25, 0.2]), flat([0.72, 0.75, 0.8]), flat([0.2, 0.2, 0.24]), wear([0.4, 0.3, 0.2]), flat([0.85, 0.7, 0.2]), wear([0.72, 0.1, 0.1], 3, [0.9, 0.75, 0.2]), 'diamonds', tint('woodgrain', [0.5, 0.33, 0.16])],
+  knight: { label: 'Guard (Ocarina recipe)', character: true, slots: [flat([0.62, 0.66, 0.72]), flat([0.42, 0.45, 0.52]), tint('skin', SKIN), face(10, SKIN, [0.3, 0.25, 0.2]), flat([0.72, 0.75, 0.8]), flat([0.2, 0.2, 0.24]), tint('hand', [0.4, 0.3, 0.2], { glove: true }), flat([0.85, 0.7, 0.2]), wear([0.72, 0.1, 0.1], 3, [0.9, 0.75, 0.2]), 'diamonds', tint('woodgrain', [0.5, 0.33, 0.16])],
     // broad, planted, chest out, spear arm bent
     build: folk({ h: 1.6, neck: 0.815, shoulderY: 0.73, shoulderX: 0.13, hipY: 0.5, kneeY: 0.28, chest: [0.26, 0.21], waist: [0.19, 0.16], hips: [0.2, 0.17], headW: 0.15, headD: 0.17, chin: 0.9, arm: [0.085, 0.075], armLen: [0.18, 0.14], hand: [0.085, 0.09],
       thigh: 0.1, shin: 0.085, legX: 0.065, foot: [0.19, 0.085], hair: 'helmet', armR: { lean: 0.3, bend: 1.15, fwd: 0.1 }, armL: { lean: 0.35, bend: 0.95, fwd: 0.2 },
@@ -310,7 +324,7 @@ export const CHARACTERS = {
         parts.push({ slot: 10, geometry: at(open(cyl(0.016, 0.016, d.H * 1.2, 4, 1, 1)), x, d.H * 0.6, z) }); parts.push({ slot: 4, geometry: at(spike(0.045, 0.2, 4), x, d.H * 1.2, z) }); // spear, planted
         parts.push({ slot: 9, geometry: place(open(cyl(d.F(0.13), d.F(0.13), 0.04, 8, 1, 1)), -d.shX - d.F(0.1), d.hipY + d.F(0.1), d.F(0.1), Math.PI / 2, 0).rotateY(0.5) }); // round shield
       } }) },
-  ghoul: { label: 'Ghoul enemy (Ocarina recipe)', character: true, enemy: true, slots: [tint('skin', [0.7, 0.72, 0.62]), wear([0.3, 0.26, 0.2]), tint('skin', [0.7, 0.72, 0.62]), face(2, [0.7, 0.72, 0.62]), tint('hair', [0.2, 0.2, 0.2]), tint('skin', [0.62, 0.64, 0.55]), tint('skin', [0.62, 0.64, 0.55]), tint('skin', [0.6, 0.62, 0.53])],
+  ghoul: { label: 'Ghoul enemy (Ocarina recipe)', character: true, enemy: true, slots: [tint('skin', [0.7, 0.72, 0.62]), wear([0.3, 0.26, 0.2]), tint('skin', [0.7, 0.72, 0.62]), face(2, [0.7, 0.72, 0.62]), tint('hair', [0.2, 0.2, 0.2]), tint('skin', [0.62, 0.64, 0.55]), tint('hand', [0.62, 0.64, 0.55]), tint('skin', [0.6, 0.62, 0.53])],
     // measured from the game's undead: wide flat ribcage on a pinched waist, head hung forward of the chest, stick limbs, long hands
     build: folk({ h: 1.5, neck: 0.78, shoulderY: 0.74, shoulderX: 0.135, hipY: 0.52, kneeY: 0.27, chest: [0.27, 0.15], waist: [0.14, 0.11], hips: [0.17, 0.13], slouch: 2.6, headW: 0.16, headD: 0.2, chin: 0.5,
       arm: [0.06, 0.05], armLen: [0.19, 0.19], hand: [0.07, 0.13], thigh: 0.085, shin: 0.05, legX: 0.05, foot: [0.17, 0.075], skirt: 0.4, hem: [0.2, 0.17], hair: false, sleeves: false, arms: { lean: 0.15, bend: 0.5, fwd: 0.55 } }) },
