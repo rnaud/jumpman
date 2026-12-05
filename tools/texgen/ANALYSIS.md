@@ -64,7 +64,7 @@ darker still by vertex colours; Ocarina is muted and gets its colour mood from v
   mostly repeat. About a quarter of all uses are clamped (signs, faces, decals).
 - Cutouts: 18% of textures have one-bit alpha (fences, leaves, grates); soft alpha is rare (5%).
 - Filtering: the console blends three texels instead of four, which gives the slightly diamond-shaped blur.
-- Texel density is low and consistent: about 5 to 10 world units per texel in Mario Kart, Banjo and Ocarina.
+- Texel density is low and consistent: a median of 9 to 11 world units per texel in Mario Kart, Banjo and Ocarina.
 
 ## How the generator uses this
 
@@ -72,5 +72,6 @@ darker still by vertex colours; Ocarina is muted and gets its colour mood from v
 field from the top left, maps tone through one or two generated colour ramps (with the hue drift above), box-filters
 down, adds per-texel grain or speckle, and quantises to the chosen N64 pixel format (5 bits per channel, median-cut
 16 or 256 colour palettes, or tinted greys). The four looks in `STYLES` are the medians from the table. Generated
-sets land within about 10% of each game's brightness, contrast, saturation and grain; they have somewhat less
-large-scale variation (blotches wider than 16 pixels) and slightly cleaner single-ramp colour than the originals.
+sets land within about 10% of each game's brightness, contrast, saturation and grain; the Mario 64 and Ocarina
+looks have less large-scale variation (blotches wider than 16 pixels) than the originals, the Banjo look has more,
+and all four are slightly cleaner single-ramp colour than the real thing.
