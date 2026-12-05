@@ -1,12 +1,12 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
-import { generate, resolve, MATERIALS, STYLES, FORMATS, tmemBytes } from './core.js';
+import { generate, resolve, MATERIALS, STYLES, FORMATS, OVERLAYS, CATEGORIES, tmemBytes } from './texgen.js';
 import { ASSETS, bake } from './assets.js';
 
 const $ = (id) => document.getElementById(id);
 const SLIDERS = [
-  ['scale', 'Pattern size', 0.5, 4, 0.5], ['vary', 'Variation', 0, 2, 0.05], ['gap', 'Gap width', 0, 3, 0.05],
+  ['overlayAmount', 'Overlay amount', 0, 1, 0.05], ['scale', 'Pattern size', 0.5, 4, 0.5], ['vary', 'Variation', 0, 2, 0.05], ['gap', 'Gap width', 0, 3, 0.05],
   ['bevel', 'Bevel light', 0, 2.5, 0.05], ['contrast', 'Contrast', 0, 1, 0.01], ['bright', 'Brightness', 0.4, 1.8, 0.02],
   ['sat', 'Saturation', 0, 2.2, 0.02], ['hue', 'Hue shift', -180, 180, 1], ['hueShift', 'Shadow hue drift', 0, 50, 1],
   ['grain', 'Grain', 0, 0.2, 0.005], ['speckle', 'Speckle', 0, 0.4, 0.01], ['dither', 'Dither', 0, 1, 0.05],
@@ -38,13 +38,18 @@ vec4 threePoint(vec2 uv){ // the N64's cheap bilinear: blends 3 texels instead o
 void main(){ vec4 c = mode == 0 ? threePoint(vUv) : texture2D(map, vUv);
   if (c.a < cut) discard; gl_FragColor = vec4(c.rgb * tint * vCol, 1.0); }`;
 
-function makeMaterial(i) {
+// textures that do not tile (doors, windows, capped edges) are clamped, as the games do
+function setWrap(texture, meta) {
+  const rep = state.display.wrap === 'mirror' ? THREE.MirroredRepeatWrapping : THREE.RepeatWrapping;
+  texture.wrapS = meta.tile ? rep : THREE.ClampToEdgeWrapping; texture.wrapT = meta.tileV ? rep : THREE.ClampToEdgeWrapping;
+}
+function makeMaterial(i, double) {
   const t = tex[i], d = state.display;
   t.texture.magFilter = t.texture.minFilter = d.filter === 'linear' ? THREE.LinearFilter : THREE.NearestFilter;
-  t.texture.wrapS = t.texture.wrapT = d.wrap === 'mirror' ? THREE.MirroredRepeatWrapping : THREE.RepeatWrapping;
+  setWrap(t.texture, t.result.meta);
   t.texture.needsUpdate = true;
   return new THREE.ShaderMaterial({
-    vertexShader: VERT, fragmentShader: FRAG, side: ASSETS[state.asset].double ? THREE.DoubleSide : THREE.FrontSide,
+    vertexShader: VERT, fragmentShader: FRAG, side: double ? THREE.DoubleSide : THREE.FrontSide,
     uniforms: { map: { value: t.texture }, size: { value: new THREE.Vector2(t.result.width, t.result.height) }, mode: { value: d.filter === 'n64' ? 0 : 1 },
       tint: { value: new THREE.Vector3(...t.result.meta.tint) }, cut: { value: t.result.meta.alpha ? 0.5 : -1 } },
   });
@@ -61,11 +66,15 @@ function regen(i) {
 
 function rebuildScene() {
   for (const m of group.children) { m.geometry.dispose(); m.material.dispose(); }
+  controls.target.set(0, 1.1, 0);
   group.clear();
   const parts = ASSETS[state.asset].build(state.slots[0].seed);
   const bb = new THREE.Box3(); for (const p of parts) { p.geometry.computeBoundingBox(); bb.union(p.geometry.boundingBox); }
-  const mats = state.slots.map((_, i) => makeMaterial(i));
-  for (const p of parts) group.add(new THREE.Mesh(bake(p.geometry, state.display.shade, bb.min.y, bb.max.y), mats[p.slot]));
+  const mats = {};
+  for (const p of parts) {
+    const key = p.slot + (p.double ? 'd' : ''), mesh = new THREE.Mesh(bake(p.geometry, state.display.shade, bb.min.y, bb.max.y), mats[key] || (mats[key] = makeMaterial(p.slot, !!p.double)));
+    mesh.userData = { slot: p.slot, double: !!p.double }; group.add(mesh);
+  }
 }
 
 function drawSwatches() {
@@ -89,7 +98,8 @@ function refresh(what = 'slot') {
 const fill = (sel, entries) => { sel.innerHTML = ''; for (const [v, l] of entries) sel.add(new Option(l, v)); };
 fill($('style'), Object.entries(STYLES).map(([k, v]) => [k, v.label]));
 fill($('asset'), Object.entries(ASSETS).map(([k, v]) => [k, v.label]));
-fill($('material'), Object.entries(MATERIALS).map(([k, v]) => [k, v.label]));
+for (const cat of CATEGORIES) { const g = document.createElement('optgroup'); g.label = cat; for (const [k, v] of Object.entries(MATERIALS)) if (v.cat === cat) g.append(new Option(v.label, k)); $('material').append(g); }
+fill($('overlay'), Object.entries(OVERLAYS).map(([k, v]) => [k, v.label]));
 fill($('format'), Object.entries(FORMATS));
 for (const id of ['w', 'h']) fill($(id), [8, 16, 32, 64, 128].map((n) => [n, `${n} px`]));
 for (const [k, label, min, max, step] of SLIDERS) {
@@ -104,7 +114,7 @@ const unhex = (s) => [1, 3, 5].map((i) => parseInt(s.slice(i, i + 2), 16) / 255)
 function syncUI() {
   const p = resolve({ ...state.slots[state.slot], style: state.style });
   $('style').value = state.style; $('asset').value = state.asset; $('material').value = p.material; $('seed').value = p.seed;
-  $('w').value = p.w; $('h').value = p.h; $('format').value = p.format; $('rot').checked = !!p.rot;
+  $('overlay').value = p.overlay; $('w').value = p.w; $('h').value = p.h; $('format').value = p.format; $('rot').checked = !!p.rot;
   for (const [k] of SLIDERS) { const el = $('p_' + k); el.value = p[k]; el.nextElementSibling.textContent = +(+p[k]).toFixed(3); }
   const r = tex[state.slot]?.result;
   if (r) { // show the colours actually in use
@@ -119,19 +129,20 @@ function syncUI() {
 function setAsset(name) {
   state.asset = name; state.slot = 0;
   const a = ASSETS[name];
-  state.slots = a.slots.map((material, i) => ({ material, seed: state.slots[0]?.seed || 1, rot: a.rot?.[i] || undefined, cutout: name === 'bush' }));
+  state.slots = a.slots.map((sp) => ({ seed: state.slots[0]?.seed || 1, ...(typeof sp === 'string' ? { material: sp } : sp) }));
   refresh('all'); syncUI();
 }
 function setStyle(name) {
   state.style = name; const st = STYLES[name];
   state.display = { filter: st.filter, wrap: st.wrap, shade: st.shade };
-  state.slots = state.slots.map((s) => ({ material: s.material, seed: s.seed, rot: s.rot, cutout: s.cutout })); // drop overrides so the look's numbers apply
+  state.slots = state.slots.map((s) => ({ material: s.material, seed: s.seed, rot: s.rot, overlay: s.overlay, overlayAmount: s.overlayAmount })); // drop overrides so the look's numbers apply
   refresh('all'); syncUI();
 }
 const set = (k, v) => { state.slots[state.slot][k] = v; refresh(); syncUI(); };
 $('style').onchange = (e) => setStyle(e.target.value);
 $('asset').onchange = (e) => setAsset(e.target.value);
-$('material').onchange = (e) => { const s = state.slots[state.slot]; state.slots[state.slot] = { material: e.target.value, seed: s.seed, cutout: s.cutout }; refresh(); syncUI(); };
+$('material').onchange = (e) => { const s = state.slots[state.slot]; state.slots[state.slot] = { material: e.target.value, seed: s.seed, overlay: s.overlay, overlayAmount: s.overlayAmount }; refresh(); syncUI(); };
+$('overlay').onchange = (e) => set('overlay', e.target.value);
 $('seed').onchange = (e) => set('seed', Math.max(1, +e.target.value | 0));
 $('reroll').onclick = () => set('seed', 1 + Math.floor(Math.random() * 99999));
 $('w').onchange = (e) => set('w', +e.target.value); $('h').onchange = (e) => set('h', +e.target.value);
@@ -149,16 +160,15 @@ const pngBlob = (canvas) => new Promise((res) => canvas.toBlob(res, 'image/png')
 const texName = (i) => `${state.style}_${state.slots[i].material}_${state.slots[i].seed}`;
 $('savePng').onclick = async () => download(await pngBlob(tex[state.slot].canvas), texName(state.slot) + '.png');
 $('saveGlb').onclick = () => {
-  const out = new THREE.Group(), d = state.display;
-  const mats = state.slots.map((_, i) => {
+  const out = new THREE.Group();
+  const mats = {}, mk = (i, double) => {
     const t = new THREE.CanvasTexture(tex[i].canvas); t.magFilter = THREE.NearestFilter; t.minFilter = THREE.NearestFilter; t.generateMipmaps = false; t.colorSpace = THREE.SRGBColorSpace; t.name = texName(i);
-    t.wrapS = t.wrapT = d.wrap === 'mirror' ? THREE.MirroredRepeatWrapping : THREE.RepeatWrapping; t.flipY = false;
-    const m = tex[i].result.meta;
-    return new THREE.MeshBasicMaterial({ map: t, vertexColors: true, color: new THREE.Color(...m.tint), alphaTest: m.alpha ? 0.5 : 0, side: ASSETS[state.asset].double ? THREE.DoubleSide : THREE.FrontSide, name: texName(i) });
-  });
+    const m = tex[i].result.meta; setWrap(t, m); t.flipY = false;
+    return new THREE.MeshBasicMaterial({ map: t, vertexColors: true, color: new THREE.Color(...m.tint), alphaTest: m.alpha ? 0.5 : 0, side: double ? THREE.DoubleSide : THREE.FrontSide, name: texName(i) });
+  };
   group.children.forEach((mesh, n) => {
     const g = mesh.geometry.clone(), uv = g.attributes.uv; for (let i = 0; i < uv.count; i++) uv.setY(i, 1 - uv.getY(i)); // glTF has V pointing down
-    const m = new THREE.Mesh(g, mats[state.slots.findIndex((_, i) => mesh.material.uniforms.map.value === tex[i].texture)]); m.name = `${state.asset}_${n}`; out.add(m);
+    const { slot, double } = mesh.userData, key = slot + (double ? 'd' : ''), m = new THREE.Mesh(g, mats[key] || (mats[key] = mk(slot, double))); m.name = `${state.asset}_${n}`; out.add(m);
   });
   new GLTFExporter().parse(out, (buf) => download(new Blob([buf], { type: 'model/gltf-binary' }), `${state.asset}_${state.style}_${state.slots[0].seed}.glb`), (e) => alert('GLB export failed: ' + e), { binary: true });
 };
@@ -201,4 +211,4 @@ renderer.setAnimationLoop(() => { if ($('spin').checked) group.rotation.y += 0.0
 
 state.display = { filter: 'n64', wrap: 'repeat', shade: STYLES.sm64.shade };
 resize(); setAsset('plane');
-window.__texgen = { state, tex, setAsset, setStyle, refresh, generate };
+window.__texgen = { state, tex, setAsset, setStyle, refresh, generate, camera, controls, group };

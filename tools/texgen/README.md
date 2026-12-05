@@ -17,13 +17,15 @@ filtering), or every material of the current look as a zip with a manifest.
     node tools/texgen/cli.mjs --style oot --material brick,cobble --w 32 --h 64 --format i8 --out out/oot
 
 Any generator parameter is a flag (`--scale`, `--contrast`, `--sat`, `--hue`, `--bevel`, `--grain`, `--dither`,
-`--format rgba16|ci4|ci8|i4|i8|rgba32`, ...). `manifest.json` records the parameters, the wrap mode and, for grey
+`--format rgba16|ci4|ci8|i4|i8|rgba32`, `--overlay moss|vines|grasstop|snowtop|grime|cracks --overlayAmount 0.5`, ...). `manifest.json` records the parameters, the wrap mode and, for grey
 formats, the tint to multiply in.
 
 ## Files
 
-- `core.js`: noise, 20 materials, colour ramps, N64 pixel formats. Add a material by adding an entry to `MATERIALS`.
-- `assets.js`: 12 props built from boxes, cylinders and blobs with baked vertex lighting.
+- `core.js`: noise, the first 20 materials, overlays, colour ramps, N64 pixel formats.
+- `materials2.js`: 37 more materials added after the inventory in [COVERAGE.md](COVERAGE.md). Add a material by adding an entry there.
+- `texgen.js`: entry point (core plus all materials).
+- `assets.js`: 17 props built from closed boxes, cylinders and blobs with baked vertex lighting.
 - `app.js`, `index.html`: viewer (three-point filter shader, 320x240 option) and exports.
 - `cli.mjs`: batch PNG output.
 - `analysis/`: the scripts behind ANALYSIS.md (need Python with numpy and Pillow).

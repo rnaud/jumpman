@@ -2,7 +2,7 @@
 // Batch texture generation without a browser.
 //   node tools/texgen/cli.mjs --style bk --material all --count 3 --out out/dir [--sheet] [--key value ...]
 // Any generator parameter can be passed (--scale 2 --format ci4 --w 64 --h 32 --seed 5 ...).
-import { generate, MATERIALS, STYLES, tmemBytes } from './core.js';
+import { generate, MATERIALS, STYLES, tmemBytes } from './texgen.js';
 import zlib from 'node:zlib';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -35,7 +35,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   }
   fs.writeFileSync(path.join(out, 'manifest.json'), JSON.stringify(manifest, null, 1));
   if (sheet) { // contact sheet: each texture tiled 2x2 at 2x zoom
-    const cell = 264, cols = Math.min(tiles.length, mats.length * (count > 1 ? 1 : 1) > 10 ? 10 : mats.length), rows = Math.ceil(tiles.length / cols);
+    const cell = 264, cols = Math.min(tiles.length, 10), rows = Math.ceil(tiles.length / cols);
     const S = new Uint8ClampedArray(cols * cell * rows * cell * 4).fill(255);
     tiles.forEach((t, n) => {
       const ox = (n % cols) * cell + 4, oy = Math.floor(n / cols) * cell + 4, z = 128 / Math.max(t.width, t.height);

@@ -10,6 +10,8 @@ const fract = (x) => x - Math.floor(x);
 const cnt = (k, s) => Math.max(1, Math.round(k * s));
 const even = (n) => (n > 1 && n % 2 ? n + 1 : n);
 
+export const util = { clamp, mix, sstep, mod, fract, cnt, even };
+
 export function hash(ix, iy, s) {
   let h = Math.imul(ix | 0, 374761393) ^ Math.imul(iy | 0, 668265263) ^ Math.imul(s | 0, 1013904223);
   h = Math.imul(h ^ (h >>> 13), 1274126177);
@@ -330,6 +332,70 @@ export const MATERIALS = {
   },
 };
 
+
+// ---------------------------------------------------------------------------------------------
+// Overlays: a second layer on top of any material (11% of the games' world textures are a base material
+// plus growth, a grass or snow cap, or dirt). make(c) returns (u, v, q) writing q.k (coverage), q.t (tone),
+// q.h (height) and q.s (shadow cast on the base). q.base is the base height. D is the overlay colour.
+// ---------------------------------------------------------------------------------------------
+function capEdge(c, lobes, jag) {
+  const s = c.seed + 400;
+  return (u) => c.amount * 0.5 + 0.12 * (fbm(u, 0.5, lobes * c.ax, 1, 2, s) - 0.5) + jag * Math.abs(fract(u * 10 * c.ax + hash(Math.floor(u * 10 * c.ax), 3, s)) - 0.5);
+}
+export const OVERLAYS = {
+  none: { label: 'None' },
+  moss: { label: 'Moss patches', D: [100, 0.7, 0.5], make(c) {
+    const s = c.seed + 300;
+    return (u, v, q) => {
+      const a = fbm(u, v, 3 * c.ax, 3 * c.ay, 4, s) + (0.6 - q.base) * 0.25, th = 0.85 - c.amount * 0.55;
+      q.k = sstep(th, th + 0.08, a); q.t = 0.3 + 0.5 * fbm(u, v, 10 * c.ax, 10 * c.ay, 2, s + 1); q.h = q.base * 0.5 + 0.35 + q.t * 0.3;
+    };
+  } },
+  vines: { label: 'Hanging vines', D: [110, 0.75, 0.42], tileV: false, make(c) {
+    const s = c.seed + 310, n = cnt(5, c.sx), W = {};
+    return (u, v, q) => {
+      const x = u * n, i = Math.floor(x), hi = mod(i, n), len = (0.3 + hash(hi, 1, s)) * c.amount * 1.4;
+      const cx = 0.5 + 0.28 * Math.sin(TAU * (v * 1.5 + hash(hi, 2, s))), d = Math.abs(x - i - cx);
+      worley(u, v, 7 * c.ax, 7 * c.ay, s, 1, W);
+      const on = v < len && (d < 0.07 || (d < 0.3 && W.f1 < 0.33 && W.id > 0.35));
+      q.k = on ? 1 : 0; q.t = d < 0.07 ? 0.3 : 0.4 + W.id * 0.4 - W.f1 * 0.5; q.h = 0.9 - W.f1;
+      q.s = !on && v < len + 0.05 && d < 0.4 ? 0.12 : 0;
+    };
+  } },
+  grasstop: { label: 'Grass cap on top', D: [105, 0.75, 0.52], tileV: false, make(c) {
+    const edge = capEdge(c, 4, 0.1), s = c.seed + 320;
+    return (u, v, q) => {
+      const e = edge(u);
+      q.k = v < e ? 1 : 0; q.t = 0.35 + 0.4 * (1 - v / Math.max(e, 0.01)) + (fbm(u, v, 14 * c.ax, 4 * c.ay, 2, s) - 0.5) * 0.4; q.h = 0.8;
+      q.s = v >= e ? 0.3 * (1 - sstep(e, e + 0.1, v)) : 0;
+    };
+  } },
+  snowtop: { label: 'Snow cap on top', D: [215, 0.1, 0.97], lum: 1.8, tileV: false, make(c) {
+    const edge = capEdge(c, 3, 0), s = c.seed + 330;
+    return (u, v, q) => {
+      const e = edge(u) + 0.05 * Math.sin(TAU * u * 3 * c.ax);
+      q.k = v < e ? 1 : 0; q.t = 0.78 - 0.3 * sstep(e - 0.1, e, v) + (fbm(u, v, 4 * c.ax, 4 * c.ay, 2, s) - 0.5) * 0.15; q.h = 0.9;
+      q.s = v >= e ? 0.22 * (1 - sstep(e, e + 0.08, v)) : 0;
+    };
+  } },
+  grime: { label: 'Grime and streaks', D: [28, 0.45, 0.22], tileV: false, make(c) {
+    const s = c.seed + 340;
+    return (u, v, q) => {
+      const st = fbm(u, v, 10 * c.ax, 1, 3, s), low = fbm(u, v, 3 * c.ax, 3 * c.ay, 3, s + 1);
+      q.k = clamp(c.amount * 2.4 * (sstep(0.35, 1, v) * (0.4 + low) + sstep(0.55, 0.8, st) * (1 - v) * 0.7)); q.t = 0.4; q.h = q.base;
+    };
+  } },
+  cracks: { label: 'Cracks', D: [25, 0.3, 0.12], make(c) {
+    const s = c.seed + 350, W = {};
+    return (u, v, q) => {
+      const w = fbm(u, v, 4 * c.ax, 4 * c.ay, 2, s) - 0.5;
+      worley(u + w * 0.12, v + w * 0.12, 2 * c.ax, 2 * c.ay, s, 1, W);
+      const mask = sstep(0.75 - c.amount * 0.6, 0.85 - c.amount * 0.6, fbm(u, v, 2 * c.ax, 2 * c.ay, 2, s + 5) + 0.25);
+      q.k = (1 - sstep(0.012, 0.035, W.f2 - W.f1)) * mask; q.t = 0.2; q.h = q.base * 0.3;
+    };
+  } },
+};
+
 // ---------------------------------------------------------------------------------------------
 // Styles: measured medians of world (tiling) textures per game. lum = mean luminance,
 // contrast drives the p5..p95 luminance range, grain = pixel-level noise, see ANALYSIS.md.
@@ -350,13 +416,15 @@ export const FORMATS = {
   rgba32: '32-bit colour (rare on the N64)',
 };
 
-export const DEFAULTS = { scale: 1, vary: 1, gap: 1, bright: 1, hue: 0, rot: false, cutout: true, colorA: null, colorB: null };
+export const DEFAULTS = { scale: 1, vary: 1, gap: 1, bright: 1, hue: 0, rot: false, cutout: true, colorA: null, colorB: null, colorC: null, overlay: 'none', overlayAmount: 0.5, colorD: null };
 
 export function resolve(opts = {}) {
   const st = STYLES[opts.style || 'sm64'], mat = MATERIALS[opts.material || 'brick'];
   const p = { style: 'sm64', material: 'brick', seed: 1, ...DEFAULTS, ...st };
   if (mat.bevel != null) p.bevel = st.bevel * mat.bevel;
   if (mat.contrast != null) p.contrast = st.contrast * mat.contrast;
+  if (mat.grain != null) p.grain = st.grain * mat.grain;
+  if (mat.speckle != null) p.speckle = st.speckle + mat.speckle;
   for (const k in opts) if (opts[k] !== undefined && k !== 'label') p[k] = opts[k];
   delete p.label;
   return p;
@@ -424,18 +492,23 @@ export function generate(opts = {}) {
   const W = p.w, H = p.h, SS = 4, w = W * SS, h = H * SS, mn = Math.min(W, H);
   let ax = W / mn, ay = H / mn;
   if (p.rot) [ax, ay] = [ay, ax];
-  const c = { seed: (p.seed * 7919) | 0, ax, ay, sx: p.scale * ax, sy: p.scale * ay, vary: p.vary, gap: p.gap, cutout: p.cutout };
-  const f = mat.make(c), o = { h: 0, t: 0, m: 0, a: 1 };
-  const hh = new Float32Array(w * h), tt = new Float32Array(w * h), mm = new Float32Array(w * h), aa = new Float32Array(w * h);
+  const c = { seed: (p.seed * 7919) | 0, scale: p.scale, ax, ay, sx: p.scale * ax, sy: p.scale * ay, vary: p.vary, gap: p.gap, cutout: p.cutout };
+  const f = mat.make(c), o = { h: 0, t: 0, m: 0, a: 1, k: 0 };
+  const ovd = OVERLAYS[p.overlay], ov = ovd && ovd.make && p.overlayAmount > 0 ? ovd.make({ ...c, amount: p.overlayAmount }) : null, q = { k: 0, t: 0.5, h: 0, s: 0 };
+  const hh = new Float32Array(w * h), tt = new Float32Array(w * h), mm = new Float32Array(w * h), aa = new Float32Array(w * h), kk = new Float32Array(w * h);
+  const ok = ov ? new Float32Array(w * h) : null, ot = ov ? new Float32Array(w * h) : null;
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    const u = (x + 0.5) / w, v = (y + 0.5) / h; o.a = 1;
+    const u = (x + 0.5) / w, v = (y + 0.5) / h; o.a = 1; o.k = 0;
     if (p.rot) f(v, u, o); else f(u, v, o);
-    const i = y * w + x; hh[i] = o.h; tt[i] = o.t; mm[i] = o.m; aa[i] = o.a;
+    const i = y * w + x; hh[i] = o.h; tt[i] = o.t; mm[i] = o.m; aa[i] = o.a; kk[i] = o.k;
+    if (ov) { q.k = 0; q.s = 0; q.base = o.h; ov(u, v, q); ok[i] = q.k; ot[i] = q.t; hh[i] = mix(o.h, q.h, q.k); tt[i] -= q.s; }
   }
   const A = p.colorA ? rgb2hsv(...p.colorA) : mat.A, B = p.colorB ? rgb2hsv(...p.colorB) : mat.B;
   const custom = !!p.colorA;
   const pa = custom ? { ...p, lum: 0.54 } : { ...p, lum: p.lum * (mat.lum || 1) > 0.9 ? 0.9 : p.lum * (mat.lum || 1) };
   const ra = makeRamp(A, pa, custom ? null : mat.ramp), rb = makeRamp(B, p.colorB ? { ...p, lum: 0.54 } : pa, null);
+  const rc = makeRamp(p.colorC ? rgb2hsv(...p.colorC) : mat.C || [0, 0, 0.5], p.colorC ? { ...p, lum: 0.54 } : pa, null);
+  const rd = ov ? makeRamp(p.colorD ? rgb2hsv(...p.colorD) : ovd.D, p.colorD ? { ...p, lum: 0.54 } : { ...p, lum: Math.min(0.9, p.lum * (ovd.lum || 1)) }, null) : null;
   // shade at work resolution (light from the top-left, the N64 convention), then box-filter down
   const out = new Float32Array(W * H * 4), d = SS;
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
@@ -444,7 +517,14 @@ export function generate(opts = {}) {
     const tone = clamp(tt[i] + e * 0.5 * p.bevel + (hh[i] - 0.6) * 0.22 * p.bevel);
     const k = Math.min(63, Math.round(tone * 63)) * 3, m = clamp(mm[i]);
     const j = ((y / SS | 0) * W + (x / SS | 0)) * 4;
-    out[j] += mix(ra[k], rb[k], m); out[j + 1] += mix(ra[k + 1], rb[k + 1], m); out[j + 2] += mix(ra[k + 2], rb[k + 2], m); out[j + 3] += aa[i];
+    let r = mix(ra[k], rb[k], m), g = mix(ra[k + 1], rb[k + 1], m), b = mix(ra[k + 2], rb[k + 2], m);
+    const kc = kk[i];
+    if (kc > 0) { r = mix(r, rc[k], kc); g = mix(g, rc[k + 1], kc); b = mix(b, rc[k + 2], kc); }
+    if (ov && ok[i] > 0) {
+      const k2 = Math.min(63, Math.round(clamp(ot[i] + e * 0.5 * p.bevel) * 63)) * 3, ko = ok[i];
+      r = mix(r, rd[k2], ko); g = mix(g, rd[k2 + 1], ko); b = mix(b, rd[k2 + 2], ko);
+    }
+    out[j] += r; out[j + 1] += g; out[j + 2] += b; out[j + 3] += aa[i];
   }
   const n = SS * SS, data = new Uint8ClampedArray(W * H * 4), hasAlpha = !!(mat.cutout && p.cutout);
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
@@ -456,7 +536,7 @@ export function generate(opts = {}) {
     out[j + 3] = hasAlpha ? (out[j + 3] / n > 0.5 ? 1 : 0) : 1;
   }
   // ---- quantise to the N64 pixel format
-  const fmt = p.format, meta = { ...p, format: fmt, tile: mat.tile !== false, alpha: hasAlpha, tint: [1, 1, 1] };
+  const fmt = p.format, meta = { ...p, format: fmt, tile: mat.tile !== false, tileV: mat.tile !== false && mat.tileV !== false && !(ov && ovd.tileV === false), alpha: hasAlpha, tint: [1, 1, 1] };
   const dth = (x, y) => BAYER[(y & 3) * 4 + (x & 3)] * p.dither;
   if (fmt === 'rgba32') {
     for (let i = 0; i < W * H * 4; i++) data[i] = Math.round(out[i] * 255);
