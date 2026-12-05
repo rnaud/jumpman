@@ -1,0 +1,30 @@
+# N64 texture generator
+
+Procedural N64-style textures and crude textured props. Three.js viewer plus a dependency-free generator.
+Nothing here is derived from a ROM; the style numbers come from the measurements in [ANALYSIS.md](ANALYSIS.md).
+
+## Run
+
+    python3 -m http.server 8791 --directory tools/texgen     # then open http://localhost:8791
+
+Pick a look (Mario 64, Mario Kart 64, Banjo-Kazooie, Ocarina of Time), an object and a material; every slider
+regenerates live. Exports: the texture as PNG, the object as GLB (unlit material, vertex colours, nearest
+filtering), or every material of the current look as a zip with a manifest.
+
+## Batch, no browser
+
+    node tools/texgen/cli.mjs --style bk --material all --count 3 --out out/bk --sheet
+    node tools/texgen/cli.mjs --style oot --material brick,cobble --w 32 --h 64 --format i8 --out out/oot
+
+Any generator parameter is a flag (`--scale`, `--contrast`, `--sat`, `--hue`, `--bevel`, `--grain`, `--dither`,
+`--format rgba16|ci4|ci8|i4|i8|rgba32`, ...). `manifest.json` records the parameters, the wrap mode and, for grey
+formats, the tint to multiply in.
+
+## Files
+
+- `core.js`: noise, 20 materials, colour ramps, N64 pixel formats. Add a material by adding an entry to `MATERIALS`.
+- `assets.js`: 12 props built from boxes, cylinders and blobs with baked vertex lighting.
+- `app.js`, `index.html`: viewer (three-point filter shader, 320x240 option) and exports.
+- `cli.mjs`: batch PNG output.
+- `analysis/`: the scripts behind ANALYSIS.md (need Python with numpy and Pillow).
+- `vendor/`: three.js r187 (MIT).
