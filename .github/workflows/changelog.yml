@@ -28,6 +28,8 @@ jobs:
         with:
           node-version: 24
       - run: node scripts/build-changelog.mjs changelog-site
+      # the N64 texture generator is a static page; serve it next to the changelog at /texgen/
+      - run: mkdir -p changelog-site/texgen && cp -r tools/texgen/index.html tools/texgen/*.js tools/texgen/vendor changelog-site/texgen/
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
