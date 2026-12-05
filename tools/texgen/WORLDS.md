@@ -101,7 +101,8 @@ errors. The enemy behaviour run from the eleventh pass gives the same results.
 - No sound beyond beeps; no pick-up animation for chests; a broken thing simply vanishes in a burst of points.
 - People do not use any of it: nobody sits on the bench, tends the fire or chases the hens.
 - Enemies do not break things and are not burned by fire.
-- Buildings still have no insides, so doors lead nowhere.
+- Buildings in the four outdoor worlds still have no insides. The fifth world, the depot, is a building with rooms
+  and working doors (see GOLDENEYE.md, "What was built from this").
 - The big draw-call count comes from every reacting thing being its own mesh (795 draw calls in the village).
   Fine on a desktop; not measured on a phone.
 - A flame jet's timer runs on the wall clock, so it is not exercised by the scripted run beyond "it burns when lit".

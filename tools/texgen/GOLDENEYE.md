@@ -170,6 +170,38 @@ Worth adding, in order of effect for the cost:
    layout, with a near-still idle, arm swing that depends on what is carried, and spine lean that grows with speed.
 9. **Prop families by texture swap**: one mesh, four to six pictures, as `vary()` does for characters.
 
+## What was built from this
+
+First pass, items 1 to 6 and 9 of the list above. All of it is original: no texture, model or level from the game.
+
+- **A look**, `ge`: 32x32, 256 colours, low saturation, grainy (`STYLES.ge` in `materials4.js`).
+- **16 textures** (`materials4.js`): wall plate (plain, vent, hatch, hazard stripe or stencilled number, by `kind`),
+  tread plate, poured concrete, console panel, screen (readout, graph, map, static), sign (5 kinds, cut out),
+  locker front, drawers, cardboard, keyboard, drum side, metal crate, shelf row, steel door, television, lamp.
+- **17 props** (`props4.js`): terminal, wall monitor, television, locker, filing cabinet, desk, chair, metal crate,
+  cardboard box, box stack, fuel drum, shelf, steel door, wall sign, wall vent, beacon, barrier. 2 to 72 triangles;
+  a crate or a locker is a box of 12 or 14 with the detail in the picture.
+- **Families**: `family(name, v)` gives member `v` of 10 of those props: the same mesh with another picture, number
+  and paint. `w.fam(name, x, y, z, ry, v)` places one. The foundry's drums and control desk now use them.
+- **Tint in the vertices**: `w.add(..., { tint, tintBack, front })` and `w.plates(x0, z0, x1, z1, { tint, back })`.
+  One grey plate texture makes every wall of the depot; each room's colour is a multiplier on the baked light, and
+  the two faces of a wall can differ.
+- **Doors**: `w.door(x, y, z, ry, v, flag)`. Without a flag it slides aside when the player is within 5 m; with one
+  it stays shut until the flag is set, then rolls up.
+- **A world**, `depot`: a yard and a building with a corridor, four rooms and a vault; 6 doors, 128 placed things
+  that move or react, 174 textures, about 12,500 triangles on foot. The store opens from a floor switch in the
+  control room; the vault stays open only while the carryable crate rests on the plate in the machine hall.
+
+Checked by scripted play: walking from the start through the front door to the vault gate; the store door blocking,
+then opening after the switch; the plate setting its flag under the player and under the crate, the vault gate
+rising, the player reaching the chest, the gate falling when the crate is taken off; lockers holding their loot; a
+minute parked with no errors; the four older worlds still load and run.
+
+Limits: the rooms have no ceiling (the camera looks in from above); people are still the cartoon body type, so
+items 7 and 8 (separate head, hat and held item; a realistic body with its own idle and walk) are not started; the
+sign's white parts come out pale yellow and the lamp texture is pinkish; draw calls in the depot are high (about
+800) because each wall plate variant is its own mesh; not measured on a phone.
+
 ## Not done
 
 - Heads are not attached to bodies in the drawings (the body has a placeholder node for the head, and the game
