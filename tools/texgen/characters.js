@@ -81,10 +81,10 @@ function hairFor(style, hw, hs, hd, chin, lite, len = 1) {
   if (style === 'cap') { cap((x, y) => y > 0.22, 1.1); out.push(place(ball(hw * 0.4, hs * 0.04, hd * 0.34, 6, 2), 0, hs * 0.2, hd * 0.52, 0, 0.12)); }
   else if (style === 'tuft') { cap((x, y, z) => y > 0.5 || (z < -0.25 && y > -0.35)); for (const [x, z, rx] of [[0, 0.3, 0.9], [-0.2, 0.2, 0.6], [0.2, 0.15, 0.5], [0, -0.1, -0.4]]) out.push(place(spike(hs * 0.13, hs * 0.34 * len), x * hw, hs * 0.4, z * hd, -x * 1.6, rx)); }
   else if (style === 'spikes') { cap((x, y, z) => y > 0.45 || (z < -0.2 && y > -0.3)); for (const [x, y, rz, rx] of [[0, 0.45, 0, -0.5], [-0.3, 0.3, 0.7, -0.9], [0.3, 0.3, -0.7, -0.9], [0, 0.1, 0, -1.4], [-0.25, -0.05, 0.5, -1.6], [0.25, -0.05, -0.5, -1.6]]) out.push(place(spike(hs * 0.16, hs * 0.42 * len), x * hw, y * hs, -hd * 0.3, rz, rx)); }
-  else if (style === 'short') { cap((x, y, z) => y > 0.42 || (z < -0.3 && y > -0.25) || (Math.abs(x) > 0.8 && y > 0.1 && z < 0.2), 1.09); bangs(); out.push(place(ball(hw * 0.47, hs * 0.3 * len, hd * 0.3 * Math.sqrt(len), 6, 2), 0, hs * (0.42 - 0.3 * len), -hd * 0.3)); for (const s of [-1, 1]) out.push(place(ball(hw * 0.07, hs * 0.16, hd * 0.12, 4, 2), s * hw * 0.48, hs * 0.02, hd * 0.12)); }
+  else if (style === 'short') { cap((x, y, z) => y > 0.3 || (z < 0.15 && y > -0.2 - 0.25 * (len - 1)), 1.08); bangs(); }
   else if (style === 'long' || style === 'bun') {
     cap((x, y, z) => y > 0.4 || (z < -0.15 && y > -0.4) || (Math.abs(x) > 0.75 && y > -0.1 && z < 0.35), 1.09); bangs();
-    for (const s of [-1, 1]) out.push(place(loft([[-hs * (0.33 + 0.47 * len), 0.01], [-hs * 0.15, hw * 0.11, hd * 0.2], [hs * 0.25, hw * 0.09, hd * 0.22], [hs * 0.33, 0.01]], 4), s * hw * 0.52, 0, hd * 0.05)); // locks beside the face
+    for (const s of [-1, 1]) out.push(place(loft([[-hs * (0.3 + 0.4 * len), hw * 0.05, hd * 0.12], [-hs * 0.15, hw * 0.09, hd * 0.3], [hs * 0.25, hw * 0.08, hd * 0.3], [hs * 0.33, 0.01]], 4), s * hw * 0.5, 0, -hd * 0.08)); // locks beside the face
     if (style === 'long') out.push(loft([[-hs * (0.5 + 0.85 * len), 0.01, 0.01, -hd * 0.55], [-hs * (0.4 + 0.85 * len), hw * 0.34, hd * 0.14, -hd * 0.55], [-hs * (0.2 + 0.4 * len), hw * 0.6, hd * 0.28, -hd * 0.45], [-hs * 0.05, hw * 0.64, hd * 0.42, -hd * 0.28], [hs * 0.36, hw * 0.45, hd * 0.34, -hd * 0.22], [hs * 0.5, 0.01, 0.01, -hd * 0.2]], 6));
     else out.push(place(ball(hs * 0.2 * len, hs * 0.2 * len, hs * 0.2 * len, 6, 3), 0, hs * 0.48, -hd * 0.25));
   } else if (style === 'hood') { cap((x, y, z) => y > 0.15 || z < 0.3, 1.13); out.push(place(spike(hs * 0.22, hs * 0.5, 5), 0, hs * 0.38, -hd * 0.25, 0, -0.9)); }
@@ -109,7 +109,7 @@ function features(parts, head, f, { hw, hs, hd, hc, hz = 0 }, big) {
 }
 
 /** A two-piece limb hung from a joint: the upper piece leans out (lean) and forward (fwd), the lower piece bends forward at the elbow or knee (bend). */
-const hang = (g, at2, lean, fwd, l1 = 0, bend = 0) => { if (l1) { g.rotateX(-bend); g.translate(0, -l1, 0); } g.rotateZ(lean); g.rotateX(-fwd); g.translate(...at2); return g; };
+const hang = (g, at2, lean, fwd, l1 = 0, bend = 0, turn = 0) => { if (l1) { g.rotateX(-bend); g.translate(0, -l1, 0); } if (turn) g.rotateY(turn); g.rotateZ(lean); g.rotateX(-fwd); g.translate(...at2); return g; };
 
 /** What the shape sliders change: [key, label, min, max, step, neutral value]. Multipliers except belly, slouch, spread and elbow, which add. */
 export const TWEAKS = [
@@ -196,7 +196,7 @@ function folk(o0) {
     const thR = F(o.thigh) / 2, knR = F(o.knee) / 2, shR = F(o.shin) / 2, [fl, fw] = o.foot.map(F), fh = F(0.032), arms = [];
     for (const s of [-1, 1]) {
       const A = { lean: 0.14, bend: 0.3, fwd: sl * 0.2, ...o.arms, ...(s > 0 ? o.armR : o.armL) }, lean = A.lean + o.pose[0], bend = Math.max(0, A.bend + o.pose[1]);
-      const sh = [s * shX, shY - ua * 0.45, sz], arm = { pivot: sh, anim: swing(s > 0 ? 0 : Math.PI, 0.55) }, hg = (g, lower) => hang(g, sh, s * lean, A.fwd, lower ? l1 : 0, bend);
+      const sh = [s * shX, shY - ua * 0.45, sz], arm = { pivot: sh, anim: swing(s > 0 ? 0 : Math.PI, 0.55) }, hg = (g, lower) => hang(g, sh, s * lean, A.fwd, lower ? l1 : 0, bend, -s * (A.turn || 0)); // turn: the whole arm twisted about its own length, so a bent forearm crosses the body
       arms[s] = { ...arm, hg, l1, l2 };
       // arm: two 4-sided tubes sharing the elbow ring; shoulder closed, wrist open under the cuff
       const [upper, fore, ring] = bent([[-l1 * 0.2, ua * (o.puff ? 1.6 : 1.2)], [ua * 0.3, ua * 1.0], [ua * 0.9, 0.01]], [[-l2, fa * 0.7], [-l2 * 0.4, fa * 1.12]], (ua + fa) * 0.47, 4, l1, bend);
@@ -267,7 +267,7 @@ const wear = (a, kind = 0, b, seed = 1) => ({ material: 'garment', colorA: a, ..
 const armOf = (d, s) => ({ pivot: [s * (d.sw * 0.47 + d.ar * 0.4), d.L + d.T * 0.9, d.sz || 0], anim: swing(s > 0 ? 0 : Math.PI, 0.55) });
 
 export const CHARACTERS = {
-  hero: { label: 'Hero (Mario 64 recipe)', character: true, slots: [flat([0.05, 0.55, 0.75]), flat([0.16, 0.18, 0.62]), tint('skin', SKIN), face(3), tint('fur', [0.45, 0.25, 0.1]), flat([0.45, 0.2, 0.08]), flat([1, 1, 1]), flat([1, 0.78, 0.05])],
+  hero: { label: 'Hero (Mario 64 recipe)', character: true, slots: [flat([0.05, 0.55, 0.75]), flat([0.16, 0.18, 0.62]), tint('skin', SKIN), face(3), tint('hair', [0.45, 0.25, 0.1]), flat([0.45, 0.2, 0.08]), flat([1, 1, 1]), flat([1, 0.78, 0.05])],
     build: toon({ h: 1.2, head: 0.47, leg: 0.19, w: 0.38, hair: 'tuft', pants: true, stance: 1.25, arms: { lean: 0.55, bend: 0.9, fwd: 0.2 },
       extras(parts, d) { // scarf: a ring at the neck with a tail behind, and thick eyebrows as real geometry
         parts.push({ slot: 7, geometry: loft([[d.neck - d.T * 0.12, d.sw * 0.3, d.sw * 0.27], [d.neck + d.T * 0.02, d.sw * 0.34, d.sw * 0.31], [d.neck + d.T * 0.16, d.sw * 0.27, d.sw * 0.25]], 7) });
@@ -279,17 +279,17 @@ export const CHARACTERS = {
         parts.push({ ...d.head, slot: S.hair, geometry: at(loft([[d.hs * 0.12, d.hw * 0.66, d.hd * 0.66], [d.hs * 0.2, d.hw * 0.7, d.hd * 0.7], [d.hs * 0.45, d.hw * 0.5, d.hd * 0.5], [d.hs * 0.6, d.hw * 0.2, d.hd * 0.2], [d.hs * 0.64, 0.01]], 8), 0, d.hc, 0) });
         parts.push({ ...d.head, slot: S.hair, geometry: place(spike(d.hs * 0.07, d.hs * 0.34, 4), 0, d.hc + d.hs * 0.58, 0, 0.5) });
       } }) },
-  villager: { label: 'Carpenter (Ocarina recipe)', character: true, slots: [wear([0.95, 0.8, 0.45]), plain([0.86, 0.84, 0.8]), tint('skin', [0.93, 0.78, 0.5]), face(1, [0.93, 0.78, 0.5], [0.3, 0.3, 0.2]), tint('fur', [0.2, 0.12, 0.06]), flat([0.15, 0.25, 0.62]), tint('skin', [0.93, 0.78, 0.5]), flat([0.2, 0.32, 0.7])],
+  villager: { label: 'Carpenter (Ocarina recipe)', character: true, slots: [wear([0.95, 0.8, 0.45]), plain([0.86, 0.84, 0.8]), tint('skin', [0.93, 0.78, 0.5]), face(1, [0.93, 0.78, 0.5], [0.3, 0.3, 0.2]), tint('hair', [0.2, 0.12, 0.06]), flat([0.15, 0.25, 0.62]), tint('skin', [0.93, 0.78, 0.5]), flat([0.2, 0.32, 0.7])],
     // measured from the game's carpenter: a chest deeper than it is wide, arms as thick as the neck is long, hands two thirds of a head, baggy thighs over thin shins, long flat shoes
     build: folk({ h: 1.45, neck: 0.775, shoulderY: 0.69, shoulderX: 0.15, hipY: 0.44, kneeY: 0.23, chest: [0.29, 0.3], waist: [0.29, 0.3], hips: [0.31, 0.31], belly: 0.8, slouch: 1, headW: 0.19, headD: 0.2, chin: 1,
       arm: [0.11, 0.095], armLen: [0.19, 0.14], hand: [0.13, 0.12], thigh: 0.17, knee: 0.1, shin: 0.07, legX: 0.1, foot: [0.24, 0.12], hair: 'short', sleeves: false, socks: true, arms: { lean: 0.3, bend: 0.55, fwd: 0.15 },
       facial: 'moustache', extras(parts, d) {
         parts.push({ slot: 7, geometry: loft([[d.y(0.3), d.pw * 0.5, d.pd * 0.55, d.F(0.03)], [d.y(1.0), d.shX * 0.9, d.cd * 0.42, d.sz + d.F(0.01)], [d.y(1.02), 0.01, 0.01, d.sz]], 8).scale(0.5, 1, 1.04).translate(d.shX * 0.45, 0, 0) }); } }) }, // sash over one shoulder
-  woman: { label: 'Townswoman (Ocarina recipe)', character: true, slots: [wear([0.55, 0.25, 0.2]), wear([0.2, 0.42, 0.36], 2, [0.85, 0.8, 0.6], 1), tint('skin', SKIN), face(4, SKIN, [0.2, 0.35, 0.75]), tint('fur', [0.72, 0.28, 0.1]), plain([0.35, 0.18, 0.1]), tint('skin', SKIN), flat([0.92, 0.88, 0.75])],
+  woman: { label: 'Townswoman (Ocarina recipe)', character: true, slots: [wear([0.55, 0.25, 0.2]), wear([0.2, 0.42, 0.36], 2, [0.85, 0.8, 0.6], 1), tint('skin', SKIN), face(4, SKIN, [0.2, 0.35, 0.75]), tint('hair', [0.72, 0.28, 0.1]), plain([0.35, 0.18, 0.1]), tint('skin', SKIN), flat([0.92, 0.88, 0.75])],
     // measured from the game's townswoman: head a fifth of the height and wider than the ribcage, legs over half, a bell of a skirt, arms folded
     build: folk({ h: 1.42, neck: 0.8, shoulderY: 0.715, shoulderX: 0.08, hipY: 0.55, kneeY: 0.31, chest: [0.14, 0.14], waist: [0.105, 0.1], hips: [0.17, 0.15], bust: 1, headW: 0.16, headD: 0.18,
-      arm: [0.048, 0.04], armLen: [0.15, 0.12], hand: [0.055, 0.075], thigh: 0.05, shin: 0.045, foot: [0.15, 0.048], skirt: 0.17, hem: [0.26, 0.27], hair: 'long', ears: 'point', puff: true, arms: { lean: -0.1, bend: 1.35, fwd: 0.2 } }) },
-  elder: { label: 'Elder (Ocarina recipe)', character: true, slots: [wear([0.42, 0.3, 0.52]), wear([0.42, 0.3, 0.52], 2, [0.85, 0.75, 0.4], 3), tint('skin', [0.9, 0.72, 0.58]), face(7, [0.9, 0.72, 0.58], [0.3, 0.3, 0.35]), tint('fur', [0.88, 0.88, 0.85]), plain([0.3, 0.2, 0.12]), tint('skin', [0.9, 0.72, 0.58]), flat([0.85, 0.75, 0.4]), tint('woodgrain', [0.5, 0.33, 0.16])],
+      arm: [0.048, 0.04], armLen: [0.15, 0.12], hand: [0.055, 0.075], thigh: 0.05, shin: 0.045, foot: [0.15, 0.048], skirt: 0.17, hem: [0.26, 0.27], hair: 'long', ears: 'point', puff: true, arms: { lean: 0.1, bend: 1.4, fwd: -0.05, turn: 1.0 } }) },
+  elder: { label: 'Elder (Ocarina recipe)', character: true, slots: [wear([0.42, 0.3, 0.52]), wear([0.42, 0.3, 0.52], 2, [0.85, 0.75, 0.4], 3), tint('skin', [0.9, 0.72, 0.58]), face(7, [0.9, 0.72, 0.58], [0.3, 0.3, 0.35]), tint('hair', [0.88, 0.88, 0.85]), plain([0.3, 0.2, 0.12]), tint('skin', [0.9, 0.72, 0.58]), flat([0.85, 0.75, 0.4]), tint('woodgrain', [0.5, 0.33, 0.16])],
     // small, big-headed, bent over a staff, robe to the floor
     build: folk({ h: 1.15, neck: 0.74, shoulderY: 0.66, shoulderX: 0.1, hipY: 0.42, kneeY: 0.24, chest: [0.2, 0.2], waist: [0.19, 0.19], hips: [0.22, 0.2], slouch: 1.6, headW: 0.2, headD: 0.22, arm: [0.06, 0.055], armLen: [0.16, 0.13], hand: [0.075, 0.09],
       skirt: 0.03, hem: [0.36, 0.34], foot: [0.17, 0.07], hair: 'bun', beard: 0.8, armR: { lean: 0.3, bend: 1.3, fwd: 0.45 }, armL: { lean: 0.15, bend: 0.8, fwd: -0.35 },
@@ -306,7 +306,7 @@ export const CHARACTERS = {
         parts.push({ slot: 10, geometry: at(cyl(0.016, 0.016, d.H * 1.2, 4, 1, 1), x, d.H * 0.6, z) }); parts.push({ slot: 4, geometry: at(spike(0.045, 0.2, 4), x, d.H * 1.2, z) }); // spear, planted
         parts.push({ slot: 9, geometry: place(cyl(d.F(0.13), d.F(0.13), 0.04, 8, 1, 1), -d.shX - d.F(0.1), d.hipY + d.F(0.1), d.F(0.1), Math.PI / 2, 0).rotateY(0.5) }); // round shield
       } }) },
-  ghoul: { label: 'Ghoul enemy (Ocarina recipe)', character: true, enemy: true, slots: [tint('skin', [0.7, 0.72, 0.62]), wear([0.3, 0.26, 0.2]), tint('skin', [0.7, 0.72, 0.62]), face(2, [0.7, 0.72, 0.62]), tint('fur', [0.2, 0.2, 0.2]), tint('skin', [0.62, 0.64, 0.55]), tint('skin', [0.62, 0.64, 0.55]), tint('skin', [0.6, 0.62, 0.53])],
+  ghoul: { label: 'Ghoul enemy (Ocarina recipe)', character: true, enemy: true, slots: [tint('skin', [0.7, 0.72, 0.62]), wear([0.3, 0.26, 0.2]), tint('skin', [0.7, 0.72, 0.62]), face(2, [0.7, 0.72, 0.62]), tint('hair', [0.2, 0.2, 0.2]), tint('skin', [0.62, 0.64, 0.55]), tint('skin', [0.62, 0.64, 0.55]), tint('skin', [0.6, 0.62, 0.53])],
     // measured from the game's undead: wide flat ribcage on a pinched waist, head hung forward of the chest, stick limbs, long hands
     build: folk({ h: 1.5, neck: 0.78, shoulderY: 0.74, shoulderX: 0.135, hipY: 0.52, kneeY: 0.27, chest: [0.27, 0.15], waist: [0.14, 0.11], hips: [0.17, 0.13], slouch: 2.6, headW: 0.16, headD: 0.2, chin: 0.5,
       arm: [0.06, 0.05], armLen: [0.19, 0.19], hand: [0.07, 0.13], thigh: 0.085, shin: 0.05, legX: 0.05, foot: [0.17, 0.075], skirt: 0.4, hem: [0.2, 0.17], hair: false, sleeves: false, arms: { lean: 0.15, bend: 0.5, fwd: 0.55 } }) },

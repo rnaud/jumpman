@@ -224,6 +224,15 @@ separate 32x32 patch), `kind: 3` two plain lines along the bottom. Only skirts a
 band can only land on a hem. Belts are no longer paint: an outfit can ask for `belt`, a ring of 12 triangles in the
 trim colour. Collars and cuffs were already their own pieces. The outfit picker gains a striped shirt.
 
+**Hair** had the same fault: the noisy `fur` texture. It is now `hair`, one colour that darkens towards the tips with
+a few soft strands and a band of shine. Short hair is one cap with a lower hairline and a fringe (the separate
+sideburn lumps read as dark shards and are gone); the locks beside a long-haired face are flat and sit against the
+hair behind instead of standing off the cheeks as spikes.
+
+**Folded arms.** An arm can now `turn` about its own length, so a bent forearm crosses the body. The townswoman's
+arms used to lean inward from the shoulder to bring her hands together, which tucked her elbows into her waist; now
+the upper arms hang slightly out and the forearms turn in.
+
 Not done: buckles, buttons and apron patches as their own textured pieces; the carpenter's bare chest under an open
 vest; striped socks.
 

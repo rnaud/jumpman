@@ -17,6 +17,12 @@ const NEW = {
       const s = c.seed, nx = cnt(10, c.sx);
       return (u, v, o) => { const a = fbm(u, v, nx, 3 * c.ay, 2, s), b = fbm(u, v, 3 * c.ax, 3 * c.ay, 2, s + 5); o.h = a; o.t = 0.42 + (a - 0.5) * 0.45 + (b - 0.5) * 0.2; o.m = b > 0.62 ? c.vary * 0.5 : 0; };
     } },
+  hair: { label: 'Hair (graded, a band of shine)', cat: 'Characters', A: [28, 0.6, 0.5], B: [35, 0.5, 0.8], bevel: 0, grain: 0.15, tileV: false,
+    // As on Ocarina's heads: one colour, darker towards the tips, a few soft strands running down and a lighter band of shine near the crown.
+    make(c) {
+      const s = c.seed, n = cnt(8, c.sx);
+      return (u, v, o) => { const st = hash(Math.floor(fract(u) * n), 7, s), shine = Math.max(0, 1 - Math.abs(v - 0.3 - (st - 0.5) * 0.05) / 0.07); o.h = 0.5; o.m = 0; o.t = 0.56 - 0.2 * v + (st - 0.5) * 0.1 + shine * 0.16; };
+    } },
   face: { label: 'Face (eyes and mouth decal)', cat: 'Characters', A: [20, 0.5, 0.12], B: [0, 0, 1], C: [355, 0.75, 0.6], cutout: true, tile: false, bevel: 0, grain: 0.2, lum: 1.3,
     make(c) {
       const s = c.seed, mood = Math.floor(hash(3, 1, s) * 3), wide = 0.85 + hash(3, 2, s) * 0.4, mouth = Math.floor(hash(3, 4, s) * 3);
