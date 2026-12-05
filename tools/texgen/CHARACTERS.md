@@ -327,28 +327,43 @@ animations; see [ANIMATION.md](ANIMATION.md). With that:
 - **Faces are paint** on Boo, Thwomp and Whomp, a single eye texture on Chain Chomp and Octorok.
 - **Teeth and spikes are real triangles** where they break the outline (Chomp, Spiny), paint where they do not.
 
-`monsters.js` builds eight body plans this way, each with its own sliders:
+`monsters.js` builds twelve body plans this way, each with its own sliders. Each is a small tree of joints with
+its own animations (see [ANIMATION.md](ANIMATION.md), "Creatures"), and each behaves in its own way in the worlds:
+what it does, and what you have to do about it, is what tells one enemy from another in the games.
 
-| Monster | Plan | Triangles | Sliders |
-|---|---|---|---|
-| Ghost | one lump, painted face, floats | 116 | girth, eye size, tail |
-| Chomper | a ball cut into two jaws, cone teeth | 138 | jaw opening, teeth, eye size |
-| Spider | small body, stick legs | 162 | pairs of legs, leg length, abdomen, eye size |
-| Bat | body and two flat wings | 82 | wing span, ears, eye size |
-| Biting plant | stalk, flat leaves, jaws | 144 | stalk, head, jaw opening, leaves, teeth |
-| Stone face | a bevelled block, face all texture | 58 | width, spikes |
-| Caterpillar | head and a row of segments with shoes | 220 | segments, head, eye size, feet |
-| Spiked beetle | a shell on four feet | 188 | spikes, shell height, head |
+| Monster | Plan | Triangles | Animations | What it does | How to beat it |
+|---|---|---|---|---|---|
+| Ghost | one lump, painted face, floats | 116 | 6 | comes for you only while your back is turned; hides its face when you look | land on it while it is coming |
+| Chomper | a ball cut into two jaws, cone teeth | 138 | 7 | rears back, then hurtles in a straight line; dizzy if it misses | step aside, land on it |
+| Spider | small body, stick legs | 162 | 8 | gathers itself and leaps at you | land on it between leaps |
+| Bat | body and two flat wings | 82 | 6 | circles overhead, dives through you and climbs away | jump on it as it dives |
+| Biting plant | stalk, flat leaves, jaws | 149 | 5 | asleep until you are near, then snaps at what is in front of it | from above or behind |
+| Stone face | a bevelled block, face all texture | 58 | 5 | hangs in the air, falls on whoever walks under it, rises again | cannot be beaten: walk under after it falls |
+| Caterpillar | head and a row of segments with shoes | 220 | 5 | wanders; charges head down when it sees you | land on it |
+| Spiked beetle | a shell on four feet | 188 | 6 | spikes: landing on it hurts; pulls into its shell | a ground pound beside it flips it; then land on it |
+| Slime | one lump | 91 | 6 | hops after you; takes two landings and shrinks after the first | land on it twice |
+| Ember | a flame with eyes | 96 | 3 | out of sight, then leaps high and falls back; burns from every side | cannot be beaten: time your way past |
+| Spitter | a seed pod in the ground | 134 | 7 | shoots from a distance, ducks into the ground when you walk up | jump onto it from further off |
+| Digger | a mole in a mound | 155 | 8 | tunnels to you as a moving mound, bursts out and snaps, dives again | land on it while it is up |
 
-Eyes are the `eye` texture on a shallow bump whose rim is the body colour. Wings and jaws move all the time; legs
-and segments move when the monster walks. They are placed in the four test worlds as enemies; the plant and the
-stone face stay where they are and turn to face you.
+Three more are built as characters (`characters.js`):
+
+| Enemy | Plan | Triangles | What it does | How to beat it |
+|---|---|---|---|---|
+| Burr | a face with two loose shoes (Mario 64 recipe) | 297 | wanders, runs at you | land on it: it is flattened |
+| Ghoul | Ocarina recipe, stick limbs | about 600 | shambles after you and swipes | land on it |
+| Skeleton fighter | a ribcage on a spine, helmet, sword and shield | 718 | keeps its shield up, when landing on it does nothing; drops its guard to strike | land on it after it strikes, twice |
+| Ogre | a barrel on short legs, a nailed club | 720 | slow; its club reaches far | three landings |
+
+Eyes are the `eye` texture on a shallow bump whose rim is the body colour. The village has the burr, caterpillar,
+plant, beetle, slime, spitter and digger; the castle the ghoul, ghost, bat, spider, skeleton and an ogre; the snow
+world the stone face, an ice slime, spitters and white ogres; the foundry the chomper, embers and fire slimes.
 
 ## What still differs
 
 - The walk is one generated cycle (swing plus a fold at elbow and knee). The originals have authored idle, walk, talk and attack cycles.
 - Ocarina-style figures still run 520 to 740 triangles against roughly 400, and our monsters about 60 to 220 against 40 to 150.
-- Monsters all behave alike in the worlds (wander, chase, can be stomped): the bat does not swoop, the stone face does not drop, the plant does not bite.
+- Enemies have no sounds of their own and no warning marks; the skeleton and the ogre are 720 triangles, which is a boss's budget in the games.
 - Thighs and feet keep 4 and 5 sides where the originals get away with 3.
 - Eyes blink, but mouths do not move when a character talks, and there are no other expressions.
 - Ocarina skin tones in the reference renders look yellow-green: the exported models seem to lack the tint the game applies, so skin colour was not compared.

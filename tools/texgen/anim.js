@@ -30,6 +30,7 @@ function ik(a, c, pole, l1, l2) {
 
 /** Build the skeleton from the joints a figure's builder reports (characters.js), scaled by s. */
 export function makeRig(j, s = 1) {
+  if (j.nodes) return makeBeast(j, s);
   const v = (a) => V(a[0] * s, a[1] * s, a[2] * s), o = { root: V(), hips: v(j.hips), chest: v(j.chest), head: v(j.head), tail: v(j.tail || j.head) }, R = { o, s, H: j.H * s, toon: !!j.toon, stride: j.stride ?? 1, carry: j.carry || {}, arm: {}, leg: {} };
   o.skirt = o.hips.clone();
   for (const [S] of SIDES) {
@@ -45,6 +46,7 @@ export function makeRig(j, s = 1) {
   R.thighR = (j.thighR || j.legR || 0.04) * s; R.sole = (j.sole || [0.1, 0.04]).map((x) => x * s).concat(o.footR.y); R.legR = (j.legR || 0.03) * s; R.armR = (j.armR || 0.025) * s; R.propLow = { R: j.propLow?.R ?? 1, L: j.propLow?.L ?? 0 }; // sole: how far the toe and heel reach from the ankle, and how high the ankle is
   R.thick = (j.thick || 0.1) * s; R.seat = 1 - (o.hips.y - (j.seatH || 0.08) * s) / R.L; R.heel = ((j.heelH || 0.03) * s - o.footR.y) / R.L; // lying, sitting: how high the back, the seat and the heels rest
   R.hr = ((j.handR || 0.04) * s) / R.A; R.chin = (o.head.y - o.armR.y) / R.A + 0.1; R.face = ((j.faceZ || 0.1) * s - o.armR.z) / R.A; // where the chin is from a shoulder, in arm lengths
+  R.clips = CLIPS; R.parent = PARENT; R.root = 'chest';
   R.solids = (j.solids || []).map(([bone, c, r]) => ({ bone, c: v(c).sub(o[bone]), r: v(r) })); R.handR = (j.handR || 0.04) * s; R.foot = (j.foot || 0.1) * s;
   return R;
 }
@@ -173,12 +175,12 @@ class Spring { // a damped spring, stepped in small slices so it stays stable at
 }
 const SPRUNG = [...SIDES.flatMap(([S]) => [`a${S}x`, `a${S}y`, `a${S}z`, `a${S}s`].map((key) => [key, 5.5, 0.6])), ['nx', 4, 0.7], ['ny', 4, 0.7], ['nz', 4, 0.7], ['cy', 5, 0.75], ['sq', 4.5, 0.4]];
 
-export function makeState(clip = 'idle') {
-  const M = {}; for (const b of Object.keys(PARENT)) M[b] = new THREE.Matrix4();
+export function makeState(clip = 'idle', R) {
+  const M = {}; for (const b of Object.keys(R ? R.parent : PARENT)) M[b] = new THREE.Matrix4();
   return { clip, t: 0, ph: 0, fade: 1, from: null, last: null, done: false, M, sq: 1, sp: null, lookY: 0, lookP: 0, tail: new Spring(), kx: 1, kz: 1 };
 }
 /** Start a clip (does nothing if it is already playing, unless again is set). */
-export function play(st, name, again = false) { if (!CLIPS[name] || (st.clip === name && !again)) return; st.from = st.last && { ...st.last }; st.fade = st.from ? 0 : 1; st.clip = name; st.t = 0; st.done = false; }
+export function play(st, name, again = false, clips = CLIPS) { if (!clips[name] || (st.clip === name && !again)) return; st.from = st.last && (st.last.nodes ? { gr: st.last.gr, nodes: Object.fromEntries(Object.entries(st.last.nodes).map(([k, v]) => [k, { ...v }])) } : { ...st.last }); st.fade = st.from ? 0 : 1; st.clip = name; st.t = 0; st.done = false; }
 
 /** The same pose with left and right exchanged. */
 function mirror(p) { const q = { ...p }; for (const key of KEYS) { const m = /^([af])([RL])(.*)$/.exec(key); if (m) q[key] = p[m[1] + (m[2] === 'R' ? 'L' : 'R') + m[3]]; } for (const key of ['ry', 'rz', 'hx', 'hry', 'hrz', 'cy', 'cz', 'ny', 'nz']) q[key] = -p[key]; return q; }
@@ -191,6 +193,7 @@ export function poseOf(R, name, t, ph, show = true) {
 /** Advance a figure by dt and place its bones. inp: speed (ground speed, world units a second; omitted on show), look (a point to look at, in the figure's own frame),
  *  raw (no springs or fades: exactly the clip), show (jumps travel), vy (for the tail). Fills st.M (a matrix per bone) and st.sq. */
 export function update(R, st, dt, inp = {}) {
+  if (R.beast) return updateBeast(R, st, dt, inp);
   const clip = CLIPS[st.clip] || CLIPS.idle, g = clip.gait;
   st.t += dt; st.fade = min(1, st.fade + dt / 0.16); st.done = !!clip.dur && st.t >= clip.dur;
   if (inp.at != null) { st.t = inp.at; const P = poseOf(R, st.clip, st.t, undefined, true); st.last = { ...P }; st.tailA = 0; st.sp = null; st.fade = 1; solve(R, P, st, 1); return P; } // one moment of a clip, exactly
@@ -287,4 +290,34 @@ function solve(R, P, st, ease) {
 export function parentRel(R, st, bone, out) {
   const p = PARENT[bone], d = R.o[bone].clone().sub(R.o[p]);
   return out.copy(st.M[bone]).invert().multiply(st.M[p]).multiply(new THREE.Matrix4().makeTranslation(d.x, d.y, d.z));
+}
+
+// ---- creatures. A monster is a few rigid pieces on a small tree of joints (a jaw on a body, wings, stick legs, a row of
+// segments, a head on a stalk): no IK, each clip just turns, moves and scales the joints. The builder gives
+// rig = { H, nodes: { name: [parent, x, y, z] }, clips: { name: { label, dur, move, fn(n, t, c) } } }; the first node is the root.
+// In a clip, n('jaw') is that joint's pose: rx ry rz (radians), x y z (in heights of the creature), s (scale), sx sy sz.
+// On the pose itself: gr (as for people), and anything a clip wants the game to read (hot: touching it hurts, armour: it cannot be stomped).
+const CH = ['x', 'y', 'z', 'rx', 'ry', 'rz', 's', 'sx', 'sy', 'sz'], ONE = { s: 1, sx: 1, sy: 1, sz: 1 };
+function makeBeast(j, s) {
+  const names = Object.keys(j.nodes), o = {}, parent = {};
+  for (const n of names) { const [p, x, y, z] = j.nodes[n]; parent[n] = p || null; o[n] = V(x * s, y * s, z * s); }
+  return { beast: true, o, s, H: j.H * s, parent, order: names, root: j.nodes.body ? 'body' : names[0], clips: j.clips, carry: {}, loose: new Set(j.loose || []) };
+}
+function beastPose(R, name, t, ph, show, inp) {
+  const clip = R.clips[name] || R.clips.idle, P = { gr: 1, hot: 0, armour: 0, nodes: {} }, tt = clip.dur ? min(t, clip.dur) : t;
+  const n = (k) => (P.nodes[k] ||= { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0, ...ONE });
+  for (const k of R.order) n(k);
+  clip.fn(n, tt, { ph: ph ?? tt, R, show, P, inp: inp || {}, dur: clip.dur || 0 });
+  return P;
+}
+function updateBeast(R, st, dt, inp) {
+  const clip = R.clips[st.clip] || R.clips.idle;
+  st.t += dt; st.fade = min(1, st.fade + dt / 0.14); st.done = !!clip.dur && st.t >= clip.dur;
+  if (inp.at != null) st.t = inp.at; else st.ph += dt * (clip.move ? (inp.speed != null ? inp.speed / R.H : 1) * clip.move : 1);
+  const P = beastPose(R, st.clip, st.t, inp.at != null ? undefined : st.ph, inp.at != null || !!inp.show, inp);
+  if (inp.at == null && st.fade < 1 && st.from) { const f = st.fade * st.fade * (3 - 2 * st.fade), F = st.from; for (const k of R.order) for (const c of CH) P.nodes[k][c] = lerp(F.nodes[k][c], P.nodes[k][c], f); P.gr = f < 0.5 ? F.gr : P.gr; }
+  st.last = P; st.pose = P; st.scale = [1, 1, 1]; st.ground = P.gr > 0.5; st.rest = P.gr > 1.5; st.stowed = false; st.drape = null;
+  for (const k of R.order) { const a = P.nodes[k], p = R.parent[k], at = p ? R.o[k].clone().sub(R.o[p]) : R.o[k].clone(); at.add(V(a.x * R.H, a.y * R.H, a.z * R.H));
+    st.M[k].compose(at, euler(a.rx, a.ry, a.rz), V(a.s * a.sx, a.s * a.sy, a.s * a.sz)); if (p) st.M[k].premultiply(st.M[p]); }
+  return P;
 }

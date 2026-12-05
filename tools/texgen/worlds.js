@@ -220,11 +220,11 @@ export const WORLDS = {
       w.sky('skyline');
       w.flat(15, -0.25, 0, 10, 10, 'water', 4);
       w.npc('villager', -4, 0, 1.5, 1.2, { roam: 3, say: 'Welcome to the green. There are gems all the way out to the rim.' }); w.npc('woman', -11, 0, 8, 2, { roam: 2, say: 'Mind the burrs. Land on them from above.' });
-      w.npc('sprout', 3, 0, -4, 0, { roam: 4, say: 'Jump again the moment you land, three times running, and you go really high!' }); w.enemy('critter', 6, 0, 10); w.enemy('worm', -6, 0, 16); w.enemy('plant', 9, 0, 5, { roam: 0 });
+      w.npc('sprout', 3, 0, -4, 0, { roam: 4, say: 'Jump again the moment you land, three times running, and you go really high!' }); w.enemy('critter', 6, 0, 10); w.enemy('worm', -6, 0, 16); w.enemy('plant', 9, 0, 5, { roam: 0 }); w.enemy('slime', -3, 0, 12, { roam: 3 }); w.enemy('spitter', 12, 0, 14, { roam: 0 }); w.enemy('digger', -12, 0, 14, { roam: 4 });
       w.sign(1.5, 0, 4, -0.3, 'Hold Shift and press Space while running for a long jump. Standing still, it is a backflip.');
       w.mover(box(3, 0.4, 3, 1, 1), 'planks', { path: [[-8, 0, -8.3], [-8, 2.2, -8.3]], period: 7 }); // lift up to the houses
       w.scatter(16, (x, y, z, n) => w.put(n % 3 ? 'treecard' : 'tree', x, y - 0.05, z, n, 1.4 + (n % 4) * 0.25), 1); w.scatter(7, (x, y, z, n) => w.put(n % 2 ? 'rock' : 'bush', x, y, z, n, 0.8 + (n % 3) * 0.3), 2);
-      w.scatter(14, (x, y, z) => w.gem(x, y, z), 3); w.scatter(6, (x, y, z, n) => w.enemy(['critter', 'beetle', 'worm'][n % 3], x, y, z), 4); w.scatter(2, (x, y, z, n) => w.put('house', x, y, z, n * 2, 1.2, n ? { 0: 'plaster', 1: 'thatch' } : {}), 5); w.put('lamp', -6.5, 0, 3, 0, 1); w.put('lamp', 8, 0, -3.5, 0, 1);
+      w.scatter(14, (x, y, z) => w.gem(x, y, z), 3); w.scatter(9, (x, y, z, n) => w.enemy(['critter', 'beetle', 'worm', 'slime', 'digger', 'spitter'][n % 6], x, y, z, { roam: n % 6 === 5 ? 0 : 5 }), 4); w.scatter(2, (x, y, z, n) => w.put('house', x, y, z, n * 2, 1.2, n ? { 0: 'plaster', 1: 'thatch' } : {}), 5); w.put('lamp', -6.5, 0, 3, 0, 1); w.put('lamp', 8, 0, -3.5, 0, 1);
       w.put('stall', -14, 0, 4, 0.5, 1); w.put('bench', -1, 0, 9, Math.PI, 1); w.put('chest', ...w.cell(3, 4, 0, 1), 0.4, 0.8); w.put('pipe', 4, 0, 20, 0, 1);
       for (const [x, z] of [[2, 8], [4, 9.5], [6, 11], [-8, -3], [16, -8]]) w.gem(x, 0, z);
       for (const [i, j] of [[2, 0], [7, 0], [11, 0], [0, 4], [0, 7], [13, 9], [5, 12], [8, 13]]) { const [x, y, z] = w.cell(i, j, w.rnd(i + 30) * 3 - 1.5, w.rnd(j + 40) * 3 - 1.5); w.put('treecard', x, y, z, 0, 1.3 + w.rnd(i + j + 50) * 0.6); }
@@ -263,9 +263,9 @@ export const WORLDS = {
       w.sky({ material: 'skyline', colorA: [0.5, 0.55, 0.66], colorC: [0.3, 0.36, 0.34] });
       w.flat(0, -0.45, -2.5, 60, 55, 'water', 4);
       w.npc('knight', 2.5, Y0, 9.5, 0.3, { say: 'The gate opens for anyone who walks up to it.' }); w.npc('knight', -2.5, Y0, 9.5, -0.3, { say: 'Keep clear of the graveyard after dark.' }); w.npc('elder', -5, Y0, 2.5, 2, { roam: 2.5, say: 'The keep has stood empty for a hundred years.' }); w.npc('woman', 4, Y0, 1, 1, { roam: 3, say: 'I only came for water from the well.' });
-      w.enemy('ghoul', -9, 0, 24, { roam: 4 }); w.enemy('ghost', -12, 0, 21, { roam: 3 }); w.enemy('bat', -6, 0, 20, { roam: 5 });
+      w.enemy('ghoul', -9, 0, 24, { roam: 4 }); w.enemy('ghost', -12, 0, 21, { roam: 3 }); w.enemy('bat', -6, 0, 20, { roam: 5 }); w.enemy('bones', -10, 0, 17, { roam: 3 }); w.enemy('ogre', -14, 0, 26, { roam: 3 });
       w.scatter(16, (x, y, z, n) => w.put(n % 2 ? 'pine' : 'tree', x, y - 0.05, z, n, 1.6 + (n % 4) * 0.3), 1); w.scatter(6, (x, y, z, n) => w.put(n % 2 ? 'rock' : 'gravestone', x, y, z, n, 1), 2);
-      w.scatter(12, (x, y, z) => w.gem(x, y, z), 3); w.scatter(7, (x, y, z, n) => w.enemy(['ghoul', 'spider', 'ghost', 'bat'][n % 4], x, y, z, { roam: 4 }), 4);
+      w.scatter(12, (x, y, z) => w.gem(x, y, z), 3); w.scatter(7, (x, y, z, n) => w.enemy(['ghoul', 'spider', 'ghost', 'bat', 'bones'][n % 5], x, y, z, { roam: 4 }), 4);
       for (const x of [-1.9, 1.9]) w.put('torch', x, Y0, 13.2, 0, 1.3);
       w.put('arch', 0, 0, 27, 0, 1.2); w.sign(3.5, 0, 24, -0.4, 'Castle ahead. Run at a wall, jump, and jump again as you touch it to kick off.'); w.put('chest', 6, Y0 + 1.5, -9.5, -0.6, 0.9);
       for (const [x, z] of [[-9, 22], [-11, 24.5], [-8, 26]]) w.put('gravestone', x, 0, z, w.rnd(x) - 0.5, 1);
@@ -317,7 +317,7 @@ export const WORLDS = {
       w.enemy('critter', 3, 0, 14); w.npc('villager', -2, 0, 9, 0.5, { roam: 3, say: 'Cold enough for you? The summit is past the bridge.' }, { 0: { material: 'fur', colorA: [0.8, 0.8, 0.85] } }); w.npc('sprout', 2, 0, 4, 0, { roam: 3, say: 'Press Shift in the air to slam down.' });
       w.sign(-3, 0, 20, 0.2, 'Snow peak. Grab a ledge by jumping at it, then push forward to climb up.');
       w.scatter(18, (x, y, z, n) => w.put('pine', x, y - 0.05, z, n, 1.5 + (n % 4) * 0.3, { 1: snowcap('grass', 0.7) }), 1); w.scatter(6, (x, y, z, n) => w.put('rock', x, y, z, n, 1 + (n % 3) * 0.4, { 0: n % 2 ? 'crystal' : 'rock' }), 2);
-      w.scatter(12, (x, y, z) => w.gem(x, y, z), 3); w.scatter(6, (x, y, z, n) => w.enemy(['critter', 'block', 'beetle'][n % 3], x, y, z), 4); w.put('lamp', 2.5, 0, 6, 0, 1);
+      w.scatter(12, (x, y, z) => w.gem(x, y, z), 3); w.scatter(9, (x, y, z, n) => w.enemy(['critter', 'block', 'beetle', 'slime', 'spitter', 'ogre'][n % 6], x, y, z, n % 6 === 3 ? { over: { 0: { material: 'flatcolor', colorA: [0.6, 0.85, 0.95] }, 1: { material: 'eye', kind: 0, colorA: [0.6, 0.85, 0.95], colorC: [0.1, 0.1, 0.2] } } } : n % 6 === 5 ? { roam: 3, over: { 0: { material: 'fur', colorA: [0.85, 0.87, 0.92] }, 2: { material: 'fur', colorA: [0.85, 0.87, 0.92] } } } : {}), 4); w.put('lamp', 2.5, 0, 6, 0, 1);
       w.put('chest', ...w.cell(9, 1, 0, 1), 3, 0.9);
       for (const [x, z] of [[-1, 16], [-1, 13], [-4, 6], [1, 2]]) w.gem(x, 0, z);
       w.put('house', ...w.cell(5, 4, 2, 0), 0.2, 1.3, { 0: { material: 'planks' }, 1: snowcap('shingles', 0.8) });
@@ -352,7 +352,7 @@ export const WORLDS = {
       w.flat(0, 0, 0, 122, 122, 'lava', 6);
       w.npc('robot', 2, 1.25, 16, Math.PI, { roam: 1.5, say: 'UNIT 7. The moving decks run on a fixed timetable. Do not fall.' }); w.npc('robot', -11, 1.25, 0.2, 1.2, { say: 'FURNACE STACK IS NORTH. LAVA IS EVERYWHERE ELSE.' });
       w.mover(box(3, 0.4, 3, 1, 1), 'hazard', { path: [[15.5, 1, 3], [25, 1, 3]], period: 8 }); w.mover(box(3, 0.4, 3, 1, 1), 'hazard', { path: [[-15.5, 1, -2], [-26, 1, -2]], period: 9 }); w.mover(box(3, 0.4, 3, 1, 1), 'hazard', { path: [[0, 1, 21.5], [0, 3.2, 28]], period: 7 });
-      w.scatter(14, (x, y, z) => w.gem(x, y, z), 3); w.scatter(8, (x, y, z, n) => w.put(n % 3 ? 'rock' : 'crate', x, y, z, n, 1 + (n % 3) * 0.4, n % 3 ? { 0: crust } : {}), 2); w.scatter(5, (x, y, z, n) => (n % 2 ? w.enemy('chomper', x, y, z) : w.enemy('critter', x, y, z, { over: { 0: { material: 'visage', seed: 2, colorA: [0.75, 0.2, 0.1] } } })), 4); w.put('chest', 0, 2.05, -9.6, 0, 0.9);
+      w.scatter(14, (x, y, z) => w.gem(x, y, z), 3); w.scatter(8, (x, y, z, n) => w.put(n % 3 ? 'rock' : 'crate', x, y, z, n, 1 + (n % 3) * 0.4, n % 3 ? { 0: crust } : {}), 2); w.scatter(4, (x, y, z, n) => w.enemy(n % 2 ? 'ember' : 'slime', x, y, z, n % 2 ? { roam: 0 } : { roam: 3, over: { 0: { material: 'flatcolor', colorA: [0.95, 0.35, 0.1] }, 1: { material: 'eye', kind: 0, colorA: [0.95, 0.35, 0.1], colorC: [0.2, 0.05, 0.02] } } }), 4); w.scatter(5, (x, y, z, n) => (n % 2 ? w.enemy('chomper', x, y, z) : w.enemy('critter', x, y, z, { over: { 0: { material: 'visage', seed: 2, colorA: [0.75, 0.2, 0.1] } } })), 4); w.put('chest', 0, 2.05, -9.6, 0, 0.9);
       for (const [x, z] of [[-2.2, 7.5], [2.2, 7.5], [-2.2, 19], [2.2, 19]]) w.put('torch', x, 1.25, z, 0, 1.2);
       for (const [x, z] of [[0, 9], [0, 12], [10.5, 5], [-11, -4]]) w.gem(x, 1.25, z);
       w.put('pipe', 12, 1.2, 1, 0, 0.8, { 0: 'corrugated' });

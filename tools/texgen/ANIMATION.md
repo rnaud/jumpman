@@ -52,6 +52,25 @@ In the worlds the avatar picks its clip from the movement state (run, the three 
 jump, ground pound, wall kick, ledge and climb, land, skid, crouch, hurt). Townsfolk idle, talk and look at you;
 ghouls lurch, chase and slash.
 
+## Creatures
+
+A monster is a few rigid pieces, so it gets a simpler rig than a person: a small tree of joints, no solver. A build
+returns `parts.rig = { H, nodes, clips, loose }`. `nodes` maps a joint's name to `[parent, x, y, z]`; each piece names
+its joint in `bone`. A clip is `{ label, dur, move, fn(n, t, c) }`: `n('jaw')` is that joint's pose (`x y z` in body
+heights, `rx ry rz`, `s sx sy sz`), `t` is seconds, `c.ph` is distance travelled in body heights (for steps), and
+`c.inp` is what the world passes in (a spitter's shot position). `move: 1` makes the clip run on distance, not time.
+The same viewer, contact sheet, deep links and checks work for them (`makeBeast`, `updateBeast` in `anim.js`).
+
+Every monster has the clips its behaviour needs and no others: a wait, a way of moving, what it does to you, being
+hit, and its own end (the burr is flattened, the slime becomes a puddle, the caterpillar goes segment by segment,
+the plant wilts, the beetle spins on its back). Things that hide shrink into the ground; they are not moved under it.
+
+How each one behaves is `brain` in `app.js`, one case per `ai`: walker, stalker, shell, charger, hopper, swooper,
+biter, dropper, fader, shooter, burrower, leaper, fighter, brute. A behaviour is a few named states with timers. Each
+frame it returns a speed, a way to face, a clip, and how the enemy can be touched: `hot` (it hurts), `armour`
+(landing on it does nothing), `spiky` (landing on it hurts), `gone` (not there), `strike` (the reach of a blow this
+frame). Enemies have hit points (`hp`), and beaten ones play their `die` clip before they vanish.
+
 ## Checking
 
 - `__texgen.collide(name)` in the console: for every clip at six moments, how deep any piece sits inside another
@@ -64,7 +83,6 @@ ghouls lurch, chase and slash.
 - Still missing against Mario's list: dive and belly slide, flying, carrying and throwing a real object, pole and
   tree climbing, the idle fidgets (yawn, look at feet), separate turn animations.
 - The crawl exists but the movement code never crawls. Swim and ladder have no water or ladders in the worlds.
-- The burr enemy and the eight monsters still use the old swing and bob; none of them has a skeleton.
 - Fingers do not move: a hand is open, curled or a fist as built. Mouths do not move in talk.
 - A spear or staff aimed in a thrust or chop runs along the forearm and cuts it; long hair and a scarf can touch
   a head tipped far back; a short tabard splays stiffly in a deep crouch.

@@ -7,7 +7,7 @@
 // Shapes are lofted from a few cross-sections (never boxes, never perfect spheres) and lit smoothly at run time.
 // Each limb is a part with a pivot and a swing, so a walk cycle is just rotating the pieces.
 import * as THREE from 'three';
-import { cyl, at } from './assets.js';
+import { cyl, at, box } from './assets.js';
 import { hash } from './texgen.js';
 
 const TAU = Math.PI * 2;
@@ -347,10 +347,29 @@ export const CHARACTERS = {
         parts.push({ bone: 'propR', slot: 10, geometry: at(open(cyl(0.016, 0.016, d.H * 1.2, 4, 1, 1)), x, d.H * 0.6, z) }); parts.push({ bone: 'propR', slot: 4, geometry: at(spike(0.045, 0.2, 4), x, d.H * 1.2, z) }); // spear, in the fist
         d.rig.grip.L = [(e[0] + w[0]) / 2 - d.F(0.05), (e[1] + w[1]) / 2, (e[2] + w[2]) / 2 + d.F(0.025)]; parts.push({ bone: 'propL', slot: 9, geometry: place(open(cyl(d.F(0.13), d.F(0.13), 0.04, 8, 1, 1)), 0, 0, 0, Math.PI / 2, 0).rotateY(-1.1).translate(...d.rig.grip.L) }); // round shield, strapped to the forearm
       } }) },
-  ghoul: { label: 'Ghoul enemy (Ocarina recipe)', character: true, enemy: true, slots: [tint('skin', [0.7, 0.72, 0.62]), wear([0.3, 0.26, 0.2]), tint('skin', [0.7, 0.72, 0.62]), face(2, [0.7, 0.72, 0.62]), tint('hair', [0.2, 0.2, 0.2]), tint('skin', [0.62, 0.64, 0.55]), tint('hand', [0.62, 0.64, 0.55]), tint('skin', [0.6, 0.62, 0.53]), { material: 'fitting', colorA: [0.85, 0.7, 0.25] }],
+  ghoul: { label: 'Ghoul enemy (Ocarina recipe)', character: true, enemy: true, ai: 'stalker', slots: [tint('skin', [0.7, 0.72, 0.62]), wear([0.3, 0.26, 0.2]), tint('skin', [0.7, 0.72, 0.62]), face(2, [0.7, 0.72, 0.62]), tint('hair', [0.2, 0.2, 0.2]), tint('skin', [0.62, 0.64, 0.55]), tint('hand', [0.62, 0.64, 0.55]), tint('skin', [0.6, 0.62, 0.53]), { material: 'fitting', colorA: [0.85, 0.7, 0.25] }],
     // measured from the game's undead: wide flat ribcage on a pinched waist, head hung forward of the chest, stick limbs, long hands
     build: folk({ fit: 8,  h: 1.5, neck: 0.78, shoulderY: 0.74, shoulderX: 0.135, hipY: 0.52, kneeY: 0.27, chest: [0.27, 0.15], waist: [0.14, 0.11], hips: [0.17, 0.13], slouch: 2.6, headW: 0.16, headD: 0.2, chin: 0.5,
       arm: [0.06, 0.05], armLen: [0.19, 0.19], hand: [0.07, 0.13], thigh: 0.085, shin: 0.05, legX: 0.05, foot: [0.17, 0.075], skirt: 0.4, hem: [0.2, 0.17], hair: false, sleeves: false, arms: { lean: 0.15, bend: 0.5, fwd: 0.55 } }) },
+  bones: { label: 'Skeleton fighter (sword and shield)', character: true, enemy: true, ai: 'fighter', hp: 2, slots: [{ material: 'stripes', colorA: [0.9, 0.88, 0.78], colorB: [0.22, 0.2, 0.2] }, flat([0.86, 0.84, 0.74]), flat([0.9, 0.88, 0.78]), face(2, [0.92, 0.9, 0.8], [0.9, 0.2, 0.1]), flat([0.3, 0.3, 0.34]), flat([0.8, 0.78, 0.68]), tint('hand', [0.88, 0.86, 0.76]), flat([0.8, 0.78, 0.68]), { material: 'fitting', colorA: [0.6, 0.6, 0.62] }, flat([0.74, 0.77, 0.82]), tint('woodgrain', [0.42, 0.26, 0.14]), flat([0.5, 0.36, 0.2])],
+    // a ribcage on a spine: everything thin but the chest and the skull; an old helmet, a notched sword and a board shield
+    build: folk({ fit: 8, h: 1.62, neck: 0.8, shoulderY: 0.75, shoulderX: 0.13, hipY: 0.5, kneeY: 0.27, chest: [0.24, 0.16], waist: [0.07, 0.07], hips: [0.15, 0.1], slouch: 0.8, headW: 0.16, headD: 0.18, chin: 0.62,
+      arm: [0.042, 0.036], armLen: [0.18, 0.17], hand: [0.07, 0.1], thigh: 0.05, shin: 0.04, legX: 0.055, foot: [0.17, 0.07], hair: 'helmet', sleeves: false, curlR: 1.5, curlL: 1.2, armR: { lean: 0.3, bend: 1.0, fwd: 0.25 }, armL: { lean: 0.35, bend: 1.0, fwd: 0.25 },
+      extras(parts, d) {
+        const [x, y, z] = d.rig.grip.R, e = d.rig.el.L, w = d.rig.wr.L; d.rig.carry.R = d.rig.carry.L = true;
+        parts.push({ bone: 'propR', slot: 11, geometry: at(open(cyl(0.018, 0.018, 0.16, 4, 1, 1)), x, y, z) }); parts.push({ bone: 'propR', slot: 11, geometry: at(box(0.16, 0.03, 0.04), x, y + 0.09, z) }); // hilt and guard
+        parts.push({ bone: 'propR', slot: 9, double: true, geometry: at(loft([[0, 0.045, 0.012], [0.5, 0.04, 0.01], [0.62, 0.005, 0.005]], 4), x, y + 0.1, z) }); // blade
+        d.rig.grip.L = [(e[0] + w[0]) / 2 - d.F(0.05), (e[1] + w[1]) / 2, (e[2] + w[2]) / 2 + d.F(0.025)]; parts.push({ bone: 'propL', slot: 10, geometry: place(open(cyl(d.F(0.15), d.F(0.15), 0.04, 6, 1, 1)), 0, 0, 0, Math.PI / 2, 0).rotateY(-1.1).translate(...d.rig.grip.L) }); // board shield, strapped to the forearm
+      } }) },
+  ogre: { label: 'Ogre (big, slow, hits hard)', character: true, enemy: true, ai: 'brute', hp: 3, tall: 2.0, slots: [tint('skin', [0.48, 0.6, 0.36]), wear([0.36, 0.24, 0.14]), tint('skin', [0.48, 0.6, 0.36]), face(6, [0.5, 0.62, 0.38], [0.85, 0.7, 0.1]), tint('hair', [0.16, 0.12, 0.1]), tint('skin', [0.4, 0.5, 0.3]), tint('hand', [0.44, 0.56, 0.33]), wear([0.36, 0.24, 0.14]), { material: 'fitting', colorA: [0.7, 0.6, 0.3] }, tint('woodgrain', [0.4, 0.26, 0.13]), flat([0.6, 0.6, 0.62])],
+    // a barrel on short legs: small head sunk between huge shoulders, arms to the knees, a belly, a club as long as a man's leg
+    build: folk({ fit: 8, h: 2.05, neck: 0.83, shoulderY: 0.76, shoulderX: 0.2, hipY: 0.4, kneeY: 0.21, chest: [0.4, 0.3], waist: [0.36, 0.3], hips: [0.34, 0.27], belly: 0.5, slouch: 1.2, headW: 0.15, headD: 0.17, chin: 1.2,
+      arm: [0.12, 0.11], armLen: [0.21, 0.2], hand: [0.13, 0.14], thigh: 0.13, shin: 0.11, legX: 0.1, foot: [0.2, 0.1], skirt: 0.24, hem: [0.42, 0.36], hair: 'short', sleeves: false, curlR: 1.5, armR: { lean: 0.35, bend: 0.7, fwd: 0.2 }, armL: { lean: 0.4, bend: 0.5, fwd: 0.1 },
+      extras(parts, d) {
+        const [x, y, z] = d.rig.grip.R; d.rig.carry.R = true;
+        parts.push({ bone: 'propR', slot: 9, geometry: at(loft([[-0.12, 0.03], [0.1, 0.035], [0.7, 0.11], [0.85, 0.1], [0.9, 0.02]], 5), x, y, z) }); // club
+        for (const [h, an] of [[0.6, 0], [0.72, 2.1], [0.66, 4.2], [0.8, 1]]) parts.push({ bone: 'propR', slot: 10, geometry: place(spike(0.03, 0.09, 3), x + Math.sin(an) * 0.09, y + h, z + Math.cos(an) * 0.09, -Math.cos(an) * 1.5, Math.sin(an) * 1.5) }); // nails in it
+      } }) },
   robot: { label: 'Robot (Mario 64 recipe)', character: true, slots: [flat([0.85, 0.55, 0.1]), flat([0.35, 0.37, 0.42]), flat([0.5, 0.52, 0.56]), flat([0.78, 0.8, 0.84]), 'hazard', flat([0.25, 0.26, 0.3]), flat([0.35, 0.37, 0.42]), 'lantern', { material: 'face', seed: 4, colorA: [0.1, 0.9, 0.9] }, flat([0.05, 0.07, 0.1])],
     build: toon({ h: 1.3, head: 0.3, leg: 0.22, w: 0.6, thick: 0.9, headW: 1.25, hair: false, nose: false, ears: false, arms: { lean: 0.6, bend: 0.9, fwd: 0.1 },
       extras(parts, d) {
@@ -363,18 +382,28 @@ export const CHARACTERS = {
   critter: { label: 'Burr enemy (Mario 64 recipe)', character: true, enemy: true, slots: [face(2, [0.8, 0.45, 0.15]), flat([0.3, 0.14, 0.05]), flat([0.25, 0.5, 0.12]), flat([1, 0.95, 0.8])],
     // Mario 64 enemies are a face with feet: one body shape that is mostly eyes, two loose shoes, no legs or arms.
     build: (seed, _shade, k) => {
-      const r = 0.36 * (0.92 + hash(1, 9, seed) * 0.2) * knob(k)('height'), parts = [], fy = 0.09, cy = fy * 1.5 + r * 0.8, body = { pivot: [0, fy, 0], anim: { axis: 'z', amp: 0.1, phase: 0 } };
+      const r = 0.36 * (0.92 + hash(1, 9, seed) * 0.2) * knob(k)('height'), parts = [], fy = 0.09, cy = fy * 1.5 + r * 0.8, body = { bone: 'body' };
       const shape = () => loft([[-0.8, 0.02], [-0.7, 0.55], [-0.3, 0.95], [0.15, 1], [0.55, 0.72], [0.8, 0.3], [0.88, 0.02]].map(([y, q]) => [y * r, q * r, q * r * 0.95]), 8);
       const g = shape(), p = g.attributes.position, uv = g.attributes.uv;
       for (let i = 0; i < p.count; i++) { const x = p.getX(i), front = p.getZ(i) > -1e-5; uv.setXY(i, front ? Math.min(0.98, Math.max(0.02, x / (r * 2) + 0.5)) : x > 0 ? 0.98 : 0.02, Math.min(0.97, Math.max(0.03, (p.getY(i) + r * 0.25) / (r * 1.5) + 0.5))); }
       parts.push({ ...body, slot: 0, geometry: at(g, 0, cy, 0) });
       parts.push({ ...body, slot: 2, geometry: at(shell(shape(), (x, y, z) => z < -0.15 || y > 0.75, 1.08), 0, cy, 0) }); // burr shell over the back
       for (const [x, y, rz, rx] of [[0, 0.9, 0, -0.3], [-0.5, 0.6, 0.8, -0.7], [0.5, 0.6, -0.8, -0.7], [0, 0.4, 0, -1.3], [-0.6, 0, 1.2, -1.2], [0.6, 0, -1.2, -1.2]]) parts.push({ ...body, slot: 3, geometry: place(spike(r * 0.14, r * 0.42, 4), x * r, cy + y * r, -r * 0.35, rz, rx) });
-      for (const s of [-1, 1]) parts.push({ slot: 1, pivot: [s * r * 0.5, fy * 2, 0], anim: swing(s > 0 ? 0 : Math.PI, 0.7), geometry: at(loft([[-fy, 0.01], [-fy * 0.95, r * 0.3, r * 0.5], [0, r * 0.34, r * 0.55], [fy * 0.9, r * 0.2, r * 0.3, -r * 0.1], [fy, 0.01, 0.01, -r * 0.1]], 6), s * r * 0.5, fy, r * 0.2) });
+      for (const s of [-1, 1]) parts.push({ slot: 1, bone: 'foot' + SD(s), geometry: at(loft([[-fy, 0.01], [-fy * 0.95, r * 0.3, r * 0.5], [0, r * 0.34, r * 0.55], [fy * 0.9, r * 0.2, r * 0.3, -r * 0.1], [fy, 0.01, 0.01, -r * 0.1]], 6), s * r * 0.5, fy, r * 0.2) });
+      const { sin, abs, PI } = Math, sm = (t, a, b) => { const x = Math.max(0, Math.min(1, (t - a) / (b - a))); return x * x * (3 - 2 * x); }, bp = (t, a, b) => sin(PI * Math.max(0, Math.min(1, (t - a) / (b - a))));
+      const feet = (n, ph, amp, lift) => { for (const s of [-1, 1]) { const f = n('foot' + SD(s)), a = ph + (s > 0 ? 0 : PI); f.z = amp * sin(a); f.y = lift * Math.max(0, Math.cos(a)); f.rx = -1.2 * amp * 4 * Math.cos(a) * 0.3; } };
+      // a creature (anim.js): the lump and two loose shoes, as the game has it
+      parts.rig = { H: r * 2.4, nodes: { root: [null, 0, 0, 0], body: ['root', 0, cy, 0], footR: ['root', r * 0.5, fy, r * 0.2], footL: ['root', -r * 0.5, fy, r * 0.2] }, clips: {
+        idle: { label: 'Wait', fn(n, t) { const b = n('body'); b.y = 0.025 * sin(t * 2.4); b.rz = 0.05 * sin(t * 1.2); b.ry = 0.3 * sin(t * 0.7); } },
+        move: { label: 'Waddle', move: 1, fn(n, t, c) { const b = n('body'), p = c.ph * 9; b.rz = 0.14 * sin(p); b.y = 0.035 * abs(sin(p)); feet(n, p, 0.1, 0.07); } },
+        angry: { label: 'Charge (it has seen you)', move: 1, fn(n, t, c) { const b = n('body'), p = c.ph * 9; b.rx = 0.3; b.z = 0.05; b.rz = 0.1 * sin(p); b.y = 0.05 * abs(sin(p)); feet(n, p, 0.15, 0.1); } },
+        hit: { label: 'Hit', dur: 0.4, fn(n, t) { const a = bp(t, 0, 0.4), b = n('body'); b.rx = -0.5 * a; b.z = -0.1 * a; b.rz = 0.15 * sin(t * 40) * a; } },
+        die: { label: 'Beaten (flattened)', dur: 0.7, fn(n, t, c) { const a = sm(t, 0, 0.12), q = n('root'); c.P.gr = 2; q.sy = 1 - 0.85 * a; q.sx = q.sz = 1 + 0.35 * a; q.s = 1 - 0.9 * sm(t, 0.5, 0.7); for (const s of [-1, 1]) n('foot' + SD(s)).x = s * 0.08 * a; } },
+      } };
       return parts;
     } },
 };
 // faces: slot 3 becomes plain head skin, and an eye and a mouth texture are added as the last two slots
-for (const [name, kind] of [['hero', 0], ['sprout', 0], ['villager', 1], ['woman', 1], ['elder', 1], ['knight', 1], ['ghoul', 2]]) { const c = CHARACTERS[name], f = c.slots[3], [skin, eye, mouth] = faces(f.seed, kind, f.colorA, f.colorC); c.build.o.eye = c.slots.length; c.slots[3] = skin; c.slots.push(eye, mouth); }
+for (const [name, kind] of [['hero', 0], ['sprout', 0], ['villager', 1], ['woman', 1], ['elder', 1], ['knight', 1], ['ghoul', 2], ['bones', 2], ['ogre', 1]]) { const c = CHARACTERS[name], f = c.slots[3], [skin, eye, mouth] = faces(f.seed, kind, f.colorA, f.colorC); c.build.o.eye = c.slots.length; c.slots[3] = skin; c.slots.push(eye, mouth); }
 for (const c of Object.values(CHARACTERS)) { c.view = [[1.35, 1.15, 3.0], [0, 0.8, 0]]; c.tweaks = c === CHARACTERS.critter ? TWEAKS.slice(0, 1) : TWEAKS.filter((t) => t[0] !== 'slouch' || c.label.includes('Ocarina')); c.swaps = !!(c.build.o && c.build.o.eye != null); }
 export { loft, ball, place, spike, pin, shell };
