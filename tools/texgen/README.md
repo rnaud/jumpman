@@ -68,6 +68,8 @@ polygons, stretched textures, dark tinted vertex colours, bowls with a landmark)
 
 - `characters.js` builds figures with the two recipes the games use (see [CHARACTERS.md](CHARACTERS.md)): `toon` for Mario 64 style and `folk` for Ocarina style.
 - **Character shape sliders:** pick a character and change height, head size, build, belly, limb lengths, hands, feet, slouch, arm pose, stance and hair; the model is rebuilt from the new measurements.
+- **Swappable features:** hair style, length and colour, facial hair, eyes, mouth, nose, ears, skin tone, outfit and its colours, and a "Random character" button.
+- **Monsters** (`monsters.js`): ghost, chomper, spider, bat, biting plant, stone face, caterpillar, spiked beetle, each with its own sliders, and placed in the test worlds as enemies.
 - Test worlds are about 100 player heights across. The authored middle is surrounded by generated shelves and ramps (`grow` in `terraces`).
 - Worlds declare things that live: `w.gem`, `w.npc`, `w.enemy`, `w.sign`, `w.mover` (lifts and doors). `app.js` runs them.
 - `player.js` is the movement: turning arc, jump chain, long jump, backflip, side flip, wall kick, ledge grab, ground slam, with the numbers of the original in its own units.

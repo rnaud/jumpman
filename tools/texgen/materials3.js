@@ -1,7 +1,7 @@
 // Third material set: what characters, backdrops, sprites and a few remaining world surfaces need.
 import { MATERIALS, fbm, worley, hash, util, TAU } from './core.js';
 
-const { clamp, sstep, fract, cnt } = util;
+const { clamp, sstep, fract, cnt, mod } = util;
 const DIGITS = ['111101101101111', '010110010010111', '111001111100111', '111001111001111', '101101111001001', '111100111001111', '111100111101111', '111001010010010', '111101111101111', '111101111001111']; // 3 x 5 pixel font
 
 const NEW = {
@@ -64,6 +64,13 @@ const NEW = {
         o.t = clamp(o.t, 0, 1);
       };
     } },
+  // Monster hides: one bold repeating mark, as on a Piranha Plant's head or a Skulltula's legs.
+  spots: { label: 'Spots (monster hide)', cat: 'Characters', A: [2, 0.85, 0.85], B: [0, 0, 1], bevel: 0.2, grain: 0.3,
+    make(c) { const s = c.seed, n = cnt(3, c.sx), m = cnt(3, c.sy); return (u, v, o) => { const gx = u * n, gy = v * m, ix = Math.floor(gx), iy = Math.floor(gy); let d = 9; for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) { const cx = ix + i, cy = iy + j, px = cx + 0.25 + hash(mod(cx, n), mod(cy, m), s) * 0.5, py = cy + 0.25 + hash(mod(cx, n), mod(cy, m), s + 5) * 0.5, rr = 0.2 + hash(mod(cx, n), mod(cy, m), s + 9) * 0.16; d = Math.min(d, Math.hypot(gx - px, gy - py) / rr); } o.h = d < 1 ? 0.7 : 0.4; o.t = 0.56; o.m = d < 1 ? 1 : 0; if (d < 1) o.t = 0.8; else if (d < 1.25) o.t = 0.42; }; } },
+  stripes: { label: 'Stripes (warning bands)', cat: 'Characters', A: [48, 0.9, 0.9], B: [0, 0, 0.1], bevel: 0.1, grain: 0.3,
+    make(c) { const n = cnt(3, c.sy); return (u, v, o) => { const f = fract(v * n); o.h = 0.5; o.t = 0.56; o.m = f < 0.45 ? 1 : 0; if (o.m) o.t = 0.3; }; } },
+  scales: { label: 'Scales / wing membrane', cat: 'Characters', A: [140, 0.6, 0.55], B: [150, 0.6, 0.25], bevel: 0.6, grain: 0.4,
+    make(c) { const n = cnt(4, c.sx), m = cnt(4, c.sy); return (u, v, o) => { const row = Math.floor(v * m), x = fract(u * n + (row % 2) * 0.5) - 0.5, y = fract(v * m), d = Math.hypot(x, y - 0.1); o.h = 1 - d; o.t = clamp(0.75 - d * 0.6, 0, 1); o.m = d > 0.62 ? 1 : 0; if (o.m) o.t = 0.4; }; } },
   // Faces the way the games really build them: the head is plain skin, and the eye and the mouth are each a small texture
   // of their own on a patch of the head, so an eye gets a whole 32x32 where a single face texture gives it 8 texels.
   // One eye is drawn (outer corner at the left) and mirrored for the other. kind: 0 cartoon, 1 storybook, 2 enemy.

@@ -73,23 +73,39 @@ const spike = (r, len, n = 4) => cyl(0.004, r, len, n, 1, 1).translate(0, len / 
 const S = { body: 0, legs: 1, skin: 2, face: 3, hair: 4, feet: 5, hands: 6 }; // slot numbers shared by every figure
 
 /** Hair and headgear on a head centred on the origin. Returns geometries for the hair slot. */
-function hairFor(style, hw, hs, hd, chin, lite) {
+function hairFor(style, hw, hs, hd, chin, lite, len = 1) {
   const sk = () => skull(hw, hs, hd, chin, 8, lite), out = [];
   if (!style) return out;
   const cap = (keep, grow = 1.07) => out.push(shell(sk(), keep, grow));
   const bangs = () => out.push(place(ball(hw * 0.47, hs * 0.14, hd * 0.2, 5, 2), 0, hs * 0.31, hd * 0.36, 0, 0.35)); // a fringe over the brow
   if (style === 'cap') { cap((x, y) => y > 0.22, 1.1); out.push(place(ball(hw * 0.4, hs * 0.04, hd * 0.34, 6, 2), 0, hs * 0.2, hd * 0.52, 0, 0.12)); }
-  else if (style === 'tuft') { cap((x, y, z) => y > 0.5 || (z < -0.25 && y > -0.35)); for (const [x, z, rx] of [[0, 0.3, 0.9], [-0.2, 0.2, 0.6], [0.2, 0.15, 0.5], [0, -0.1, -0.4]]) out.push(place(spike(hs * 0.13, hs * 0.34), x * hw, hs * 0.4, z * hd, -x * 1.6, rx)); }
-  else if (style === 'spikes') { cap((x, y, z) => y > 0.45 || (z < -0.2 && y > -0.3)); for (const [x, y, rz, rx] of [[0, 0.45, 0, -0.5], [-0.3, 0.3, 0.7, -0.9], [0.3, 0.3, -0.7, -0.9], [0, 0.1, 0, -1.4], [-0.25, -0.05, 0.5, -1.6], [0.25, -0.05, -0.5, -1.6]]) out.push(place(spike(hs * 0.16, hs * 0.42), x * hw, y * hs, -hd * 0.3, rz, rx)); }
-  else if (style === 'short') { cap((x, y, z) => y > 0.42 || (z < -0.3 && y > -0.25) || (Math.abs(x) > 0.8 && y > 0.1 && z < 0.2), 1.09); bangs(); out.push(place(ball(hw * 0.47, hs * 0.3, hd * 0.3, 6, 2), 0, hs * 0.12, -hd * 0.3)); for (const s of [-1, 1]) out.push(place(ball(hw * 0.07, hs * 0.16, hd * 0.12, 4, 2), s * hw * 0.48, hs * 0.02, hd * 0.12)); }
+  else if (style === 'tuft') { cap((x, y, z) => y > 0.5 || (z < -0.25 && y > -0.35)); for (const [x, z, rx] of [[0, 0.3, 0.9], [-0.2, 0.2, 0.6], [0.2, 0.15, 0.5], [0, -0.1, -0.4]]) out.push(place(spike(hs * 0.13, hs * 0.34 * len), x * hw, hs * 0.4, z * hd, -x * 1.6, rx)); }
+  else if (style === 'spikes') { cap((x, y, z) => y > 0.45 || (z < -0.2 && y > -0.3)); for (const [x, y, rz, rx] of [[0, 0.45, 0, -0.5], [-0.3, 0.3, 0.7, -0.9], [0.3, 0.3, -0.7, -0.9], [0, 0.1, 0, -1.4], [-0.25, -0.05, 0.5, -1.6], [0.25, -0.05, -0.5, -1.6]]) out.push(place(spike(hs * 0.16, hs * 0.42 * len), x * hw, y * hs, -hd * 0.3, rz, rx)); }
+  else if (style === 'short') { cap((x, y, z) => y > 0.42 || (z < -0.3 && y > -0.25) || (Math.abs(x) > 0.8 && y > 0.1 && z < 0.2), 1.09); bangs(); out.push(place(ball(hw * 0.47, hs * 0.3 * len, hd * 0.3 * Math.sqrt(len), 6, 2), 0, hs * (0.42 - 0.3 * len), -hd * 0.3)); for (const s of [-1, 1]) out.push(place(ball(hw * 0.07, hs * 0.16, hd * 0.12, 4, 2), s * hw * 0.48, hs * 0.02, hd * 0.12)); }
   else if (style === 'long' || style === 'bun') {
     cap((x, y, z) => y > 0.4 || (z < -0.15 && y > -0.4) || (Math.abs(x) > 0.75 && y > -0.1 && z < 0.35), 1.09); bangs();
-    for (const s of [-1, 1]) out.push(place(loft([[-hs * 0.8, 0.01], [-hs * 0.15, hw * 0.11, hd * 0.2], [hs * 0.25, hw * 0.09, hd * 0.22], [hs * 0.33, 0.01]], 4), s * hw * 0.52, 0, hd * 0.05)); // locks beside the face
-    if (style === 'long') out.push(loft([[-hs * 1.35, 0.01, 0.01, -hd * 0.55], [-hs * 1.25, hw * 0.34, hd * 0.14, -hd * 0.55], [-hs * 0.6, hw * 0.6, hd * 0.28, -hd * 0.45], [-hs * 0.05, hw * 0.64, hd * 0.42, -hd * 0.28], [hs * 0.36, hw * 0.45, hd * 0.34, -hd * 0.22], [hs * 0.5, 0.01, 0.01, -hd * 0.2]], 6));
-    else out.push(place(ball(hs * 0.2, hs * 0.2, hs * 0.2, 6, 3), 0, hs * 0.48, -hd * 0.25));
+    for (const s of [-1, 1]) out.push(place(loft([[-hs * (0.33 + 0.47 * len), 0.01], [-hs * 0.15, hw * 0.11, hd * 0.2], [hs * 0.25, hw * 0.09, hd * 0.22], [hs * 0.33, 0.01]], 4), s * hw * 0.52, 0, hd * 0.05)); // locks beside the face
+    if (style === 'long') out.push(loft([[-hs * (0.5 + 0.85 * len), 0.01, 0.01, -hd * 0.55], [-hs * (0.4 + 0.85 * len), hw * 0.34, hd * 0.14, -hd * 0.55], [-hs * (0.2 + 0.4 * len), hw * 0.6, hd * 0.28, -hd * 0.45], [-hs * 0.05, hw * 0.64, hd * 0.42, -hd * 0.28], [hs * 0.36, hw * 0.45, hd * 0.34, -hd * 0.22], [hs * 0.5, 0.01, 0.01, -hd * 0.2]], 6));
+    else out.push(place(ball(hs * 0.2 * len, hs * 0.2 * len, hs * 0.2 * len, 6, 3), 0, hs * 0.48, -hd * 0.25));
   } else if (style === 'hood') { cap((x, y, z) => y > 0.15 || z < 0.3, 1.13); out.push(place(spike(hs * 0.22, hs * 0.5, 5), 0, hs * 0.38, -hd * 0.25, 0, -0.9)); }
   else if (style === 'helmet') { cap((x, y, z) => y > 0.12 || z < 0.25, 1.12); out.push(place(ball(hs * 0.04, hs * 0.28, hs * 0.36, 5, 3), 0, hs * 0.62, -hd * 0.1)); }
   return out;
+}
+
+/** Nose, ears and facial hair as real geometry on a head centred on (0, hc, hz). big: Mario-style heads carry bigger lumps. */
+function features(parts, head, f, { hw, hs, hd, hc, hz = 0 }, big) {
+  const put = (slot, g, x, y, z) => parts.push({ ...head, slot, geometry: at(g, x, hc + y, hz + z) }), k = big ? 1 : 0.72;
+  if (f.nose === 'ball') put(S.face, pin(ball(hs * 0.13 * k, hs * 0.11 * k, hs * 0.14 * k, 6, 3)), 0, -hs * (big ? 0.13 : 0.07), hd * 0.52); // a real lump, as big as an eye
+  else if (f.nose === 'wedge') put(S.face, pin(place(spike(hs * 0.07, hs * 0.19, 3), 0, 0, 0, 0, 1.9)), 0, -hs * 0.04, hd * 0.5);
+  else if (f.nose === 'long') put(S.face, pin(place(spike(hs * 0.075, hs * 0.42, 4), 0, 0, 0, 0, 1.75)), 0, -hs * 0.05, hd * 0.48);
+  for (const s of [-1, 1]) {
+    if (f.ears === 'round') put(S.face, pin(big ? ball(hs * 0.05, hs * 0.11, hs * 0.09, 5, 3) : ball(hs * 0.035, hs * 0.1, hs * 0.07, 4, 2)), s * hw * (big ? 0.5 : 0.47), -hs * 0.07, -hd * 0.03);
+    else if (f.ears === 'point') put(S.face, pin(place(spike(hs * 0.07, hs * 0.42, 3), 0, 0, 0, -s * 1.15, -0.5)), s * hw * 0.47, -hs * 0.06, -hd * 0.03);
+  }
+  const my = big ? -0.27 : -0.2;
+  if (f.facial === 'moustache' || f.facial === 'beard') put(S.hair, ball(hw * 0.3, hs * 0.055, hd * 0.09, 5, 2), 0, hs * my, hd * 0.5);
+  if (f.facial === 'goatee') put(S.hair, loft([[-hs * 0.74, 0.01, 0.01, hd * 0.36], [-hs * 0.52, hw * 0.13, hd * 0.08, hd * 0.4], [-hs * 0.38, hw * 0.1, hd * 0.05, hd * 0.45]], 4), 0, 0, 0);
+  if (f.facial === 'beard' || f.facial === 'long') { const l = f.facial === 'long' ? 0.8 : 0.08; put(S.hair, loft([[-hs * (0.6 + l), 0.01, 0.01, hd * 0.3], [-hs * 0.62, hw * 0.24, hd * 0.12, hd * 0.34], [-hs * 0.32, hw * 0.42, hd * 0.16, hd * 0.38], [-hs * 0.14, hw * 0.3, hd * 0.1, hd * 0.44]], 5), 0, 0, 0); }
 }
 
 /** A two-piece limb hung from a joint: the upper piece leans out (lean) and forward (fwd), the lower piece bends forward at the elbow or knee (bend). */
@@ -99,7 +115,7 @@ const hang = (g, at2, lean, fwd, l1 = 0, bend = 0) => { if (l1) { g.rotateX(-ben
 export const TWEAKS = [
   ['height', 'Height', 0.6, 1.5, 0.02, 1], ['head', 'Head size', 0.6, 1.8, 0.02, 1], ['build', 'Build', 0.6, 1.8, 0.02, 1], ['shoulders', 'Shoulders', 0.6, 1.6, 0.02, 1],
   ['belly', 'Belly', -1, 2.5, 0.05, 0], ['legs', 'Leg length', 0.5, 1.5, 0.02, 1], ['arms', 'Arm length', 0.6, 1.5, 0.02, 1], ['limbs', 'Limb thickness', 0.5, 2, 0.02, 1],
-  ['hands', 'Hands', 0.5, 2, 0.02, 1], ['feet', 'Feet', 0.5, 2, 0.02, 1], ['slouch', 'Slouch', -1, 3, 0.05, 0], ['spread', 'Arms out', -0.5, 1.2, 0.02, 0], ['elbow', 'Elbow bend', -1, 1.5, 0.02, 0], ['stance', 'Stance', 0.5, 2.5, 0.02, 1],
+  ['hands', 'Hands', 0.5, 2, 0.02, 1], ['feet', 'Feet', 0.5, 2, 0.02, 1], ['hairLen', 'Hair length', 0.4, 1.8, 0.02, 1], ['slouch', 'Slouch', -1, 3, 0.05, 0], ['spread', 'Arms out', -0.5, 1.2, 0.02, 0], ['elbow', 'Elbow bend', -1, 1.5, 0.02, 0], ['stance', 'Stance', 0.5, 2.5, 0.02, 1],
 ];
 export const HAIR = [['', 'None'], ['cap', 'Cap'], ['tuft', 'Tuft'], ['spikes', 'Spikes'], ['short', 'Short'], ['long', 'Long'], ['bun', 'Bun'], ['hood', 'Hood'], ['helmet', 'Helmet']];
 const knob = (k) => (n, d = 1) => (k && Number.isFinite(k[n]) ? k[n] : d);
@@ -112,21 +128,20 @@ const ELBOW = { bend: -0.75, lag: Math.PI }, KNEE = { bend: 1.15, lag: -Math.PI 
  *  o: h height, head share of height, leg share, w body width, hair, nose, ears, arms { lean, bend, fwd }, stance, extras. k: slider values. */
 function toon(o) {
   return Object.assign((seed, _shade, k) => {
-    const t = knob(k), tall = t('height'), v = (i, a = 0.07) => 1 + (hash(i, 9, seed) - 0.5) * 2 * a; // taller keeps the head and the girth, so it is lankier
+    const t = knob(k), pick = (n, d) => (k && k[n] != null ? k[n] : d), fit = OUTFITS[k && k.outfit], pants = fit ? fit.toon.pants : o.pants, tall = t('height'), v = (i, a = 0.07) => 1 + (hash(i, 9, seed) - 0.5) * 2 * a; // taller keeps the head and the girth, so it is lankier
     const H = o.h * tall * v(1, 0.04), hs = Math.min(H * 0.8, (H / tall) * o.head * t('head') * v(2, 0.04)), hw = hs * (o.headW || 1.08), hd = hs * (o.headD || 0.98), L = Math.min(H - hs - 0.05, H * o.leg * t('legs')), T = H - hs * 0.92 - L, sw = o.w * t('build') * v(4), wide = t('shoulders'), parts = [];
-    const neck = L + T, hc = H - hs / 2, head = { pivot: [0, neck, 0], anim: { axis: 'z', amp: 0.05, phase: 0 } }, chin = o.chin || 1, belly = Math.max(0, (o.belly || 0) + t('belly', 0)), hair = k && k.hair != null ? k.hair : o.hair;
-    parts.push({ slot: S.body, geometry: loft([[L * 0.72, 0.01], [L * 0.82, sw * 0.4, sw * 0.35], [L + T * 0.3, sw * (0.5 + belly * 0.06), sw * (0.45 + belly * 0.1), sw * (0.03 + belly * 0.08)], [L + T * 0.7, sw * 0.44 * wide, sw * 0.37], [L + T * 1.0, sw * 0.22, sw * 0.2], [L + T * 1.1, 0.01]], 8) });
-    if (o.pants) parts.push({ slot: S.legs, geometry: loft([[L * 0.7, 0.01], [L * 0.8, sw * 0.43, sw * 0.38], [L + T * 0.28, sw * (0.53 + belly * 0.06), sw * (0.48 + belly * 0.1), sw * (0.03 + belly * 0.08)], [L + T * 0.42, sw * (0.51 + belly * 0.05), sw * (0.45 + belly * 0.09), sw * (0.02 + belly * 0.07)], [L + T * 0.44, 0.01]], 8) });
+    const neck = L + T, hc = H - hs / 2, head = { pivot: [0, neck, 0], anim: { axis: 'z', amp: 0.05, phase: 0 } }, chin = o.chin || 1, belly = Math.max(0, (o.belly || 0) + t('belly', 0)), hair = pick('hair', o.hair);
+    parts.push({ slot: S.body, geometry: loft([[L * 0.72, 0.01], [L * 0.82, sw * 0.4, sw * 0.35], [L + T * 0.3, sw * (0.5 + belly * 0.06), sw * (0.45 + belly * 0.1), sw * (0.03 + belly * 0.08)], [L + T * 0.7, sw * 0.44 * wide, sw * 0.37], [L + T * 0.9, sw * 0.36 * wide, sw * 0.3], [L + T * 1.02, sw * 0.2, sw * 0.19], [L + T * 1.1, 0.01]], 8) });
+    if (pants) parts.push({ slot: S.legs, geometry: loft([[L * 0.7, 0.01], [L * 0.8, sw * 0.43, sw * 0.38], [L + T * 0.28, sw * (0.53 + belly * 0.06), sw * (0.48 + belly * 0.1), sw * (0.03 + belly * 0.08)], [L + T * 0.42, sw * (0.51 + belly * 0.05), sw * (0.45 + belly * 0.09), sw * (0.02 + belly * 0.07)], [L + T * 0.44, 0.01]], 8) });
     if (o.eye != null) { const [skin, eyes, mouth] = faceParts(hw, hs, hd, chin, false); parts.push({ ...head, slot: S.face, geometry: at(skin, 0, hc, 0) }, { ...head, slot: o.eye + 1, geometry: at(mouth, 0, hc, 0) }); for (const e of eyes) parts.push({ ...head, slot: o.eye, geometry: at(e, 0, hc, 0) }); }
     else parts.push({ ...head, slot: S.face, geometry: at(faceUV(skull(hw, hs, hd, chin), hw, hs), 0, hc, 0) });
-    if (o.nose !== false) parts.push({ ...head, slot: S.face, geometry: at(pin(ball(hs * 0.13, hs * 0.11, hs * 0.14, 6, 3)), 0, hc - hs * 0.13, hd * 0.52) }); // the nose is a real lump, as big as an eye
-    if (o.ears !== false) for (const s of [-1, 1]) parts.push({ ...head, slot: S.face, geometry: at(pin(ball(hs * 0.05, hs * 0.11, hs * 0.09, 5, 3)), s * hw * 0.5, hc - hs * 0.08, -hd * 0.03) });
-    for (const g of hairFor(hair, hw, hs, hd, chin)) parts.push({ ...head, slot: S.hair, geometry: at(g, 0, hc, 0) });
+    features(parts, head, { nose: pick('nose', o.nose === false ? 'none' : 'ball'), ears: pick('ears', o.ears === false ? 'none' : 'round'), facial: pick('facial', o.facial || 'none') }, { hw, hs, hd, hc }, true);
+    for (const g of hairFor(hair, hw, hs, hd, chin, false, t('hairLen'))) parts.push({ ...head, slot: S.hair, geometry: at(g, 0, hc, 0) });
     const A = { lean: 0.5, bend: 0.75, fwd: 0.15, ...o.arms }, th = ((o.thick || 1) * t('limbs')) / tall, ar = H * 0.05 * th, al = (T * 0.8 + L * 0.1) * t('arms'), lr = H * 0.07 * th, fr = ((H * 0.07 * (o.thick || 1)) / tall) * t('feet'), fist = ((H * 0.09 * (o.fist || 1)) / tall) * t('hands'), st = (o.stance || 1.15) * t('stance'); // Mario's fist is a fifth of his height across, his shoe nearly a quarter long
     const lean = A.lean + t('spread', 0), bend = Math.max(0, A.bend + t('elbow', 0));
     for (const s of [-1, 1]) {
-      const sh = [s * (sw * 0.36 * wide + ar), L + T * 0.82, 0], arm = { pivot: sh, anim: swing(s > 0 ? 0 : Math.PI, 0.8) }, l1 = al * 0.5;
-      parts.push({ ...arm, slot: S.body, geometry: hang(loft([[-l1, ar * 0.95], [-l1 * 0.5, ar * 1.05], [0, ar * 1.15], [ar * 0.8, 0.01]], 5), sh, s * lean, A.fwd) }); // upper arm: open below, the forearm plugs it
+      const sh = [s * Math.max(sw * (0.31 * wide + 0.04) - ar * 0.1, ar * 0.6), L + T * 0.8, 0], arm = { pivot: sh, anim: swing(s > 0 ? 0 : Math.PI, 0.8) }, l1 = al * 0.5;
+      parts.push({ ...arm, slot: S.body, geometry: hang(loft([[-l1, ar * 0.95], [-l1 * 0.5, ar * 1.05], [0, ar * 1.3], [ar * 0.9, ar * 0.8], [ar * 1.3, 0.01]], 5), sh, s * lean, A.fwd) }); // upper arm: a round shoulder sunk into the body, open below where the forearm plugs it
       const fore = { ...arm, ...ELBOW, joint: elbowAt(sh, s * lean, A.fwd, l1) };
       parts.push({ ...fore, slot: S.body, geometry: hang(loft([[-l1, 0.01], [-l1 * 0.96, ar * 0.85], [0, ar * 1.0], [ar * 0.5, 0.01]], 5), sh, s * lean, A.fwd, l1, bend) });
       parts.push({ ...fore, slot: S.hands, geometry: hang(at(ball(fist, fist * 0.95, fist * 1.05, 6, 4), 0, -l1 - fist * 0.6, 0), sh, s * lean, A.fwd, l1, bend) });
@@ -141,15 +156,15 @@ function toon(o) {
 }
 
 /** Slider values applied to an Ocarina figure's measurements. Taller keeps the head and girth (lankier); a bigger head pushes the shoulders, hips and knees down. */
-function reshape(o, k) {
-  const t = knob(k), tall = t('height'), g = t('build') / tall, lim = (t('limbs') * Math.sqrt(t('build'))) / tall, sc = (a, f) => a.map((x) => x * f);
+function reshape(o0, k) {
+  const o = { ...o0, ...(OUTFITS[k && k.outfit] || {}).folk }, pick = (n, d) => (k && k[n] != null ? k[n] : d), t = knob(k), tall = t('height'), g = t('build') / tall, lim = (t('limbs') * Math.sqrt(t('build'))) / tall, sc = (a, f) => a.map((x) => x * f);
   const neck0 = o.neck ?? 0.8, neck = 1 - Math.min(0.6, ((1 - neck0) * t('head')) / tall), f = neck / neck0, shoulderY = (o.shoulderY ?? 0.71) * f, hip0 = (o.hipY ?? 0.52) * f, hipY = Math.min(shoulderY - 0.09, hip0 * t('legs'));
   const thigh = (o.thigh ?? 0.065) * lim;
   return { ...o, h: o.h * tall, neck, shoulderY, hipY, kneeY: (o.kneeY ?? 0.29) * f * (hipY / hip0), shoulderX: ((o.shoulderX ?? 0.085) * t('shoulders') * Math.sqrt(t('build'))) / tall,
     chest: sc(o.chest || [0.15, 0.14], g), waist: sc(o.waist || [0.11, 0.1], g), hips: sc(o.hips || [0.16, 0.13], g), hem: sc(o.hem || [0.25, 0.26], g), skirt: o.skirt != null ? o.skirt * f : null,
     headW: ((o.headW ?? 0.155) * t('head')) / tall, headD: ((o.headD ?? 0.175) * t('head')) / tall, arm: sc(o.arm || [0.05, 0.042], lim), armLen: sc(o.armLen || [0.17, 0.13], t('arms') * f), hand: sc(o.hand || [0.055, 0.075], t('hands') / tall),
     thigh, knee: (o.knee ?? (o.thigh ?? 0.065) * 0.8) * lim, shin: (o.shin ?? 0.05) * lim, legX: ((o.legX ?? 0.045) * t('stance') * Math.sqrt(t('build'))) / tall, foot: sc(o.foot || [0.16, 0.05], t('feet') / tall),
-    belly: Math.max(0, (o.belly || 0) + t('belly', 0)), slouch: (o.slouch || 0) + t('slouch', 0), pose: [t('spread', 0), t('elbow', 0)], hair: k && k.hair != null ? k.hair : o.hair };
+    belly: Math.max(0, (o.belly || 0) + t('belly', 0)), slouch: (o.slouch || 0) + t('slouch', 0), pose: [t('spread', 0), t('elbow', 0)], hair: pick('hair', o.hair), hairLen: t('hairLen'), nose: pick('nose', 'wedge'), ears: pick('ears', o.ears === 'point' ? 'point' : 'round'), facial: pick('facial', o.facial || (o.beard ? 'long' : 'none')) };
 }
 
 /** Ocarina recipe: one skin of few-sided tubes that share a ring at each joint. Sizes are fractions of the height, taken bone by
@@ -165,27 +180,25 @@ function folk(o0) {
     const [cw, cd] = o.chest.map(F), [ww, wd] = o.waist.map(F), [pw, pd] = o.hips.map(F);
     const hs = H - neckY + F(0.01), hw = F(o.headW), hd = F(o.headD), sl = o.slouch, belly = o.belly * F(0.05), bust = (o.bust || 0) * F(0.02), chin = o.chin || 0.72;
     const T = shY - hipY, y = (f) => hipY + T * f, lz = (yy) => { const f = Math.max(0, (yy - hipY) / T); return sl * F(0.07) * f * f; }, sz = lz(shY), hz = sz + sl * F(0.05) + F(0.012), hc = neckY + hs * 0.5 - F(0.012) - sl * F(0.012);
-    const head = { pivot: [0, neckY, hz], anim: { axis: 'z', amp: 0.04, phase: 0 } };
+    const head = { pivot: [0, neckY, hz], anim: { axis: 'z', amp: 0.04, phase: 0 } }, ua0 = F(o.arm[0]) / 2;
     // trunk: hips, waist, ribcage, shoulders, as deep as it is wide; 6 sides
-    parts.push({ slot: S.body, geometry: loft([[hipY - F(0.03), 0.01, 0.01, 0], [hipY, pw / 2, pd / 2, 0], [y(0.38), ww / 2 + belly * 0.4, wd / 2 + belly * 0.5, lz(y(0.38)) + belly * 0.7], [y(0.74), cw / 2, cd / 2 + bust, lz(y(0.74)) + cd * 0.06 + bust], [y(0.98), shX + F(0.012), cd * 0.36, sz], [y(1) + F(0.035), F(0.042), F(0.042), sz], [y(1) + F(0.05), 0.01, 0.01, sz]], 6) });
-    parts.push({ slot: S.skin, geometry: loft([[shY + F(0.015), F(0.033), F(0.036), sz], [neckY + F(0.035), F(0.03), F(0.033), hz - F(0.01)]], 5) });
-    parts.push({ slot: 7, geometry: loft([[shY + F(0.008), F(0.058), F(0.056), sz + F(0.004)], [shY + F(0.05), F(0.04), F(0.045), sz]], 5) }); // collar
+    parts.push({ slot: S.body, geometry: loft([[hipY - F(0.03), 0.01, 0.01, 0], [hipY, pw / 2, pd / 2, 0], [y(0.38), ww / 2 + belly * 0.4, wd / 2 + belly * 0.5, lz(y(0.38)) + belly * 0.7], [y(0.74), Math.max(cw / 2, shX + ua0 * 0.2), cd / 2 + bust, lz(y(0.74)) + cd * 0.06 + bust], [y(0.94), shX + ua0 * 0.75, Math.max(cd * 0.38, ua0 * 1.2), sz], [y(1) + ua0 * 0.55, shX * 0.6 + F(0.01), Math.max(cd * 0.3, ua0), sz], [y(1) + ua0 * 0.55 + F(0.03), F(0.042), F(0.042), sz], [y(1) + ua0 * 0.55 + F(0.045), 0.01, 0.01, sz]], 6) }); // the shoulder ring reaches over both arm joints, so the arms grow out of the trunk
+    parts.push({ slot: S.skin, geometry: loft([[shY + ua0 * 0.4, F(0.033), F(0.036), sz], [neckY + F(0.035), F(0.03), F(0.033), hz - F(0.01)]], 5) });
+    parts.push({ slot: 7, geometry: loft([[shY + ua0 * 0.5, F(0.06), F(0.058), sz + F(0.004)], [shY + ua0 * 0.55 + F(0.04), F(0.04), F(0.045), sz]], 5) }); // collar
     if (o.skirt != null) { const hem = F(o.skirt), [hx, hdp] = o.hem.map(F); parts.push({ slot: S.legs, geometry: loft([[hem, hx / 2, hdp / 2, -F(0.01), 0, 0.07], [hem + (hipY - hem) * 0.45, hx * 0.43, hdp * 0.43, 0, 0, 0.05], [hipY, pw * 0.55, pd * 0.57, 0, 0, 0.015], [y(0.36), ww * 0.53 + belly * 0.4, wd * 0.54 + belly * 0.5, lz(y(0.36)) + belly * 0.7], [y(0.4), 0.01, 0.01, lz(y(0.4))]], 8) }); }
     else parts.push({ slot: S.legs, geometry: loft([[hipY - F(0.06), 0.01], [hipY - F(0.04), pw * 0.5, pd * 0.5], [y(0.1), pw * 0.53, pd * 0.54], [y(0.3), ww * 0.54 + belly * 0.4, wd * 0.56 + belly * 0.5, belly * 0.7], [y(0.33), 0.01, 0.01, belly * 0.7]], 6) });
     if (o.eye != null) { const [skin, eyes, mouth] = faceParts(hw, hs, hd, chin, true); parts.push({ ...head, slot: S.face, geometry: at(skin, 0, hc, hz) }, { ...head, slot: o.eye + 1, geometry: at(mouth, 0, hc, hz) }); for (const e of eyes) parts.push({ ...head, slot: o.eye, geometry: at(e, 0, hc, hz) }); }
     else parts.push({ ...head, slot: S.face, geometry: at(faceUV(skull(hw, hs, hd, chin, 8, true), hw, hs), 0, hc, hz) });
-    parts.push({ ...head, slot: S.face, geometry: at(pin(place(spike(hs * 0.07, hs * 0.19, 3), 0, 0, 0, 0, 1.9)), 0, hc - hs * 0.04, hz + hd * 0.5) }); // nose: a wedge
-    for (const s of [-1, 1]) parts.push({ ...head, slot: S.face, geometry: at(pin(o.ears === 'point' ? place(spike(hs * 0.07, hs * 0.42, 3), 0, 0, 0, -s * 1.15, -0.5) : ball(hs * 0.035, hs * 0.1, hs * 0.07, 4, 2)), s * hw * 0.47, hc - hs * 0.06, hz - hd * 0.03) });
-    for (const q of hairFor(o.hair, hw, hs, hd, chin, true)) parts.push({ ...head, slot: S.hair, geometry: at(q, 0, hc, hz) });
-    if (o.beard) parts.push({ ...head, slot: S.hair, geometry: at(loft([[-hs * (0.6 + o.beard), 0.01, 0.01, hd * 0.3], [-hs * 0.62, hw * 0.24, hd * 0.12, hd * 0.34], [-hs * 0.32, hw * 0.42, hd * 0.16, hd * 0.38], [-hs * 0.14, hw * 0.3, hd * 0.1, hd * 0.44]], 5), 0, hc, hz) });
+    features(parts, head, o, { hw, hs, hd, hc, hz }, false);
+    for (const q of hairFor(o.hair, hw, hs, hd, chin, true, o.hairLen)) parts.push({ ...head, slot: S.hair, geometry: at(q, 0, hc, hz) });
     const [uaT, faT] = o.arm.map(F), ua = uaT / 2, fa = faT / 2, [l1, l2] = o.armLen.map(F), [hb, hl] = o.hand.map(F);
     const thR = F(o.thigh) / 2, knR = F(o.knee) / 2, shR = F(o.shin) / 2, [fl, fw] = o.foot.map(F), fh = F(0.032), arms = [];
     for (const s of [-1, 1]) {
       const A = { lean: 0.14, bend: 0.3, fwd: sl * 0.2, ...o.arms, ...(s > 0 ? o.armR : o.armL) }, lean = A.lean + o.pose[0], bend = Math.max(0, A.bend + o.pose[1]);
-      const sh = [s * shX, shY - F(0.012), sz], arm = { pivot: sh, anim: swing(s > 0 ? 0 : Math.PI, 0.55) }, hg = (g, lower) => hang(g, sh, s * lean, A.fwd, lower ? l1 : 0, bend);
+      const sh = [s * shX, shY - ua * 0.45, sz], arm = { pivot: sh, anim: swing(s > 0 ? 0 : Math.PI, 0.55) }, hg = (g, lower) => hang(g, sh, s * lean, A.fwd, lower ? l1 : 0, bend);
       arms[s] = { ...arm, hg, l1, l2 };
       // arm: two 4-sided tubes sharing the elbow ring; shoulder closed, wrist open under the cuff
-      const [upper, fore, ring] = bent([[-l1 * 0.12, ua * (o.puff ? 1.6 : 1.25)], [ua * 0.6, ua * 0.8], [ua * 1.0, 0.01]], [[-l2, fa * 0.7], [-l2 * 0.4, fa * 1.12]], (ua + fa) * 0.47, 4, l1, bend);
+      const [upper, fore, ring] = bent([[-l1 * 0.2, ua * (o.puff ? 1.6 : 1.2)], [ua * 0.3, ua * 1.0], [ua * 0.9, 0.01]], [[-l2, fa * 0.7], [-l2 * 0.4, fa * 1.12]], (ua + fa) * 0.47, 4, l1, bend);
       parts.push({ ...arm, slot: S.body, geometry: hg(upper) });
       const low = { ...arm, ...ELBOW, joint: elbowAt(sh, s * lean, A.fwd, l1) };
       parts.push({ ...low, fixed: ring, slot: o.sleeves === false ? S.skin : S.body, geometry: hg(fore) });
@@ -204,6 +217,46 @@ function folk(o0) {
   }, { o: o0 });
 }
 
+/** Outfits: what the recipe builds (skirt or trousers, sleeves) and what the body, legs, shoes and trim are painted with.
+ *  c: [main, second, trim] colours. */
+export const OUTFITS = {
+  work: { label: 'Work clothes', c: [[0.95, 0.8, 0.45], [0.86, 0.84, 0.8], [0.2, 0.32, 0.7]], folk: { skirt: null, sleeves: false, socks: true, puff: false }, toon: { pants: true } },
+  tunic: { label: 'Tunic and leggings', c: [[0.25, 0.55, 0.25], [0.9, 0.88, 0.8], [0.5, 0.3, 0.12]], folk: { skirt: 0.4, hem: [0.24, 0.2], sleeves: true, socks: false, puff: false }, toon: { pants: true } },
+  dress: { label: 'Dress', c: [[0.55, 0.25, 0.2], [0.2, 0.42, 0.36], [0.92, 0.88, 0.75]], folk: { skirt: 0.17, hem: [0.26, 0.27], sleeves: true, puff: true }, toon: { pants: false } },
+  robe: { label: 'Robe', c: [[0.42, 0.3, 0.52], [0.42, 0.3, 0.52], [0.85, 0.75, 0.4]], folk: { skirt: 0.03, hem: [0.36, 0.34], sleeves: true, puff: false }, toon: { pants: false } },
+  armour: { label: 'Armour', plain: true, c: [[0.62, 0.66, 0.72], [0.42, 0.45, 0.52], [0.85, 0.7, 0.2]], folk: { skirt: null, sleeves: true, socks: false, puff: false }, toon: { pants: true } },
+  overalls: { label: 'Shirt and overalls', plain: true, c: [[0.85, 0.15, 0.1], [0.16, 0.18, 0.62], [1, 0.8, 0.1]], folk: { skirt: null, sleeves: true, socks: false, puff: false }, toon: { pants: true } },
+  rags: { label: 'Rags', c: [[0.4, 0.34, 0.26], [0.3, 0.26, 0.2], [0.2, 0.16, 0.12]], folk: { skirt: 0.36, hem: [0.2, 0.17], sleeves: false, puff: false }, toon: { pants: false } },
+};
+const own = [['-', "The character's own"]];
+/** Things to swap on a figure: [key, label, choices]. */
+export const FEATURES = [
+  ['hair', 'Hair', [...own, ...HAIR]], ['facial', 'Facial hair', [...own, ['none', 'None'], ['moustache', 'Moustache'], ['goatee', 'Goatee'], ['beard', 'Beard and moustache'], ['long', 'Long beard']]],
+  ['eyes', 'Eyes', [...own, [0, 'Cartoon'], [1, 'Storybook'], [2, 'Glare']]], ['mouth', 'Mouth', [...own, [0, 'Grin'], [1, 'Lips'], [2, 'Fangs']]],
+  ['nose', 'Nose', [...own, ['none', 'None'], ['ball', 'Round'], ['wedge', 'Wedge'], ['long', 'Long']]], ['ears', 'Ears', [...own, ['none', 'None'], ['round', 'Round'], ['point', 'Pointed']]],
+  ['outfit', 'Outfit', [...own, ...Object.entries(OUTFITS).map(([k, v]) => [k, v.label])]],
+];
+/** Colours to swap: [key, label]. */
+export const COLOURS = [['skinColor', 'Skin'], ['hairColor', 'Hair'], ['eyeColor', 'Eyes'], ['mainColor', 'Outfit'], ['secondColor', 'Outfit, second'], ['trimColor', 'Trim']];
+export const PALETTES = { skinColor: [[0.98, 0.78, 0.6], [0.93, 0.78, 0.5], [0.8, 0.58, 0.4], [0.55, 0.36, 0.24], [0.36, 0.24, 0.17], [0.7, 0.72, 0.62], [0.55, 0.75, 0.5]], hairColor: [[0.45, 0.25, 0.1], [0.2, 0.12, 0.06], [0.08, 0.07, 0.07], [0.85, 0.7, 0.3], [0.72, 0.28, 0.1], [0.88, 0.88, 0.85], [0.3, 0.4, 0.75], [0.8, 0.3, 0.55]], eyeColor: [[0.2, 0.35, 0.75], [0.3, 0.3, 0.2], [0.2, 0.5, 0.3], [0.35, 0.22, 0.12], [0.5, 0.2, 0.6]] };
+const SKINNED = new Set(['skin', 'faceskin', 'eye', 'mouth']);
+/** The texture slots of a figure after swapping features: skin tone, hair and eye colour, eye and mouth style, outfit and its colours. */
+export function restyle(c, k) {
+  const slots = c.slots.map((sp) => (typeof sp === 'string' ? { material: sp } : { ...sp })), e = c.build.o && c.build.o.eye; if (!k || e == null) return slots;
+  if (k.skinColor) for (const sp of slots) if (SKINNED.has(sp.material)) sp.colorA = k.skinColor;
+  if (k.hairColor) slots[S.hair].colorA = k.hairColor;
+  if (k.eyeColor) slots[e].colorC = k.eyeColor;
+  if (k.eyes != null) slots[e].kind = +k.eyes;
+  if (k.mouth != null) slots[e + 1].kind = +k.mouth;
+  const fit = OUTFITS[k.outfit];
+  if (fit) { const [a, b, t] = fit.c, toon = c.label.includes('Mario'), seed = slots[S.body].seed || 1;
+    slots[S.body] = toon || fit.plain ? flat(a) : wear(seed, a, t, b); slots[S.legs] = toon || fit.plain ? flat(b) : fit.folk.skirt != null ? wear(seed + 1, b, t, a) : plain(b);
+    slots[S.feet] = flat(t.map((v) => v * 0.6)); if (slots[7] && !toon) slots[7] = flat(t); }
+  if (k.mainColor) slots[S.body].colorA = k.mainColor;
+  if (k.secondColor) slots[S.legs].colorA = k.secondColor;
+  if (k.trimColor) { if (slots[7]) slots[7].colorA = k.trimColor; if (slots[S.body].material === 'garment') slots[S.body].colorB = k.trimColor; }
+  return slots;
+}
 const SKIN = [0.98, 0.78, 0.6], face = (seed, skin = SKIN, eyes) => ({ material: 'visage', seed, colorA: skin, ...(eyes ? { colorC: eyes } : {}) });
 /** The three face textures of a figure: head skin, eye, mouth. kind 0 cartoon, 1 storybook, 2 enemy. Use as slot 3 and the last two slots. */
 const faces = (seed, kind, skin = SKIN, iris) => { const c = { seed, kind, colorA: skin, ...(iris ? { colorC: iris } : {}) }; return [{ material: 'faceskin', ...c }, { material: 'eye', ...c }, { material: 'mouth', ...c }]; };
@@ -227,7 +280,7 @@ export const CHARACTERS = {
     // measured from the game's carpenter: a chest deeper than it is wide, arms as thick as the neck is long, hands two thirds of a head, baggy thighs over thin shins, long flat shoes
     build: folk({ h: 1.45, neck: 0.775, shoulderY: 0.69, shoulderX: 0.15, hipY: 0.44, kneeY: 0.23, chest: [0.29, 0.3], waist: [0.29, 0.3], hips: [0.31, 0.31], belly: 0.8, slouch: 1, headW: 0.19, headD: 0.2, chin: 1,
       arm: [0.11, 0.095], armLen: [0.19, 0.14], hand: [0.13, 0.12], thigh: 0.17, knee: 0.1, shin: 0.07, legX: 0.1, foot: [0.24, 0.12], hair: 'short', sleeves: false, socks: true, arms: { lean: 0.3, bend: 0.55, fwd: 0.15 },
-      extras(parts, d) { parts.push({ ...d.head, slot: S.hair, geometry: at(ball(d.hw * 0.3, d.hs * 0.055, d.hd * 0.09, 5, 2), 0, d.hc - d.hs * 0.2, d.hz + d.hd * 0.5) }); // moustache
+      facial: 'moustache', extras(parts, d) {
         parts.push({ slot: 7, geometry: loft([[d.y(0.3), d.pw * 0.5, d.pd * 0.55, d.F(0.03)], [d.y(1.0), d.shX * 0.9, d.cd * 0.42, d.sz + d.F(0.01)], [d.y(1.02), 0.01, 0.01, d.sz]], 8).scale(0.5, 1, 1.04).translate(d.shX * 0.45, 0, 0) }); } }) }, // sash over one shoulder
   woman: { label: 'Townswoman (Ocarina recipe)', character: true, slots: [wear(5, [0.55, 0.25, 0.2], [0.92, 0.88, 0.75], [0.2, 0.3, 0.25]), wear(1, [0.2, 0.42, 0.36], [0.85, 0.8, 0.6], [0.9, 0.85, 0.6]), tint('skin', SKIN), face(4, SKIN, [0.2, 0.35, 0.75]), tint('fur', [0.72, 0.28, 0.1]), plain([0.35, 0.18, 0.1]), tint('skin', SKIN), flat([0.92, 0.88, 0.75])],
     // measured from the game's townswoman: head a fifth of the height and wider than the ribcage, legs over half, a bell of a skirt, arms folded
@@ -279,4 +332,5 @@ export const CHARACTERS = {
 };
 // faces: slot 3 becomes plain head skin, and an eye and a mouth texture are added as the last two slots
 for (const [name, kind] of [['hero', 0], ['sprout', 0], ['villager', 1], ['woman', 1], ['elder', 1], ['knight', 1], ['ghoul', 2]]) { const c = CHARACTERS[name], f = c.slots[3], [skin, eye, mouth] = faces(f.seed, kind, f.colorA, f.colorC); c.build.o.eye = c.slots.length; c.slots[3] = skin; c.slots.push(eye, mouth); }
-for (const c of Object.values(CHARACTERS)) { c.view = [[1.35, 1.15, 3.0], [0, 0.8, 0]]; c.tweaks = c === CHARACTERS.critter ? TWEAKS.slice(0, 1) : TWEAKS.filter((t) => t[0] !== 'slouch' || c.label.includes('Ocarina')); c.hairs = c !== CHARACTERS.critter; }
+for (const c of Object.values(CHARACTERS)) { c.view = [[1.35, 1.15, 3.0], [0, 0.8, 0]]; c.tweaks = c === CHARACTERS.critter ? TWEAKS.slice(0, 1) : TWEAKS.filter((t) => t[0] !== 'slouch' || c.label.includes('Ocarina')); c.swaps = !!(c.build.o && c.build.o.eye != null); }
+export { loft, ball, place, spike, pin, shell };

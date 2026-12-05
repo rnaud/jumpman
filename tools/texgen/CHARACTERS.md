@@ -182,10 +182,66 @@ Applied:
   tube turns, so the skin stretches across the joint with no gap, as the originals' rigid-per-vertex skins do. In
   the Mario recipe the forearm and fist turn as rigid pieces.
 
+## Sixth pass: shoulders, swappable features, monsters
+
+**Shoulders.** Arms used to hang beside the trunk as separate capped lumps, so they read as floating. In the
+originals the trunk's top ring reaches out over both arm joints and the arm grows out of it. The Ocarina recipe's
+trunk now has a shoulder ring as wide as the joints plus most of an arm's thickness, with the arm's top sunk inside
+it; the Mario recipe's arm starts inside the body under a round shoulder.
+
+**Swappable features.** Every humanoid can change, from the panel or from code (`build(seed, shade, tweaks)` for the
+shape, `restyle(character, tweaks)` for the textures):
+
+- hair style, length and colour; facial hair (moustache, goatee, beard, long beard)
+- eye style (cartoon, storybook, glare) and colour; mouth style; nose (none, round, wedge, long); ears (none, round, pointed)
+- skin tone
+- outfit (work clothes, tunic and leggings, dress, robe, armour, shirt and overalls, rags), which changes both what is
+  built (skirt or trousers, sleeves) and what it is painted with, plus its main, second and trim colours
+
+A link can carry all of it: `#asset=woman&shape=outfit:robe,hair:hood,skinColor:8cbf80,eyes:2`.
+
+## Monsters
+
+35 monsters from the two games were measured. They are far smaller than people:
+
+| | Triangles |
+|---|---|
+| Keese, Guay, Peahat, Thwomp, Biri | 36 to 46 |
+| Boo, Bully, Swoop, Deku Baba, Whomp, Leever | 50 to 62 |
+| Scuttlebug, Octorok, Like Like, Bub | 76 to 92 |
+| Tektite, Chain Chomp, Piranha Plant, Skulltula, Spiny, Wiggler's head | 116 to 153 |
+
+- **A monster is one lump that is mostly a face, plus one simple idea:** flat wings, stick legs, a jaw, a stalk, a
+  row of identical segments.
+- **Round bodies are often not modelled at all.** Bob-omb, Bully and the snowman draw their body as a sprite that
+  faces the camera.
+- **Legs and wings are nearly flat.** A Scuttlebug leg is two triangles; a Keese wing is a card with the membrane
+  painted on.
+- **Faces are paint** on Boo, Thwomp and Whomp, a single eye texture on Chain Chomp and Octorok.
+- **Teeth and spikes are real triangles** where they break the outline (Chomp, Spiny), paint where they do not.
+
+`monsters.js` builds eight body plans this way, each with its own sliders:
+
+| Monster | Plan | Triangles | Sliders |
+|---|---|---|---|
+| Ghost | one lump, painted face, floats | 116 | girth, eye size, tail |
+| Chomper | a ball cut into two jaws, cone teeth | 138 | jaw opening, teeth, eye size |
+| Spider | small body, stick legs | 162 | pairs of legs, leg length, abdomen, eye size |
+| Bat | body and two flat wings | 82 | wing span, ears, eye size |
+| Biting plant | stalk, flat leaves, jaws | 144 | stalk, head, jaw opening, leaves, teeth |
+| Stone face | a bevelled block, face all texture | 58 | width, spikes |
+| Caterpillar | head and a row of segments with shoes | 220 | segments, head, eye size, feet |
+| Spiked beetle | a shell on four feet | 188 | spikes, shell height, head |
+
+Eyes are the `eye` texture on a shallow bump whose rim is the body colour. Wings and jaws move all the time; legs
+and segments move when the monster walks. They are placed in the four test worlds as enemies; the plant and the
+stone face stay where they are and turn to face you.
+
 ## What still differs
 
 - The walk is one generated cycle (swing plus a fold at elbow and knee). The originals have authored idle, walk, talk and attack cycles.
-- Ocarina-style figures still run 520 to 740 triangles against roughly 400.
+- Ocarina-style figures still run 520 to 740 triangles against roughly 400, and our monsters about 60 to 220 against 40 to 150.
+- Monsters all behave alike in the worlds (wander, chase, can be stomped): the bat does not swoop, the stone face does not drop, the plant does not bite.
 - Thighs and feet keep 4 and 5 sides where the originals get away with 3.
 - Eyes blink, but mouths do not move when a character talks, and there are no other expressions.
 - Ocarina skin tones in the reference renders look yellow-green: the exported models seem to lack the tint the game applies, so skin colour was not compared.

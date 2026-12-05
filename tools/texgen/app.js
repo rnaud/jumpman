@@ -4,11 +4,12 @@ import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import { generate, resolve, MATERIALS, STYLES, FORMATS, OVERLAYS, CATEGORIES, tmemBytes } from './texgen.js';
 import { ASSETS as PROPS, bake } from './assets.js';
 import { WORLDS, blobShadow } from './worlds.js';
-import { CHARACTERS, HAIR } from './characters.js';
+import { MONSTERS } from './monsters.js';
+import { CHARACTERS, FEATURES, COLOURS, PALETTES, restyle } from './characters.js';
 import { makePlayer, stepPlayer } from './player.js';
 import { measure } from './measure.js';
 
-const ASSETS = { ...PROPS, ...CHARACTERS, ...WORLDS };
+const ASSETS = { ...PROPS, ...CHARACTERS, ...MONSTERS, ...WORLDS };
 
 const $ = (id) => document.getElementById(id);
 const SLIDERS = [
@@ -182,7 +183,7 @@ function animate(target, walkK, phase) {
     if (u.billboard) { m.getWorldPosition(tmp); m.rotation.y = Math.atan2(camera.position.x - tmp.x, camera.position.z - tmp.z) - target.rotation.y; }
     if (u.bob) m.position.y = u.y0 + 0.12 * Math.sin(TIME.value * 3 + m.position.x);
     if (u.anim) { // actors walk on their own clock
-      const a = u.actor, k = a ? a.moving : walkK, ph = (a ? a.phase : phase) + u.anim.phase, th = u.anim.amp * k * Math.sin(ph);
+      const a = u.actor, k = u.anim.always ? 1 : a ? a.moving : walkK, ph = (u.anim.always ? TIME.value * 7 * u.anim.rate : a ? a.phase : phase) + u.anim.phase, th = u.anim.amp * k * Math.sin(ph);
       if (u.off) { // forearm or shin: carried round by the limb above, then folded at its own joint
         const b = u.bend * k * Math.max(0, Math.sin(ph + u.lag)), c = Math.cos(th), s = Math.sin(th), [ox, oy, oz] = u.off, ly = oy * c - oz * s, lz = oy * s + oz * c, cy = Math.cos(m.rotation.y), sy = Math.sin(m.rotation.y);
         m.position.set(u.base.x + ox * cy + lz * sy, u.base.y + ly * m.scale.y, u.base.z - ox * sy + lz * cy);
@@ -224,7 +225,7 @@ function refresh(what = 'slot') {
 // ---- UI
 const fill = (sel, entries) => { sel.innerHTML = ''; for (const [v, l] of entries) sel.add(new Option(l, v)); };
 fill($('style'), Object.entries(STYLES).map(([k, v]) => [k, v.label]));
-for (const [label, set] of [['Objects', PROPS], ['Characters', CHARACTERS], ['Test worlds', WORLDS]]) { const g = document.createElement('optgroup'); g.label = label; for (const [k, v] of Object.entries(set)) g.append(new Option(v.label, k)); $('asset').append(g); }
+for (const [label, set] of [['Objects', PROPS], ['Characters', CHARACTERS], ['Monsters', MONSTERS], ['Test worlds', WORLDS]]) { const g = document.createElement('optgroup'); g.label = label; for (const [k, v] of Object.entries(set)) g.append(new Option(v.label, k)); $('asset').append(g); }
 for (const cat of CATEGORIES) { const g = document.createElement('optgroup'); g.label = cat; for (const [k, v] of Object.entries(MATERIALS)) if (v.cat === cat) g.append(new Option(v.label, k)); $('material').append(g); }
 fill($('overlay'), Object.entries(OVERLAYS).map(([k, v]) => [k, v.label]));
 fill($('format'), Object.entries(FORMATS));
@@ -239,20 +240,33 @@ const hex = (c) => '#' + c.map((v) => Math.round(v * 255).toString(16).padStart(
 const unhex = (s) => [1, 3, 5].map((i) => parseInt(s.slice(i, i + 2), 16) / 255);
 
 // ---- character shape sliders: built for whichever character is showing
-fill($('t_hair'), [['-', "The character's own"], ...HAIR]);
-$('t_hair').onchange = (e) => { const t = (state.tweaks[state.asset] ||= {}); if (e.target.value === '-') delete t.hair; else t.hair = e.target.value; rebuildScene(); };
+/** Put the swapped features' textures in place: skin, hair and eye colour, eye and mouth style, outfit. */
+function relook() { const a = ASSETS[state.asset], seed = state.slots[0]?.seed || 1; state.slots = restyle(a, state.tweaks[state.asset]).map((sp) => ({ seed, ...sp })); state.slot = Math.min(state.slot, state.slots.length - 1); refresh('all'); syncUI(); }
 function shapeUI() {
   const a = ASSETS[state.asset], box = $('shapeSliders'), t = state.tweaks[state.asset] || {};
   $('shape').style.display = a.tweaks ? '' : 'none'; box.innerHTML = ''; if (!a.tweaks) return;
-  $('hairRow').style.display = a.hairs ? '' : 'none'; $('t_hair').value = t.hair ?? '-';
+  const sw = $('swapBox'); sw.innerHTML = '';
+  if (a.swaps) {
+    for (const [k, label, choices] of FEATURES) {
+      const l = document.createElement('label'); l.className = 'wide'; l.innerHTML = `${label} <select></select>`; const sel = l.querySelector('select'); fill(sel, choices); sel.value = t[k] ?? '-'; sw.append(l);
+      sel.onchange = () => { const tw = (state.tweaks[state.asset] ||= {}); if (sel.value === '-') delete tw[k]; else tw[k] = sel.value; if (k === 'outfit') for (const c of ['mainColor', 'secondColor', 'trimColor']) delete tw[c]; shapeUI(); relook(); };
+    }
+    for (const [k, label] of COLOURS) {
+      const l = document.createElement('label'); l.className = 'wide'; l.innerHTML = `${label} <span class="row" style="margin:0"><input type="color" value="${t[k] ? hex(t[k]) : '#808080'}"><button>Own</button></span>`; sw.append(l);
+      l.querySelector('input').oninput = (e) => { (state.tweaks[state.asset] ||= {})[k] = unhex(e.target.value); relook(); };
+      l.querySelector('button').onclick = () => { if (state.tweaks[state.asset]) delete state.tweaks[state.asset][k]; shapeUI(); relook(); };
+    }
+  }
   for (const [k, label, min, max, step, neutral] of a.tweaks) {
     const l = document.createElement('label'), val = t[k] ?? neutral;
     l.innerHTML = `${label} <input type="range" min="${min}" max="${max}" step="${step}" value="${val}"><output>${+(+val).toFixed(2)}</output>`; box.append(l);
     l.querySelector('input').addEventListener('input', (e) => { (state.tweaks[state.asset] ||= {})[k] = +e.target.value; l.querySelector('output').textContent = e.target.value; rebuildScene(); });
   }
 }
-$('shapeReset').onclick = () => { delete state.tweaks[state.asset]; shapeUI(); rebuildScene(); };
-$('shapeRandom').onclick = () => { const t = (state.tweaks[state.asset] = {}); for (const [k, , min, max, step, neutral] of ASSETS[state.asset].tweaks) { const r = (Math.random() + Math.random() + Math.random()) / 3, lo = neutral - (neutral - min) * 0.7, hi = neutral + (max - neutral) * 0.6; t[k] = Math.round((lo + (hi - lo) * r) / step) * step; } shapeUI(); rebuildScene(); };
+$('shapeReset').onclick = () => { delete state.tweaks[state.asset]; shapeUI(); relook(); };
+$('shapeRandom').onclick = () => { const t = (state.tweaks[state.asset] = {}); for (const [k, , min, max, step, neutral] of ASSETS[state.asset].tweaks) { const r = (Math.random() + Math.random() + Math.random()) / 3, lo = neutral - (neutral - min) * 0.7, hi = neutral + (max - neutral) * 0.6; t[k] = Math.round((lo + (hi - lo) * r) / step) * step; }
+  if (ASSETS[state.asset].swaps) { const any = (l) => l[Math.floor(Math.random() * l.length)]; for (const [k, , choices] of FEATURES) { const v = any(choices)[0]; if (v !== '-') t[k] = v; } for (const k in PALETTES) t[k] = any(PALETTES[k]); if (Math.random() < 0.6) { const h = Math.random(), col = (hh, s, v) => [0, 1, 2].map((i) => v * (1 - s + s * Math.min(1, Math.max(0, Math.abs(((hh + i / 3) % 1) * 6 - 3) - 1)))); t.mainColor = col(h, 0.65, 0.8); t.secondColor = col(h + 0.4, 0.5, 0.6); } }
+  shapeUI(); relook(); };
 
 function syncUI() {
   const p = resolve({ ...state.slots[state.slot], style: state.style });
@@ -282,7 +296,7 @@ function setAsset(name) {
   if (a.world) { state.style = a.style; const st = STYLES[a.style]; state.display = { filter: st.filter, wrap: st.wrap, shade: st.shade }; $('spin').checked = false; }
   group.rotation.y = 0; renderer.setClearColor(a.sky ?? SKY);
   const [pos, target] = a.view || [[5, 3.6, 6.5], [0, 1.1, 0]]; camera.position.set(...pos); controls.target.set(...target);
-  state.slots = a.slots.map((sp) => ({ seed: state.slots[0]?.seed || 1, ...(typeof sp === 'string' ? { material: sp } : sp) }));
+  state.slots = (a.swaps ? restyle(a, state.tweaks[name]) : a.slots).map((sp) => ({ seed: state.slots[0]?.seed || 1, ...(typeof sp === 'string' ? { material: sp } : sp) }));
   refresh('all'); syncUI(); shapeUI();
 }
 function setStyle(name) {
@@ -366,7 +380,7 @@ const avatar = new THREE.Group(), avatarShadow = new THREE.Group(); scene.add(av
 /** The player's body: the hero character with its own textures in the current look, plus a blob shadow. */
 function buildAvatar() {
   clearGroup(avatar);
-  const c = CHARACTERS.hero, t = c.slots.map((sp) => makeTex(typeof sp === 'string' ? { material: sp } : sp));
+  const c = CHARACTERS.hero, t = restyle(c, state.tweaks.hero).map((sp) => makeTex(sp));
   addMeshes(c.build(state.slots[0].seed, 0, state.tweaks.hero), avatar, (i) => t[i], state.display.shade, true);
   clearGroup(avatarShadow); addMeshes([{ shadow: true, geometry: blobShadow(0, 0, 0, 0.42) }], avatarShadow);
 }
@@ -397,7 +411,7 @@ function beep(kind) {
   try { AC = AC || new AudioContext(); const [f0, f1, d, type] = sd, t = AC.currentTime, o = AC.createOscillator(), g = AC.createGain(); o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + d); g.gain.setValueAtTime(0.05, t); g.gain.exponentialRampToValueAtTime(0.001, t + d); o.connect(g).connect(AC.destination); o.start(t); o.stop(t + d); } catch {}
 }
 function buildActors(parts) {
-  actors = (parts.ents || []).map((def, id) => ({ def, id, meshes: [], x: def.x, y: def.y, z: def.z, yaw: def.ry || 0, moving: 0, phase: id * 1.7, t: (id * 0.37) % 3, tx: def.x, tz: def.z, walk: false, gone: false, squash: 1, squashT: 0, open: 0, time: id * 1.3, tall: def.name === 'critter' ? 0.75 * (def.s || 1) : 1.5 * (def.s || 1) }));
+  actors = (parts.ents || []).map((def, id) => ({ def, id, meshes: [], x: def.x, y: def.y, z: def.z, yaw: def.ry || 0, moving: 0, phase: id * 1.7, t: (id * 0.37) % 3, tx: def.x, tz: def.z, walk: false, gone: false, squash: 1, squashT: 0, open: 0, time: id * 1.3, tall: (ASSETS[def.name]?.tall ?? (def.name === 'critter' ? 0.75 : 1.5)) * (def.s || 1) }));
   for (const m of group.children) if (m.userData.ent != null) { actors[m.userData.ent].meshes.push(m); m.userData.actor = actors[m.userData.ent]; }
   game.total = actors.filter((a) => a.def.kind === 'gem').length; game.gems = 0; game.health = 3; worldHalf = parts.half || 60;
 }
@@ -429,6 +443,7 @@ function stepActors(dt) {
       a.t -= dt; if (a.t <= 0) { a.t = 2 + Math.random() * 3; const r = Math.random() * d.roam, an = Math.random() * TAU; a.tx = d.x + Math.sin(an) * r; a.tz = d.z + Math.cos(an) * r; a.walk = Math.random() < 0.75; }
       const ex = a.tx - a.x, ez = a.tz - a.z; if (a.walk && Math.hypot(ex, ez) > 0.25) { wantYaw = Math.atan2(ex, ez); speed = enemy ? 1.3 : 1.1; }
     }
+    if (ASSETS[d.name]?.still) speed = 0; // rooted things turn to face you but stay put
     a.yaw += clampN(wrapA(wantYaw - a.yaw), -4 * dt, 4 * dt);
     if (speed) { // walk only where there is level ground ahead and no lava
       const sx = Math.sin(a.yaw), sz = Math.cos(a.yaw), nx = a.x + sx * speed * dt, nz = a.z + sz * speed * dt, h = cast(nx, a.y + 0.8, nz, DOWN, 1.5);
@@ -530,6 +545,7 @@ renderer.setAnimationLoop((now) => {
 state.display = { filter: 'n64', wrap: 'repeat', shade: STYLES.sm64.shade };
 resize(); setAsset('plane');
 // deep link: index.html#asset=hero&yaw=0.5&still opens that object, turned, without spinning
-{ const q = new URLSearchParams(location.hash.slice(1)), n = q.get('asset'); if (n && ASSETS[n]) { for (const kv of (q.get('shape') || '').split(',')) { const [k, val] = kv.split(':'); if (k && val != null) (state.tweaks[n] ||= {})[k] = k === 'hair' ? val : +val; } $('asset').value = n; setAsset(n); if (q.has('still')) $('spin').checked = false; group.rotation.y = +(q.get('yaw') || 0); } }
+{ const q = new URLSearchParams(location.hash.slice(1)), n = q.get('asset'); if (n && ASSETS[n]) { for (const kv of (q.get('shape') || '').split(',')) { const [k, val] = kv.split(':'); if (k && val != null) (state.tweaks[n] ||= {})[k] = /color/i.test(k) ? unhex('#' + val) : val !== '' && Number.isFinite(+val) ? +val : val; } $('asset').value = n; setAsset(n); if (q.has('still')) $('spin').checked = false; if (q.has('rest')) $('animate').checked = false; group.rotation.y = +(q.get('yaw') || 0);
+    if (q.has('cam')) { const c = q.get('cam').split(',').map(Number); camera.position.set(c[0], c[1], c[2]); controls.target.set(c[3], c[4], c[5]); controls.update(); } } } // cam=x,y,z,tx,ty,tz places the camera; rest stops the walk
 window.__texgen = { state, tex, setAsset, setStyle, refresh, generate, camera, controls, group, walk, setWalk, stepWalk, TIME, BUMP, avatar, ASSETS, game, stepActors, get actors() { return actors; },
   measure: () => measure(group.children.filter((m) => !m.userData.shadow && !m.userData.sky).map((m) => ({ geometry: m.geometry, size: [tex[m.userData.slot].result.width, tex[m.userData.slot].result.height], alpha: tex[m.userData.slot].result.meta.alpha }))) };
