@@ -6,7 +6,7 @@ import { box, at } from './assets.js';
 import { hash } from './texgen.js';
 import { loft, ball, place } from './characters.js';
 
-const spike = (r, len, n = 3) => loft([[0, r], [len, 0.01]], n); // teeth, horns and spikes are open cones: 3 or 4 triangles
+const spike = (r, len, n = 3) => { const g = loft([[0, r], [len, 0.01]], n); g.userData.double = true; return g; }; // teeth, horns and spikes are open cones: 3 or 4 triangles
 
 const knob = (k) => (n, d = 1) => (k && Number.isFinite(k[n]) ? k[n] : d);
 const flat = (c) => ({ material: 'flatcolor', colorA: c }), eyeTex = (kind, body, iris) => ({ material: 'eye', kind, colorA: body, ...(iris ? { colorC: iris } : {}) });
@@ -16,7 +16,7 @@ function eye(r, mirror, tall = 1, depth = 0.45) { const g = ball(r, r * tall, r 
 /** Stand a +z-facing piece on a ball of radius R centred on c, at a compass angle and an elevation. */
 function on(g, yaw, pitch, R, c = [0, 0, 0]) { g.rotateX(-pitch); g.rotateY(yaw); return g.translate(c[0] + R * Math.sin(yaw) * Math.cos(pitch), c[1] + R * Math.sin(pitch), c[2] + R * Math.cos(yaw) * Math.cos(pitch)); }
 /** A tapering stick between two points. */
-function rod(a, b, r0, r1, n = 3) { const d = new THREE.Vector3(b[0] - a[0], b[1] - a[1], b[2] - a[2]), len = d.length(), g = loft([[0, r0], [len, r1]], n); g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(Y, d.normalize())); return g.translate(a[0], a[1], a[2]); }
+function rod(a, b, r0, r1, n = 3) { const d = new THREE.Vector3(b[0] - a[0], b[1] - a[1], b[2] - a[2]), len = d.length(), g = loft([[0, r0], [len, r1]], n); g.userData.double = true; g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(Y, d.normalize())); return g.translate(a[0], a[1], a[2]); }
 /** A flat shape from a list of [x, y] points (a fan from the first), in the x-y plane. Drawn two-sided. */
 function fan(pts, mirror) { const P = [], U = [], xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys); for (let i = 1; i < pts.length - 1; i++) for (const [x, y] of [pts[0], pts[i], pts[i + 1]]) { P.push(mirror ? -x : x, y, 0); U.push((x - x0) / (x1 - x0), (y - y0) / (y1 - y0)); } const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(U, 2)); g.computeVertexNormals(); return g; }
 const flap = (rate, amp, phase = 0, axis = 'z') => ({ axis, amp, phase, rate, always: true });
@@ -24,7 +24,7 @@ const flap = (rate, amp, phase = 0, axis = 'z') => ({ axis, amp, phase, rate, al
 function jaws(r, teeth, gape, n = 6) {
   const out = [], half = (s) => loft([[0, r], [s * r * 0.5, r * 0.87], [s * r * 0.87, r * 0.5], [s * r, 0.01]].sort((a, b) => a[0] - b[0]), n);
   for (const s of [1, -1]) {
-    out.push({ g: half(s), slot: 'skin', top: s > 0 }, { g: loft([[0, 0.01], [s * 0.004, r * 0.96]].sort((a, b) => a[0] - b[0]), n), slot: 'in', top: s > 0 });
+    out.push({ g: half(s), slot: 'skin', top: s > 0 }, { g: loft(s > 0 ? [[0, 0.01], [0, r]] : [[0, r], [0, 0.01]], n), slot: 'in', top: s > 0 });
     for (let i = 0; i < teeth; i++) { const a = ((i + 0.5) / teeth - 0.5) * 2.3, t = spike(r * 0.13, r * 0.3, 3); if (s > 0) t.rotateX(Math.PI); out.push({ g: t.translate(Math.sin(a) * r * 0.9, 0, Math.cos(a) * r * 0.9), slot: 'tooth', top: s > 0 }); }
   }
   for (const p of out) if (p.top) { p.g.translate(0, 0, r * 0.85); p.g.rotateX(-gape); p.g.translate(0, 0, -r * 0.85); } // the upper jaw is built open; the chomp swings it shut and back
@@ -82,7 +82,7 @@ export const MONSTERS = {
     tweaks: [SIZE, ['stalk', 'Stalk height', 0.4, 2, 0.02, 1], ['head', 'Head size', 0.5, 2, 0.02, 1], ['gape', 'Jaw opening', 0.1, 1, 0.02, 0.5], ['leaves', 'Leaves', 0, 6, 1, 3], ['teeth', 'Teeth', 3, 9, 1, 5]],
     build: (seed, _s, k) => { // Piranha Plant 137 triangles, Deku Baba 50: a tube, a few flat leaves, a head that is two half balls
       const t = knob(k), sz = t('size'), h = 0.9 * sz * t('stalk'), r = 0.3 * sz * t('head'), sr = 0.06 * sz, gape = t('gape', 0.5), parts = [], tilt = -0.5, c = [0, h + r * 0.5, h * 0.2];
-      parts.push({ slot: 3, geometry: loft([[0, sr * 1.3], [h * 0.35, sr, sr, -h * 0.1], [h * 0.7, sr * 0.9, sr * 0.9, h * 0.02], [h + r * 0.2, sr * 0.9, sr * 0.9, h * 0.17]], 5) });
+      parts.push({ slot: 3, geometry: loft([[-0.001, 0.01], [0, sr * 1.3], [h * 0.35, sr, sr, -h * 0.1], [h * 0.7, sr * 0.9, sr * 0.9, h * 0.02], [h + r * 0.2, sr * 0.9, sr * 0.9, h * 0.17]], 5) });
       const n = Math.round(t('leaves', 3)); for (let i = 0; i < n; i++) parts.push({ slot: 3, double: true, geometry: fan([[0, 0], [0.16 * sz, 0.12 * sz], [0.2 * sz, 0.42 * sz], [0, 0.6 * sz], [-0.2 * sz, 0.42 * sz], [-0.16 * sz, 0.12 * sz]]).rotateX(1.15).rotateY((i / n) * Math.PI * 2 + 0.6) });
       const T = (g) => g.rotateX(tilt).translate(...c), hinge = new THREE.Vector3(0, 0, -r * 0.85).applyAxisAngle(new THREE.Vector3(1, 0, 0), tilt), slot = { skin: 0, in: 1, tooth: 2 };
       for (const p of jaws(r, Math.round(t('teeth', 5)), gape * 0.9)) parts.push({ pivot: [c[0] + hinge.x, c[1] + hinge.y, c[2] + hinge.z], anim: flap(1.2, gape * 0.45, p.top ? 0 : Math.PI, 'x'), slot: slot[p.slot], double: p.slot === 'in', geometry: T(p.g) });
@@ -93,7 +93,7 @@ export const MONSTERS = {
     build: (seed, _s, k) => { // Thwomp: 44 triangles. The face is entirely the texture
       const t = knob(k), sz = t('size'), w = 1.0 * sz * t('wide'), h = 1.2 * sz, d = 0.7 * sz, parts = [], y0 = 0.25, B = { bob: true };
       parts.push({ ...B, slot: 0, geometry: at(loft([[0, 0.01], [0.001, 0.62], [h * 0.1, 0.7071], [h * 0.9, 0.7071], [h * 0.999, 0.62], [h, 0.01]], 4).rotateY(Math.PI / 4).scale(w, 1, d), 0, y0, 0) }); // a 4-sided loft turned 45 degrees is a bevelled block
-      const face = new THREE.PlaneGeometry(w * 0.9, h * 0.8).toNonIndexed(); parts.push({ ...B, slot: 1, geometry: at(face, 0, y0 + h * 0.5, d * 0.5 + 0.012) });
+      const face = new THREE.PlaneGeometry(w * 0.9, h * 0.8).toNonIndexed(); parts.push({ ...B, slot: 1, double: true, geometry: at(face, 0, y0 + h * 0.5, d * 0.5 + 0.003) });
       const n = Math.round(t('spikes', 3)); for (let i = 0; i < n; i++) for (const s of [-1, 1]) parts.push({ ...B, slot: 2, geometry: at(place(spike(h * 0.08, h * 0.16, 4), 0, 0, 0, -s * Math.PI / 2), s * w * 0.5, y0 + h * ((i + 0.5) / n) * 0.8 + h * 0.1, 0) });
       return parts;
     } },
@@ -115,7 +115,7 @@ export const MONSTERS = {
     build: (seed, _s, k) => { // Spiny: 153 triangles, not one of them textured
       const t = knob(k), sz = t('size'), r = 0.4 * sz, dome = r * 0.75 * t('dome'), fy = 0.14 * sz, hr = r * 0.42 * t('head'), parts = [], B = { pivot: [0, fy, 0], anim: { axis: 'z', amp: 0.06, phase: 0 } };
       parts.push({ ...B, slot: 0, geometry: at(loft([[0, r * 0.95], [dome * 0.5, r * 0.85], [dome * 0.85, r * 0.5], [dome, 0.01]], 8), 0, fy, 0) });
-      parts.push({ ...B, slot: 4, geometry: at(loft([[-fy * 0.3, 0.01], [-fy * 0.3 + 0.001, r * 0.8], [0, r * 1.06], [fy * 0.25, r * 0.95]], 8), 0, fy, 0) }); // rim and belly
+      parts.push({ ...B, slot: 4, geometry: at(loft([[-fy * 0.3, 0.01], [-fy * 0.3 + 0.001, r * 0.8], [0, r * 1.06], [fy * 0.25, r * 0.86]], 8), 0, fy, 0) }); // rim and belly: the top edge ends inside the dome
       const n = Math.round(t('spikes', 5)); for (let i = 0; i < n; i++) { const a = i ? ((i - 1) / Math.max(1, n - 1)) * Math.PI * 2 : 0, p = i ? 0.6 : Math.PI / 2, g = spike(r * 0.16, r * 0.4, 4); g.rotateX(Math.PI / 2 - p); g.rotateY(a + 0.5); parts.push({ ...B, slot: 1, geometry: g.translate(Math.sin(a + 0.5) * Math.cos(p) * r * 0.6, fy + dome * (0.45 + 0.5 * Math.sin(p)), Math.cos(a + 0.5) * Math.cos(p) * r * 0.6) }); }
       const c = [0, fy + hr * 0.6, r * 0.9]; parts.push({ ...B, slot: 2, geometry: at(ball(hr, hr * 0.9, hr, 6, 3), ...c) });
       for (const s of [-1, 1]) { parts.push({ ...B, slot: 3, geometry: on(eye(hr * 0.45, s > 0), s * 0.5, 0.25, hr * 0.85, c) });

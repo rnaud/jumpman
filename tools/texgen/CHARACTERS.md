@@ -236,6 +236,39 @@ the upper arms hang slightly out and the forearms turn in.
 Not done: buckles, buttons and apron patches as their own textured pieces; the carpenter's bare chest under an open
 vest; striped socks.
 
+## Eighth pass: quality audit
+
+Looked at in motion, the figures had holes you could see through, legs that swung out through skirts, and an elder
+whose beard covered his mouth. The causes, and what was done:
+
+- **Fan ends were not closed.** A loft's "closed" end was a ring one centimetre across, so every fan (soles, crowns,
+  shoulders, the block's top) had a pinhole and a hairline gap between each pair of its triangles. A closed end is now
+  a single point.
+- **Open tube ends.** Wrists, ankles, shoe tops, the Mario recipe's elbows and glove cuffs were open tubes pushed into
+  each other; from some angles you looked straight in. They now end in a point inside the neighbouring piece.
+- **Open by design.** Hair shells, collars, cuffs, boot tops, belts, sashes, the breastplate and tabard, skirts,
+  beards, sticks and the monsters' cone teeth and spikes are open sheets. They are now drawn from both sides (what the
+  console does with culling off), so their insides are never holes.
+- **Monster jaws** had a gap between the rim and the mouth lining; the beetle's rim stood off its dome; the plant's
+  stalk was open underneath.
+- **Skirts.** Legs under a skirt now take strides short enough to stay inside the hem, bend the knee less, and cannot
+  stand wider than the hem.
+- **Faces.** The beard grew from under the nose and hid the mouth; it now grows from the jaw, with a moustache above
+  the mouth. The wedge nose was a long spike and is now a small pyramid. Thumbs were thorns and are now stubs. Cuffs
+  and anklets were loose rings and now hug the limb. The hair cap no longer covers the cheeks.
+- **A crash**: switching to a figure whose texture slot became an eye after being something else threw an error.
+
+**The audit tool.** Open the page with `#audit` and every inside face is painted magenta. `__texgen.audit(name, tweaks)`
+in the console walks a figure through six moments of its stride, looks from 24 directions (all round, above, below)
+and counts magenta pixels, returning the worst views as links. Run over all 17 figures, and over the seven humanoids
+with every outfit, hair style, beard and four extreme slider settings (185 runs): every figure as shipped, every
+outfit, hair style and beard shows at most a handful of stray edge pixels per view. `#phase=1.5` freezes the walk at
+that moment and `#t=3.3` the clock, for looking at one frame.
+
+Still open: extreme slider settings (very short with a huge head, arms raised with elbows fully bent) leave small
+leaks at elbows and hips; limbs can still pass through the trunk or each other in a stride, since nothing checks
+for that; the baggy trouser top on the carpenter has a jagged lower edge.
+
 ## Monsters
 
 35 monsters from the two games were measured. They are far smaller than people:

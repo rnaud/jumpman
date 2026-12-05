@@ -10,6 +10,7 @@ import { makePlayer, stepPlayer } from './player.js';
 import { measure } from './measure.js';
 
 const ASSETS = { ...PROPS, ...CHARACTERS, ...MONSTERS, ...WORLDS };
+const LINK = new URLSearchParams(location.hash.slice(1)), AUDIT = LINK.has('audit'); // #audit paints every inside face magenta: a hole in a model shows at once
 
 const $ = (id) => document.getElementById(id);
 const SLIDERS = [
@@ -92,7 +93,11 @@ void main(){
   float f = clamp((-vPos.z - fogRange.x) / (fogRange.y - fogRange.x), 0.0, 1.0); // N64-style distance fog
   col = mix(col, fogColor, f);
   if (vi > 0.5) col = floor(col * 31.0 + bayer(gl_FragCoord.xy)) / 31.0; // the N64 frame buffer: 5 bits per channel, dithered
-  gl_FragColor = vec4(col, 1.0); }`;
+  gl_FragColor = vec4(col, 1.0);
+#ifdef AUDIT
+  if (!gl_FrontFacing) gl_FragColor = vec4(1.0, 0.0, 1.0, 1.0);
+#endif
+}`;
 const TIME = { value: 0 }, BUMP = { value: 0 }, LAMP = { value: 0 }, VI = { value: 0 };
 // two lights: Mario 64's, fixed to the camera (upper right, behind the viewer), and a sun fixed to the world
 const LIGHT_CAM = { value: new THREE.Vector3(1, 1, 1).normalize() }, LIGHT_SUN = { value: new THREE.Vector3() }, SUN_WORLD = new THREE.Vector3(-0.5, 0.8, 0.35).normalize();
@@ -118,7 +123,8 @@ function makeMaterial(t, double, t2, sky, lit) {
   // run-time lighting: everything in a Mario 64 style world (camera light, half-bright ambient), characters everywhere (world sun, the world's shadow colour as ambient)
   const cam = a.lighting === 'camera' || !a.world, L = a.light, amb = cam || !L ? [0.5, 0.5, 0.5] : L.shade.map((v) => Math.min(1, v * 1.7 + 0.12));
   Object.assign(uniforms, { lit: { value: lit && !sky ? 1 : 0 }, twoSided: { value: double ? 1 : 0 }, ambient: { value: new THREE.Vector3(...amb) }, sun: { value: new THREE.Vector3(...(cam || !L ? [1, 1, 1] : L.sun)) }, lightDir: cam ? LIGHT_CAM : LIGHT_SUN });
-  const opt = { vertexShader: VERT, fragmentShader: FRAG, side: sky ? THREE.BackSide : double ? THREE.DoubleSide : THREE.FrontSide, uniforms };
+  const opt = { vertexShader: VERT, fragmentShader: FRAG, side: sky ? THREE.BackSide : double || AUDIT ? THREE.DoubleSide : THREE.FrontSide, uniforms };
+  if (AUDIT && !double && !sky) opt.defines = { AUDIT: 1 };
   if (t2) { // second texture blended in by vertex weight
     t2.texture.magFilter = t2.texture.minFilter = t.texture.magFilter; setWrap(t2.texture, t2.result.meta); t2.texture.needsUpdate = true;
     opt.defines = { USE_BLEND: 1 }; Object.assign(uniforms, { map2: { value: t2.texture }, size2: { value: new THREE.Vector2(t2.result.width, t2.result.height) }, tint2: { value: new THREE.Vector3(...t2.result.meta.tint) } });
@@ -139,7 +145,7 @@ function makeTex(spec, t = { canvas: document.createElement('canvas'), ncanvas: 
   t.ncanvas.width = r.width; t.ncanvas.height = r.height; t.ncanvas.getContext('2d').putImageData(new ImageData(r.normal, r.width, r.height), 0, 0);
   if (t.ntexture) t.ntexture.dispose();
   t.ntexture = new THREE.CanvasTexture(t.ncanvas); t.ntexture.generateMipmaps = false; t.ntexture.colorSpace = THREE.NoColorSpace;
-  t.shut = spec.material === 'eye' && !spec.lid ? makeTex({ ...spec, lid: 1 }, t.shut) : null; // the same eye, closed: swapped in to blink, as the games do
+  t.shut = spec.material === 'eye' && !spec.lid ? makeTex({ ...spec, lid: 1 }, t.shut || undefined) : null; // the same eye, closed: swapped in to blink, as the games do
   return t;
 }
 function regen(i) { tex[i] = makeTex(state.slots[i], tex[i]); }
@@ -149,7 +155,7 @@ function addMeshes(parts, target, texOf, shade, allLit = false) {
   const bb = new THREE.Box3(); for (const p of parts) if (!p.sky && !p.shadow) { p.geometry.computeBoundingBox(); bb.union(p.geometry.boundingBox); }
   const mats = {};
   for (const p of parts) {
-    let mesh;
+    let mesh; if (p.geometry.userData.double) p.double = true; // open shells and cones say so themselves
     if (p.shadow) mesh = new THREE.Mesh(p.geometry, shadowMaterial);
     else {
       const lit = allLit || p.lit || ASSETS[state.asset].lighting === 'camera', key = p.slot + (p.double ? 'd' : '') + (p.slot2 != null ? '+' + p.slot2 : '') + (p.sky ? 's' : '') + (lit ? 'L' : '');
@@ -537,7 +543,7 @@ renderer.setAnimationLoop((now) => {
   if ($('animate').checked) TIME.value += dt;
   if (walk.on) stepWalk(dt); else { avatarShadow.visible = false; if ($('spin').checked) group.rotation.y += 0.004; controls.update(); }
   const playing = $('animate').checked ? 1 : 0; if (ASSETS[state.asset].world && (playing || walk.on)) stepActors(dt);
-  animate(group, playing * (ASSETS[state.asset].character ? 1 : 0.5), TIME.value * (ASSETS[state.asset].character ? 7 : 3)); // characters on show walk on the spot; in worlds they sway
+  animate(group, LINK.has('phase') ? 1 : playing * (ASSETS[state.asset].character ? 1 : 0.5), LINK.has('phase') ? +LINK.get('phase') : TIME.value * (ASSETS[state.asset].character ? 7 : 3)); // characters on show walk on the spot; in worlds they sway
   camera.updateMatrixWorld(); LIGHT_SUN.value.copy(SUN_WORLD).transformDirection(camera.matrixWorldInverse);
   renderer.render(scene, camera);
 });
@@ -545,7 +551,23 @@ renderer.setAnimationLoop((now) => {
 state.display = { filter: 'n64', wrap: 'repeat', shade: STYLES.sm64.shade };
 resize(); setAsset('plane');
 // deep link: index.html#asset=hero&yaw=0.5&still opens that object, turned, without spinning
-{ const q = new URLSearchParams(location.hash.slice(1)), n = q.get('asset'); if (n && ASSETS[n]) { for (const kv of (q.get('shape') || '').split(',')) { const [k, val] = kv.split(':'); if (k && val != null) (state.tweaks[n] ||= {})[k] = /color/i.test(k) ? unhex('#' + val) : val !== '' && Number.isFinite(+val) ? +val : val; } $('asset').value = n; setAsset(n); if (q.has('still')) $('spin').checked = false; if (q.has('rest')) $('animate').checked = false; group.rotation.y = +(q.get('yaw') || 0);
+{ const q = new URLSearchParams(location.hash.slice(1)), n = q.get('asset'); if (n && ASSETS[n]) { for (const kv of (q.get('shape') || '').split(',')) { const [k, val] = kv.split(':'); if (k && val != null) (state.tweaks[n] ||= {})[k] = /color/i.test(k) ? unhex('#' + val) : val !== '' && Number.isFinite(+val) ? +val : val; } $('asset').value = n; setAsset(n); if (q.has('still')) $('spin').checked = false; if (q.has('rest')) $('animate').checked = false; if (q.has('t')) TIME.value = +q.get('t'); group.rotation.y = +(q.get('yaw') || 0);
     if (q.has('cam')) { const c = q.get('cam').split(',').map(Number); camera.position.set(c[0], c[1], c[2]); controls.target.set(c[3], c[4], c[5]); controls.update(); } } } // cam=x,y,z,tx,ty,tz places the camera; rest stops the walk
 window.__texgen = { state, tex, setAsset, setStyle, refresh, generate, camera, controls, group, walk, setWalk, stepWalk, TIME, BUMP, avatar, ASSETS, game, stepActors, get actors() { return actors; },
+  // Quality audit (open the page with #audit): walks a figure through its stride and looks at it from all round, above and
+  // below, counting the pixels where an inside face shows (painted magenta). Returns the total and the worst views as deep links.
+  audit(name, tweaks) {
+    if (tweaks) state.tweaks[name] = tweaks; setAsset(name);
+    const box = new THREE.Box3(); for (const m of group.children) if (!m.userData.shadow) box.expandByObject(m);
+    const c = box.getCenter(new THREE.Vector3()), r = box.getSize(new THREE.Vector3()).length() / 2, gl = renderer.getContext(), w = gl.drawingBufferWidth, h = gl.drawingBufferHeight, px = new Uint8Array(w * h * 4), views = [];
+    let total = 0, shown = 0;
+    for (let f = 0; f < 6; f++) for (let yi = 0; yi < 8; yi++) for (const el of [-0.7, 0.1, 0.9]) {
+      const ph = (f / 6) * Math.PI * 2, yaw = (yi / 8) * Math.PI * 2; TIME.value = ph / 7; group.rotation.y = 0; animate(group, 1, ph);
+      camera.position.set(c.x + Math.sin(yaw) * Math.cos(el) * r * 2.6, c.y + Math.sin(el) * r * 2.6, c.z + Math.cos(yaw) * Math.cos(el) * r * 2.6); controls.target.copy(c); camera.lookAt(c); camera.updateMatrixWorld();
+      LIGHT_SUN.value.copy(SUN_WORLD).transformDirection(camera.matrixWorldInverse); renderer.render(scene, camera); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      let n = 0; for (let i = 0; i < px.length; i += 4) if (px[i] > 240 && px[i + 1] < 15 && px[i + 2] > 240) n++;
+      total += n; if (n) shown++; views.push([n, `asset=${name}&audit&still&rest&phase=${ph.toFixed(2)}&cam=${camera.position.toArray().map((v) => v.toFixed(2)).join(',')},${c.toArray().map((v) => v.toFixed(2)).join(',')}`]);
+    }
+    return { name, total, views: shown, worst: views.sort((a, b) => b[0] - a[0]).slice(0, 3).filter((v) => v[0]) };
+  },
   measure: () => measure(group.children.filter((m) => !m.userData.shadow && !m.userData.sky).map((m) => ({ geometry: m.geometry, size: [tex[m.userData.slot].result.width, tex[m.userData.slot].result.height], alpha: tex[m.userData.slot].result.meta.alpha }))) };

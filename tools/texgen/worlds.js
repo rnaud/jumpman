@@ -41,7 +41,7 @@ function world(def) {
         const a = ASSETS[name] || CHARACTERS[name] || MONSTERS[name], ps = a.build(seed + n++ * 13), bb = new THREE.Box3();
         for (const p of ps) { p.geometry.computeBoundingBox(); bb.union(p.geometry.boundingBox); }
         for (const p of ps) {
-          const g = p.geometry, spec = over[p.slot] ?? a.slots[p.slot], part = { geometry: g, slot: tex(spec), double: !!p.double, baked: true };
+          const g = p.geometry, spec = over[p.slot] ?? a.slots[p.slot], part = { geometry: g, slot: tex(spec), double: !!(p.double || g.userData.double), baked: true };
           g.scale(s, s, s);
           if (ent) part.ent = id;
           if (p.pivot || ent) { // turning parts (sprites, limbs) keep their own position and are not rotated into the mesh
