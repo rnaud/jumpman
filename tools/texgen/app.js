@@ -494,5 +494,7 @@ renderer.setAnimationLoop((now) => {
 
 state.display = { filter: 'n64', wrap: 'repeat', shade: STYLES.sm64.shade };
 resize(); setAsset('plane');
+// deep link: index.html#asset=hero&yaw=0.5&still opens that object, turned, without spinning
+{ const q = new URLSearchParams(location.hash.slice(1)), n = q.get('asset'); if (n && ASSETS[n]) { $('asset').value = n; setAsset(n); if (q.has('still')) $('spin').checked = false; group.rotation.y = +(q.get('yaw') || 0); } }
 window.__texgen = { state, tex, setAsset, setStyle, refresh, generate, camera, controls, group, walk, setWalk, stepWalk, TIME, BUMP, avatar, ASSETS, game, stepActors, get actors() { return actors; },
   measure: () => measure(group.children.filter((m) => !m.userData.shadow && !m.userData.sky).map((m) => ({ geometry: m.geometry, size: [tex[m.userData.slot].result.width, tex[m.userData.slot].result.height], alpha: tex[m.userData.slot].result.meta.alpha }))) };
