@@ -15,29 +15,41 @@ const tint = (material, colorA, more) => ({ material, colorA, ...more });
 const swing = (phase, amp = 0.7) => ({ axis: 'x', amp, phase });
 /** Skin of cross-sections [y, rx, rz = rx, cz = 0, cx = 0] from bottom to top, n sides. u runs round the body with the
  *  front at 0.5, v runs up. A radius near 0 closes the end; a sixth number pushes alternate sides in and out (pleats). Normals are smooth. */
-function loft(rings, n = 6, warp) {
-  const P = [], U = [], I = [], m = rings.length, shut = (j) => Math.max(rings[j][1], rings[j][2] ?? rings[j][1]) < 0.0105;
+function loft(rings, n = 6, warp, pick) {
+  const P = [], U = [], I = [], X = [], m = rings.length, shut = (j) => Math.max(rings[j][1], rings[j][2] ?? rings[j][1]) < 0.0105;
   rings.forEach(([y, rx, rz = rx, cz = 0, cx = 0, pleat = 0], j) => { for (let i = 0; i <= n; i++) { const th = (i / n - 0.5) * TAU, k = 1 + pleat * ((i % n) % 2 ? 1 : -1), q = [cx + Math.sin(th) * Math.max(rx, 1e-4) * k, y, cz + Math.cos(th) * Math.max(rz, 1e-4) * k]; P.push(...(warp ? warp(j, ...q) : q)); U.push(i / n, j / (m - 1)); } });
-  for (let j = 0; j < m - 1; j++) for (let i = 0; i < n; i++) { const a = j * (n + 1) + i, b = a + 1, c = a + n + 1, d = c + 1; if (!shut(j)) I.push(a, b, c); if (!shut(j + 1)) I.push(b, d, c); } // a closed end is a fan: no zero-area triangles
-  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(U, 2)); g.setIndex(I); g.computeVertexNormals();
+  for (let j = 0; j < m - 1; j++) for (let i = 0; i < n; i++) { const a = j * (n + 1) + i, b = a + 1, c = a + n + 1, d = c + 1, to = !pick || pick(j, i) ? I : X; if (!shut(j)) to.push(a, b, c); if (!shut(j + 1)) to.push(b, d, c); } // a closed end is a fan: no zero-area triangles
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(U, 2)); g.setIndex(pick ? I.concat(X) : I); g.computeVertexNormals(); // normals from the whole shape, so a patch cut out of it is lit the same
   const N = g.attributes.normal;
   rings.forEach(([, rx], j) => {
     const a = j * (n + 1), b = a + n, x = N.getX(a) + N.getX(b), y = N.getY(a) + N.getY(b), z = N.getZ(a) + N.getZ(b), l = Math.hypot(x, y, z) || 1;
     N.setXYZ(a, x / l, y / l, z / l); N.setXYZ(b, x / l, y / l, z / l);
     if (rx < 1e-3) for (let i = 0; i <= n; i++) N.setXYZ(a + i, 0, j < m / 2 ? -1 : 1, 0);
   });
+  if (pick) g.setIndex(I);
   return g.toNonIndexed();
 }
 /** Squashed ball: n sides, m bands. */
 const ball = (rx, ry = rx, rz = rx, n = 6, m = 4) => loft(Array.from({ length: m + 1 }, (_, j) => { const f = Math.PI * (j / m - 0.5); return [ry * Math.sin(f), rx * Math.cos(f), rz * Math.cos(f)]; }), n);
 /** Head: narrow jaw, wide cheeks, round cranium. chin 1 = round, 0.6 = pointed. */
-const skull = (hw, hs, hd, chin = 1, n = 8, lite = false) => loft((lite ? [[-0.5, 0, 0.1], [-0.35, 0.22 + 0.2 * chin, 0.08], [-0.08, 0.47, 0.03], [0.2, 0.5, -0.02], [0.42, 0.3, -0.05], [0.5, 0, -0.05]] // Ocarina heads: 8 sides, 5 bands, about 64 triangles
-  : [[-0.5, 0, 0.1], [-0.44, 0.22 * chin, 0.1], [-0.28, 0.28 + 0.18 * chin, 0.07], [-0.08, 0.47, 0.03], [0.12, 0.5, 0], [0.3, 0.46, -0.04], [0.43, 0.29, -0.05], [0.5, 0, -0.05]]).map(([y, r, z]) => (r ? [y * hs, r * hw, r * hd, z * hd] : [y * hs, 0.01, 0.01, z * hd])), n);
+const skull = (hw, hs, hd, chin = 1, n = 8, lite = false, pick) => loft((lite ? [[-0.5, 0, 0.1], [-0.35, 0.22 + 0.2 * chin, 0.08], [-0.08, 0.47, 0.03], [0.2, 0.5, -0.02], [0.42, 0.3, -0.05], [0.5, 0, -0.05]] // Ocarina heads: 8 sides, 5 bands, about 64 triangles
+  : [[-0.5, 0, 0.1], [-0.44, 0.22 * chin, 0.1], [-0.28, 0.28 + 0.18 * chin, 0.07], [-0.08, 0.47, 0.03], [0.12, 0.5, 0], [0.3, 0.46, -0.04], [0.43, 0.29, -0.05], [0.5, 0, -0.05]]).map(([y, r, z]) => (r ? [y * hs, r * hw, r * hd, z * hd] : [y * hs, 0.01, 0.01, z * hd])), n, null, pick);
+/** A head the way the games texture one: plain skin, with the two front panels at eye height carrying the eye texture (one eye,
+ *  mirrored) and the two below carrying the mouth. Returns [skin, eyes, mouth] geometries. */
+function faceParts(hw, hs, hd, chin, lite) {
+  const eyeB = lite ? [2] : [3, 4], mouthB = lite ? [1] : [1, 2], front = (i) => i === 3 || i === 4, is = (bands) => (j, i) => bands.includes(j) && front(i);
+  const span = (g, flip) => { g.computeBoundingBox(); const b = g.boundingBox, p = g.attributes.position, uv = g.attributes.uv; for (let i = 0; i < p.count; i++) { const u = (p.getX(i) - b.min.x) / (b.max.x - b.min.x); uv.setXY(i, flip ? 1 - u : u, (p.getY(i) - b.min.y) / (b.max.y - b.min.y)); } return g; };
+  const eyes = [3, 4].map((side) => span(skull(hw, hs, hd, chin, 8, lite, (j, i) => eyeB.includes(j) && i === side), side === 4));
+  return [pin(skull(hw, hs, hd, chin, 8, lite, (j, i) => !is(eyeB)(j, i) && !is(mouthB)(j, i))), eyes, span(skull(hw, hs, hd, chin, 8, lite, is(mouthB)))];
+}
+/** Mark the vertices of a tube that sit on its joint ring: they stay with the bone above while the rest turns (see CHARACTERS.md). */
+const ringOf = (g, on) => { const p = g.attributes.position, f = new Uint8Array(p.count); for (let i = 0; i < p.count; i++) f[i] = on(p.getX(i), p.getY(i), p.getZ(i)) ? 1 : 0; return f; };
 /** An arm the way Ocarina skins one: two tubes that share the ring at the joint, tilted half way round the bend, so the
  *  elbow has no gap and needs no caps. up: rings above the joint (y from -l1 to 0), lo: rings below it (y from -l2 to 0), jr: radius at the joint. */
 function bent(up, lo, jr, n, l1, bend) {
   const c = Math.cos(bend), s = Math.sin(bend), t = Math.tan(bend / 2), joint = (x, y, z) => [x, -l1 + z * t, z], low = (x, y, z) => [x, y * c + z * s - l1, -y * s + z * c];
-  return [loft([[0, jr], ...up], n, (j, x, y, z) => (j ? [x, y, z] : joint(x, y, z))), loft([...lo, [0, jr]], n, (j, x, y, z) => (j === lo.length ? joint(x, y, z) : low(x, y, z)))];
+  const lower = loft([...lo, [0, jr]], n, (j, x, y, z) => (j === lo.length ? joint(x, y, z) : low(x, y, z))), fixed = ringOf(lower, (x, y, z) => Math.abs(y - (-l1 + z * t)) < 1e-6 && Math.hypot(x, z) < jr * 1.01);
+  return [loft([[0, jr], ...up], n, (j, x, y, z) => (j ? [x, y, z] : joint(x, y, z))), lower, fixed];
 }
 /** Put the face texture on the front of a head: flat projection in front, plain skin (the texture's edge) behind. */
 function faceUV(g, hw, hs) { const p = g.attributes.position, uv = g.attributes.uv; for (let i = 0; i < p.count; i++) { const x = p.getX(i), front = p.getZ(i) > -1e-5; uv.setXY(i, front ? Math.min(0.98, Math.max(0.02, x / hw + 0.5)) : x > 0 ? 0.98 : 0.02, Math.min(0.97, Math.max(0.03, p.getY(i) / hs + 0.5))); } return g; }
@@ -92,16 +104,21 @@ export const TWEAKS = [
 export const HAIR = [['', 'None'], ['cap', 'Cap'], ['tuft', 'Tuft'], ['spikes', 'Spikes'], ['short', 'Short'], ['long', 'Long'], ['bun', 'Bun'], ['hood', 'Hood'], ['helmet', 'Helmet']];
 const knob = (k) => (n, d = 1) => (k && Number.isFinite(k[n]) ? k[n] : d);
 
+/** Where the elbow ends up for an arm hung with hang(): the point l1 below the shoulder, leaned and brought forward. */
+const elbowAt = (sh, lean, fwd, l1) => { const v = new THREE.Vector3(0, -l1, 0).applyAxisAngle(new THREE.Vector3(0, 0, 1), lean).applyAxisAngle(new THREE.Vector3(1, 0, 0), -fwd); return [sh[0] + v.x, sh[1] + v.y, sh[2] + v.z]; };
+const ELBOW = { bend: -0.75, lag: Math.PI }, KNEE = { bend: 1.15, lag: -Math.PI / 2 }; // the forearm folds as the arm comes forward, the shin as the leg does
+
 /** Mario 64 recipe: every limb its own rigid lump, 5-sided, closed where it shows, simply pushed into its neighbour.
  *  o: h height, head share of height, leg share, w body width, hair, nose, ears, arms { lean, bend, fwd }, stance, extras. k: slider values. */
 function toon(o) {
-  return (seed, _shade, k) => {
+  return Object.assign((seed, _shade, k) => {
     const t = knob(k), tall = t('height'), v = (i, a = 0.07) => 1 + (hash(i, 9, seed) - 0.5) * 2 * a; // taller keeps the head and the girth, so it is lankier
     const H = o.h * tall * v(1, 0.04), hs = Math.min(H * 0.8, (H / tall) * o.head * t('head') * v(2, 0.04)), hw = hs * (o.headW || 1.08), hd = hs * (o.headD || 0.98), L = Math.min(H - hs - 0.05, H * o.leg * t('legs')), T = H - hs * 0.92 - L, sw = o.w * t('build') * v(4), wide = t('shoulders'), parts = [];
     const neck = L + T, hc = H - hs / 2, head = { pivot: [0, neck, 0], anim: { axis: 'z', amp: 0.05, phase: 0 } }, chin = o.chin || 1, belly = Math.max(0, (o.belly || 0) + t('belly', 0)), hair = k && k.hair != null ? k.hair : o.hair;
     parts.push({ slot: S.body, geometry: loft([[L * 0.72, 0.01], [L * 0.82, sw * 0.4, sw * 0.35], [L + T * 0.3, sw * (0.5 + belly * 0.06), sw * (0.45 + belly * 0.1), sw * (0.03 + belly * 0.08)], [L + T * 0.7, sw * 0.44 * wide, sw * 0.37], [L + T * 1.0, sw * 0.22, sw * 0.2], [L + T * 1.1, 0.01]], 8) });
     if (o.pants) parts.push({ slot: S.legs, geometry: loft([[L * 0.7, 0.01], [L * 0.8, sw * 0.43, sw * 0.38], [L + T * 0.28, sw * (0.53 + belly * 0.06), sw * (0.48 + belly * 0.1), sw * (0.03 + belly * 0.08)], [L + T * 0.42, sw * (0.51 + belly * 0.05), sw * (0.45 + belly * 0.09), sw * (0.02 + belly * 0.07)], [L + T * 0.44, 0.01]], 8) });
-    parts.push({ ...head, slot: S.face, geometry: at(faceUV(skull(hw, hs, hd, chin), hw, hs), 0, hc, 0) });
+    if (o.eye != null) { const [skin, eyes, mouth] = faceParts(hw, hs, hd, chin, false); parts.push({ ...head, slot: S.face, geometry: at(skin, 0, hc, 0) }, { ...head, slot: o.eye + 1, geometry: at(mouth, 0, hc, 0) }); for (const e of eyes) parts.push({ ...head, slot: o.eye, geometry: at(e, 0, hc, 0) }); }
+    else parts.push({ ...head, slot: S.face, geometry: at(faceUV(skull(hw, hs, hd, chin), hw, hs), 0, hc, 0) });
     if (o.nose !== false) parts.push({ ...head, slot: S.face, geometry: at(pin(ball(hs * 0.13, hs * 0.11, hs * 0.14, 6, 3)), 0, hc - hs * 0.13, hd * 0.52) }); // the nose is a real lump, as big as an eye
     if (o.ears !== false) for (const s of [-1, 1]) parts.push({ ...head, slot: S.face, geometry: at(pin(ball(hs * 0.05, hs * 0.11, hs * 0.09, 5, 3)), s * hw * 0.5, hc - hs * 0.08, -hd * 0.03) });
     for (const g of hairFor(hair, hw, hs, hd, chin)) parts.push({ ...head, slot: S.hair, geometry: at(g, 0, hc, 0) });
@@ -110,16 +127,17 @@ function toon(o) {
     for (const s of [-1, 1]) {
       const sh = [s * (sw * 0.36 * wide + ar), L + T * 0.82, 0], arm = { pivot: sh, anim: swing(s > 0 ? 0 : Math.PI, 0.8) }, l1 = al * 0.5;
       parts.push({ ...arm, slot: S.body, geometry: hang(loft([[-l1, ar * 0.95], [-l1 * 0.5, ar * 1.05], [0, ar * 1.15], [ar * 0.8, 0.01]], 5), sh, s * lean, A.fwd) }); // upper arm: open below, the forearm plugs it
-      parts.push({ ...arm, slot: S.body, geometry: hang(loft([[-l1, 0.01], [-l1 * 0.96, ar * 0.85], [0, ar * 1.0], [ar * 0.5, 0.01]], 5), sh, s * lean, A.fwd, l1, bend) });
-      parts.push({ ...arm, slot: S.hands, geometry: hang(at(ball(fist, fist * 0.95, fist * 1.05, 6, 4), 0, -l1 - fist * 0.6, 0), sh, s * lean, A.fwd, l1, bend) });
-      parts.push({ ...arm, slot: S.hands, geometry: hang(loft([[-l1 * 1.0, ar * 1.45], [-l1 * 0.72, ar * 1.3], [-l1 * 0.7, 0.01]], 6), sh, s * lean, A.fwd, l1, bend) }); // glove cuff
+      const fore = { ...arm, ...ELBOW, joint: elbowAt(sh, s * lean, A.fwd, l1) };
+      parts.push({ ...fore, slot: S.body, geometry: hang(loft([[-l1, 0.01], [-l1 * 0.96, ar * 0.85], [0, ar * 1.0], [ar * 0.5, 0.01]], 5), sh, s * lean, A.fwd, l1, bend) });
+      parts.push({ ...fore, slot: S.hands, geometry: hang(at(ball(fist, fist * 0.95, fist * 1.05, 6, 4), 0, -l1 - fist * 0.6, 0), sh, s * lean, A.fwd, l1, bend) });
+      parts.push({ ...fore, slot: S.hands, geometry: hang(loft([[-l1 * 1.0, ar * 1.45], [-l1 * 0.72, ar * 1.3], [-l1 * 0.7, 0.01]], 6), sh, s * lean, A.fwd, l1, bend) }); // glove cuff
       const lx = s * sw * 0.26 * st, leg = { pivot: [lx, L, 0], anim: swing(s > 0 ? Math.PI : 0, 0.7) }, fh = Math.max(H * 0.085, lr * 1.1);
       parts.push({ ...leg, slot: S.legs, geometry: at(loft([[-L + fh, 0.01], [-L + fh * 1.05, lr * 0.85], [-L * 0.3, lr], [0.02, lr * 1.1], [0.05, 0.01]], 5), lx, L, 0) }); // leg: closed at both ends
       parts.push({ ...leg, slot: S.feet, geometry: at(loft([[-fh * 0.62, 0.01], [-fh * 0.6, fr * 1.25, fr * 1.65], [-fh * 0.1, fr * 1.4, fr * 1.8], [fh * 0.55, fr * 1.1, fr * 1.25, -fr * 0.4], [fh * 0.95, 0.01, 0.01, -fr * 0.5]], 6).rotateY(s * 0.3), lx, fh * 0.62, fr * 0.75) });
     }
     if (o.extras) o.extras(parts, { H, hs, hw, hd, hc, L, T, sw, neck, ar, al, head, fist }, seed);
     return parts;
-  };
+  }, { o });
 }
 
 /** Slider values applied to an Ocarina figure's measurements. Taller keeps the head and girth (lankier); a bigger head pushes the shoulders, hips and knees down. */
@@ -141,7 +159,7 @@ function reshape(o, k) {
  *  arm [upper, fore thickness], armLen [upper, fore], hand [breadth, length], thigh, knee, shin (thickness), legX, foot [length, width],
  *  skirt (height of the hem) with hem [width, depth], plus slouch, belly, bust, hair, ears, beard, arms { lean, bend, fwd } (armR / armL per side), extras. */
 function folk(o0) {
-  return (seed, _shade, k) => {
+  return Object.assign((seed, _shade, k) => {
     const o = reshape(o0, k), v = (i, a = 0.04) => 1 + (hash(i, 9, seed) - 0.5) * 2 * a, H = o.h * v(1, 0.03), F = (x) => x * H, parts = [];
     const neckY = F(o.neck), shY = F(o.shoulderY), shX = F(o.shoulderX) * v(4), hipY = F(o.hipY), kneeY = F(o.kneeY), ankY = F(0.07);
     const [cw, cd] = o.chest.map(F), [ww, wd] = o.waist.map(F), [pw, pd] = o.hips.map(F);
@@ -154,7 +172,8 @@ function folk(o0) {
     parts.push({ slot: 7, geometry: loft([[shY + F(0.008), F(0.058), F(0.056), sz + F(0.004)], [shY + F(0.05), F(0.04), F(0.045), sz]], 5) }); // collar
     if (o.skirt != null) { const hem = F(o.skirt), [hx, hdp] = o.hem.map(F); parts.push({ slot: S.legs, geometry: loft([[hem, hx / 2, hdp / 2, -F(0.01), 0, 0.07], [hem + (hipY - hem) * 0.45, hx * 0.43, hdp * 0.43, 0, 0, 0.05], [hipY, pw * 0.55, pd * 0.57, 0, 0, 0.015], [y(0.36), ww * 0.53 + belly * 0.4, wd * 0.54 + belly * 0.5, lz(y(0.36)) + belly * 0.7], [y(0.4), 0.01, 0.01, lz(y(0.4))]], 8) }); }
     else parts.push({ slot: S.legs, geometry: loft([[hipY - F(0.06), 0.01], [hipY - F(0.04), pw * 0.5, pd * 0.5], [y(0.1), pw * 0.53, pd * 0.54], [y(0.3), ww * 0.54 + belly * 0.4, wd * 0.56 + belly * 0.5, belly * 0.7], [y(0.33), 0.01, 0.01, belly * 0.7]], 6) });
-    parts.push({ ...head, slot: S.face, geometry: at(faceUV(skull(hw, hs, hd, chin, 8, true), hw, hs), 0, hc, hz) });
+    if (o.eye != null) { const [skin, eyes, mouth] = faceParts(hw, hs, hd, chin, true); parts.push({ ...head, slot: S.face, geometry: at(skin, 0, hc, hz) }, { ...head, slot: o.eye + 1, geometry: at(mouth, 0, hc, hz) }); for (const e of eyes) parts.push({ ...head, slot: o.eye, geometry: at(e, 0, hc, hz) }); }
+    else parts.push({ ...head, slot: S.face, geometry: at(faceUV(skull(hw, hs, hd, chin, 8, true), hw, hs), 0, hc, hz) });
     parts.push({ ...head, slot: S.face, geometry: at(pin(place(spike(hs * 0.07, hs * 0.19, 3), 0, 0, 0, 0, 1.9)), 0, hc - hs * 0.04, hz + hd * 0.5) }); // nose: a wedge
     for (const s of [-1, 1]) parts.push({ ...head, slot: S.face, geometry: at(pin(o.ears === 'point' ? place(spike(hs * 0.07, hs * 0.42, 3), 0, 0, 0, -s * 1.15, -0.5) : ball(hs * 0.035, hs * 0.1, hs * 0.07, 4, 2)), s * hw * 0.47, hc - hs * 0.06, hz - hd * 0.03) });
     for (const q of hairFor(o.hair, hw, hs, hd, chin, true)) parts.push({ ...head, slot: S.hair, geometry: at(q, 0, hc, hz) });
@@ -166,24 +185,28 @@ function folk(o0) {
       const sh = [s * shX, shY - F(0.012), sz], arm = { pivot: sh, anim: swing(s > 0 ? 0 : Math.PI, 0.55) }, hg = (g, lower) => hang(g, sh, s * lean, A.fwd, lower ? l1 : 0, bend);
       arms[s] = { ...arm, hg, l1, l2 };
       // arm: two 4-sided tubes sharing the elbow ring; shoulder closed, wrist open under the cuff
-      const [upper, fore] = bent([[-l1 * 0.12, ua * (o.puff ? 1.6 : 1.25)], [ua * 0.6, ua * 0.8], [ua * 1.0, 0.01]], [[-l2, fa * 0.7], [-l2 * 0.4, fa * 1.12]], (ua + fa) * 0.47, 4, l1, bend);
+      const [upper, fore, ring] = bent([[-l1 * 0.12, ua * (o.puff ? 1.6 : 1.25)], [ua * 0.6, ua * 0.8], [ua * 1.0, 0.01]], [[-l2, fa * 0.7], [-l2 * 0.4, fa * 1.12]], (ua + fa) * 0.47, 4, l1, bend);
       parts.push({ ...arm, slot: S.body, geometry: hg(upper) });
-      parts.push({ ...arm, slot: o.sleeves === false ? S.skin : S.body, geometry: hg(fore) });
-      parts.push({ ...arm, slot: 7, geometry: hg(loft([[-l2 * 1.02, fa * 0.98], [-l2 * 0.84, fa * 1.1]], 4), true) }); // cuff
-      parts.push({ ...arm, slot: S.hands, geometry: hg(at(loft([[-hl, 0.01], [-hl * 0.9, hb * 0.22, hb * 0.36], [-hl * 0.45, hb * 0.3, hb * 0.52], [0, fa * 0.75]], 4), 0, -l2, 0), true) }); // mitten: 4 sides, flat
-      parts.push({ ...arm, slot: S.hands, geometry: hg(place(spike(hb * 0.16, hl * 0.5, 3), 0, -l2 - hl * 0.3, hb * 0.4, 0, 2.3), true) }); // thumb
+      const low = { ...arm, ...ELBOW, joint: elbowAt(sh, s * lean, A.fwd, l1) };
+      parts.push({ ...low, fixed: ring, slot: o.sleeves === false ? S.skin : S.body, geometry: hg(fore) });
+      parts.push({ ...low, slot: 7, geometry: hg(loft([[-l2 * 1.02, fa * 0.98], [-l2 * 0.84, fa * 1.1]], 4), true) }); // cuff
+      parts.push({ ...low, slot: S.hands, geometry: hg(at(loft([[-hl, 0.01], [-hl * 0.9, hb * 0.22, hb * 0.36], [-hl * 0.45, hb * 0.3, hb * 0.52], [0, fa * 0.75]], 4), 0, -l2, 0), true) }); // mitten: 4 sides, flat
+      parts.push({ ...low, slot: S.hands, geometry: hg(place(spike(hb * 0.16, hl * 0.5, 3), 0, -l2 - hl * 0.3, hb * 0.4, 0, 2.3), true) }); // thumb
       const lx = s * F(o.legX), leg = { pivot: [lx, hipY, 0], anim: swing(s > 0 ? Math.PI : 0, 0.5) }, kn = kneeY - hipY, an = ankY - hipY;
       parts.push({ ...leg, slot: o.skirt != null ? S.skin : S.legs, geometry: at(loft([[kn, knR], [kn * 0.45, thR], [-F(0.02), thR * 1.1], [F(0.01), 0.01]], 4), lx, hipY, 0) }); // thigh, down to the shared knee ring
-      parts.push({ ...leg, slot: o.skirt != null || o.socks ? S.skin : S.legs, geometry: at(loft([[an, shR * 0.72], [kn - (kn - an) * 0.35, shR * 1.15, shR * 1.2, -shR * 0.25], [kn, knR]], 4), lx, hipY, 0) }); // shin with a calf
-      parts.push({ ...leg, slot: 7, geometry: at(loft([[an + F(0.035), shR * 0.95], [an - F(0.005), shR * 1.1]], 4), lx, hipY, 0) }); // boot top
-      parts.push({ ...leg, slot: S.feet, geometry: at(loft([[0, 0.01, 0.01, fl * 0.22], [0.004, fw * 0.5, fl * 0.5, fl * 0.22], [fh * 1.1, fw * 0.46, fl * 0.42, fl * 0.16], [ankY * 1.05, shR * 0.85, shR * 0.9, 0]], 5).rotateY(s * 0.2), lx, 0, 0) }); // shoe: a 5-sided wedge, blunt toe
+      const shinG = loft([[an, shR * 0.72], [kn - (kn - an) * 0.35, shR * 1.15, shR * 1.2, -shR * 0.25], [kn, knR]], 4), calf = { ...leg, ...KNEE, joint: [lx, kneeY, 0] };
+      parts.push({ ...calf, fixed: ringOf(shinG, (x, yy) => yy > kn - 1e-5), slot: o.skirt != null || o.socks ? S.skin : S.legs, geometry: at(shinG, lx, hipY, 0) }); // shin with a calf
+      parts.push({ ...calf, slot: 7, geometry: at(loft([[an + F(0.035), shR * 0.95], [an - F(0.005), shR * 1.1]], 4), lx, hipY, 0) }); // boot top
+      parts.push({ ...calf, slot: S.feet, geometry: at(loft([[0, 0.01, 0.01, fl * 0.22], [0.004, fw * 0.5, fl * 0.5, fl * 0.22], [fh * 1.1, fw * 0.46, fl * 0.42, fl * 0.16], [ankY * 1.05, shR * 0.85, shR * 0.9, 0]], 5).rotateY(s * 0.2), lx, 0, 0) }); // shoe: a 5-sided wedge, blunt toe
     }
     if (o.extras) o.extras(parts, { H, F, hs, hw, hd, hc, hz, sz, shX, shY, hipY, neckY, head, arms, cw, cd, pw, pd, y }, seed);
     return parts;
-  };
+  }, { o: o0 });
 }
 
 const SKIN = [0.98, 0.78, 0.6], face = (seed, skin = SKIN, eyes) => ({ material: 'visage', seed, colorA: skin, ...(eyes ? { colorC: eyes } : {}) });
+/** The three face textures of a figure: head skin, eye, mouth. kind 0 cartoon, 1 storybook, 2 enemy. Use as slot 3 and the last two slots. */
+const faces = (seed, kind, skin = SKIN, iris) => { const c = { seed, kind, colorA: skin, ...(iris ? { colorC: iris } : {}) }; return [{ material: 'faceskin', ...c }, { material: 'eye', ...c }, { material: 'mouth', ...c }]; };
 const plain = (c) => tint('cloth', c), flat = (c) => tint('flatcolor', c), wear = (seed, a, b, c) => ({ material: 'garment', seed, colorA: a, colorB: b, colorC: c });
 const armOf = (d, s) => ({ pivot: [s * (d.sw * 0.47 + d.ar * 0.4), d.L + d.T * 0.9, d.sz || 0], anim: swing(s > 0 ? 0 : Math.PI, 0.55) });
 
@@ -254,4 +277,6 @@ export const CHARACTERS = {
       return parts;
     } },
 };
+// faces: slot 3 becomes plain head skin, and an eye and a mouth texture are added as the last two slots
+for (const [name, kind] of [['hero', 0], ['sprout', 0], ['villager', 1], ['woman', 1], ['elder', 1], ['knight', 1], ['ghoul', 2]]) { const c = CHARACTERS[name], f = c.slots[3], [skin, eye, mouth] = faces(f.seed, kind, f.colorA, f.colorC); c.build.o.eye = c.slots.length; c.slots[3] = skin; c.slots.push(eye, mouth); }
 for (const c of Object.values(CHARACTERS)) { c.view = [[1.35, 1.15, 3.0], [0, 0.8, 0]]; c.tweaks = c === CHARACTERS.critter ? TWEAKS.slice(0, 1) : TWEAKS.filter((t) => t[0] !== 'slouch' || c.label.includes('Ocarina')); c.hairs = c !== CHARACTERS.critter; }

@@ -492,7 +492,7 @@ export function generate(opts = {}) {
   const W = p.w, H = p.h, SS = 4, w = W * SS, h = H * SS, mn = Math.min(W, H);
   let ax = W / mn, ay = H / mn;
   if (p.rot) [ax, ay] = [ay, ax];
-  const c = { seed: (p.seed * 7919) | 0, scale: p.scale, ax, ay, sx: p.scale * ax, sy: p.scale * ay, vary: p.vary, gap: p.gap, cutout: p.cutout };
+  const c = { seed: (p.seed * 7919) | 0, scale: p.scale, ax, ay, sx: p.scale * ax, sy: p.scale * ay, vary: p.vary, gap: p.gap, cutout: p.cutout, lid: p.lid || 0, kind: p.kind };
   const f = mat.make(c), o = { h: 0, t: 0, m: 0, a: 1, k: 0 };
   const ovd = OVERLAYS[p.overlay], ov = ovd && ovd.make && p.overlayAmount > 0 ? ovd.make({ ...c, amount: p.overlayAmount }) : null, q = { k: 0, t: 0.5, h: 0, s: 0 };
   const hh = new Float32Array(w * h), tt = new Float32Array(w * h), mm = new Float32Array(w * h), aa = new Float32Array(w * h), kk = new Float32Array(w * h);

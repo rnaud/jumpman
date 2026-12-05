@@ -123,7 +123,9 @@ function makeMaterial(t, double, t2, sky, lit) {
     opt.defines = { USE_BLEND: 1 }; Object.assign(uniforms, { map2: { value: t2.texture }, size2: { value: new THREE.Vector2(t2.result.width, t2.result.height) }, tint2: { value: new THREE.Vector3(...t2.result.meta.tint) } });
   }
   if (sky) Object.assign(opt, { depthWrite: false, depthTest: false });
-  return new THREE.ShaderMaterial(opt);
+  const made = new THREE.ShaderMaterial(opt);
+  if (t.shut) { const c = t.shut.texture; c.magFilter = c.minFilter = t.texture.magFilter; setWrap(c, m); c.needsUpdate = true; made.userData.lids = [t.texture, c]; }
+  return made;
 }
 
 /** Generate a texture and wrap it for the viewer. With normal-map lighting on, the painted light is left out. */
@@ -136,6 +138,7 @@ function makeTex(spec, t = { canvas: document.createElement('canvas'), ncanvas: 
   t.ncanvas.width = r.width; t.ncanvas.height = r.height; t.ncanvas.getContext('2d').putImageData(new ImageData(r.normal, r.width, r.height), 0, 0);
   if (t.ntexture) t.ntexture.dispose();
   t.ntexture = new THREE.CanvasTexture(t.ncanvas); t.ntexture.generateMipmaps = false; t.ntexture.colorSpace = THREE.NoColorSpace;
+  t.shut = spec.material === 'eye' && !spec.lid ? makeTex({ ...spec, lid: 1 }, t.shut) : null; // the same eye, closed: swapped in to blink, as the games do
   return t;
 }
 function regen(i) { tex[i] = makeTex(state.slots[i], tex[i]); }
@@ -151,12 +154,13 @@ function addMeshes(parts, target, texOf, shade, allLit = false) {
       const lit = allLit || p.lit || ASSETS[state.asset].lighting === 'camera', key = p.slot + (p.double ? 'd' : '') + (p.slot2 != null ? '+' + p.slot2 : '') + (p.sky ? 's' : '') + (lit ? 'L' : '');
       if (!p.geometry.attributes.normal) p.geometry.computeVertexNormals();
       const g = p.baked ? p.geometry : bake(p.geometry, shade, bb.min.y, bb.max.y);
-      if (p.pivot && !p.pos) { g.translate(-p.pivot[0], -p.pivot[1], -p.pivot[2]); p.pos = p.pivot; } // a prop viewed on its own
+      if (p.pivot && !p.pos) { const o = p.joint || p.pivot; g.translate(-o[0], -o[1], -o[2]); p.pos = p.pivot; if (p.joint) p.off = p.joint.map((v, i) => v - p.pivot[i]); } // a prop viewed on its own
       mesh = new THREE.Mesh(g, mats[key] || (mats[key] = makeMaterial(texOf(p.slot), !!p.double, p.slot2 != null ? texOf(p.slot2) : null, p.sky, lit)));
     }
     if (p.pos) mesh.position.set(...p.pos);
     mesh.rotation.order = 'YXZ'; mesh.rotation.y = p.ry || 0;
-    mesh.userData = { slot: p.slot, double: !!p.double, shadow: p.shadow, sky: p.sky, billboard: p.billboard, bob: p.bob, anim: p.anim, ent: p.ent, piv: p.piv, ry: p.ry || 0, y0: mesh.position.y, nonsolid: p.nonsolid || p.shadow || p.sky || !!p.pivot };
+    if (p.off && !p.shadow) Object.assign(mesh.userData = {}, { off: p.off, base: new THREE.Vector3(...p.pos), bend: p.bend, lag: p.lag, fixed: p.fixed, p0: p.fixed && Float32Array.from(mesh.geometry.attributes.position.array), n0: p.fixed && Float32Array.from(mesh.geometry.attributes.normal.array) });
+    mesh.userData = { ...mesh.userData, slot: p.slot, double: !!p.double, shadow: p.shadow, sky: p.sky, billboard: p.billboard, bob: p.bob, anim: p.anim, ent: p.ent, piv: p.piv, ry: p.ry || 0, y0: mesh.position.y, nonsolid: p.nonsolid || p.shadow || p.sky || !!p.pivot };
     if (p.sky) { mesh.renderOrder = -10; mesh.frustumCulled = false; }
     if (p.shadow) mesh.renderOrder = 5;
     target.add(mesh);
@@ -164,13 +168,27 @@ function addMeshes(parts, target, texOf, shade, allLit = false) {
 }
 function clearGroup(g) { for (const m of g.children) { m.geometry.dispose(); if (m.material !== shadowMaterial) m.material.dispose(); } g.clear(); }
 /** Per-frame motion: sprites face the camera, limbs swing, pickups bob, the backdrop follows the camera. walkK: 0 to 1 how much of the walk cycle to play. */
+/** Turn a tube about its joint, leaving the ring that it shares with the limb above where it is: the skin stretches across the joint, as in the games. */
+function fold(m, b) {
+  const u = m.userData; if (u.folded === b) return; u.folded = b;
+  const P = m.geometry.attributes.position, N = m.geometry.attributes.normal, c = Math.cos(b), s = Math.sin(b);
+  for (const [A, src] of [[P, u.p0], [N, u.n0]]) { const d = A.array; for (let i = 0, v = 0; i < d.length; i += 3, v++) { const y = src[i + 1], z = src[i + 2]; if (u.fixed[v]) { d[i + 1] = y; d[i + 2] = z; } else { d[i + 1] = y * c - z * s; d[i + 2] = y * s + z * c; } } A.needsUpdate = true; }
+}
 function animate(target, walkK, phase) {
   for (const m of target.children) {
     const u = m.userData;
+    if (m.material.userData.lids) m.material.uniforms.map.value = m.material.userData.lids[(TIME.value + (m.parent.id % 5) * 0.7) % 3.4 > 3.26 ? 1 : 0];
     if (u.sky) m.position.copy(camera.position);
     if (u.billboard) { m.getWorldPosition(tmp); m.rotation.y = Math.atan2(camera.position.x - tmp.x, camera.position.z - tmp.z) - target.rotation.y; }
     if (u.bob) m.position.y = u.y0 + 0.12 * Math.sin(TIME.value * 3 + m.position.x);
-    if (u.anim) { const a = u.actor; m.rotation[u.anim.axis] = u.anim.amp * (a ? a.moving : walkK) * Math.sin((a ? a.phase : phase) + u.anim.phase); } // actors walk on their own clock
+    if (u.anim) { // actors walk on their own clock
+      const a = u.actor, k = a ? a.moving : walkK, ph = (a ? a.phase : phase) + u.anim.phase, th = u.anim.amp * k * Math.sin(ph);
+      if (u.off) { // forearm or shin: carried round by the limb above, then folded at its own joint
+        const b = u.bend * k * Math.max(0, Math.sin(ph + u.lag)), c = Math.cos(th), s = Math.sin(th), [ox, oy, oz] = u.off, ly = oy * c - oz * s, lz = oy * s + oz * c, cy = Math.cos(m.rotation.y), sy = Math.sin(m.rotation.y);
+        m.position.set(u.base.x + ox * cy + lz * sy, u.base.y + ly * m.scale.y, u.base.z - ox * sy + lz * cy);
+        if (u.fixed) { m.rotation.x = th; fold(m, b); } else m.rotation.x = th + b;
+      } else m.rotation[u.anim.axis] = th;
+    }
   }
 }
 
@@ -385,7 +403,7 @@ function buildActors(parts) {
 }
 function poseActor(a) {
   const c = Math.cos(a.yaw), s = Math.sin(a.yaw);
-  for (const m of a.meshes) { const [px, py, pz] = m.userData.piv; m.position.set(a.x + px * c + pz * s, a.y + py * a.squash, a.z - px * s + pz * c); m.userData.y0 = m.position.y; if (!m.userData.billboard) m.rotation.y = a.yaw; m.scale.y = a.squash; }
+  for (const m of a.meshes) { const [px, py, pz] = m.userData.piv; m.position.set(a.x + px * c + pz * s, a.y + py * a.squash, a.z - px * s + pz * c); m.userData.y0 = m.position.y; if (m.userData.base) m.userData.base.copy(m.position); if (!m.userData.billboard) m.rotation.y = a.yaw; m.scale.y = a.squash; }
 }
 const vanish = (a) => { a.gone = true; for (const m of a.meshes) m.visible = false; };
 function stepActors(dt) {

@@ -45,7 +45,9 @@ function world(def) {
           if (ent) part.ent = id;
           if (p.pivot || ent) { // turning parts (sprites, limbs) keep their own position and are not rotated into the mesh
             const c = Math.cos(ry), sn = Math.sin(ry), [px, py, pz] = (p.pivot || [0, 0, 0]).map((v) => v * s); part.piv = [px, py, pz];
-            g.translate(-px, -py, -pz); bake(g, shade, bb.min.y * s - py, bb.max.y * s - py);
+            const [jx, jy, jz] = p.joint ? p.joint.map((v) => v * s) : [px, py, pz]; // a forearm or shin is kept relative to its elbow or knee
+            if (p.joint) Object.assign(part, { off: [jx - px, jy - py, jz - pz], bend: p.bend, lag: p.lag, fixed: p.fixed });
+            g.translate(-jx, -jy, -jz); bake(g, shade, bb.min.y * s - jy, bb.max.y * s - jy);
             if (a.character) part.lit = true;
             Object.assign(part, { pos: [x + px * c + pz * sn, y + py, z - px * sn + pz * c], ry, billboard: p.billboard, bob: p.bob, anim: p.anim, nonsolid: true });
           } else {

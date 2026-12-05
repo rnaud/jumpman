@@ -64,6 +64,74 @@ const NEW = {
         o.t = clamp(o.t, 0, 1);
       };
     } },
+  // Faces the way the games really build them: the head is plain skin, and the eye and the mouth are each a small texture
+  // of their own on a patch of the head, so an eye gets a whole 32x32 where a single face texture gives it 8 texels.
+  // One eye is drawn (outer corner at the left) and mirrored for the other. kind: 0 cartoon, 1 storybook, 2 enemy.
+  // lid: 0 open, 0.5 half, 1 closed; the games swap these textures to blink. A skin, B white, C iris (its dark end is the ink).
+  faceskin: { label: 'Face skin (matches eye and mouth)', cat: 'Characters', A: [24, 0.34, 1], B: [0, 0, 1], C: [222, 0.8, 0.5], tile: false, bevel: 0, grain: 0, lum: 1.5,
+    make() { return (u, v, o) => { o.h = 0.5; o.t = 0.56; o.m = 0; o.k = 0; }; } },
+  eye: { label: 'Eye (one, mirrored; blinks)', cat: 'Characters', A: [24, 0.34, 1], B: [0, 0, 1], C: [222, 0.8, 0.5], tile: false, bevel: 0, grain: 0, lum: 1.5,
+    make(c) {
+      const s = c.seed, kind = c.kind ?? ((Math.round(s / 7919) % 3) + 3) % 3, mood = hash(3, 1, s), lid = c.lid;
+      const ink = (o) => { o.k = 1; o.t = 0; o.m = 0; }, white = (o, t = 0.93) => { o.m = 1; o.t = t; o.k = 0; }, hue = (o, t) => { o.k = 1; o.t = clamp(0.35 + t * 0.6, 0, 1); o.m = 0; };
+      return (u, v, o) => {
+        o.h = 0.5; o.t = 0.56; o.m = 0; o.k = 0;
+        if (u < 0.05 || u > 0.95 || v < 0.05 || v > 0.95) return; // the border is plain skin: it is what the clamp repeats and what meets the head
+        if (kind === 0) { // tall oval, blue iris, big pupil, thick lash line and brow: Mario, Banjo
+          const ex = (u - 0.5) / 0.29, ey = (v - 0.58) / 0.34, e = ex * ex + ey * ey, by = 0.12 + 0.5 * (u - 0.5) * (u - 0.5) + (mood - 0.5) * 0.12 * (u - 0.5);
+          if (Math.abs(v - by) < 0.04 && u > 0.2 && u < 0.84) ink(o);
+          if (lid > 0.75) { if (Math.abs(v - (0.7 - 0.1 * (1 - ex * ex))) < 0.035 && Math.abs(ex) < 1) ink(o); return; }
+          const cut = lid > 0.25 ? 0.56 : -1;
+          if (e < 1 && v > cut) {
+            white(o); const ir = Math.hypot((u - 0.56) / 0.17, (v - 0.63) / 0.235), pu = Math.hypot((u - 0.57) / 0.1, (v - 0.65) / 0.15);
+            if (ir < 1) { hue(o, 0.75 - ir * 0.35); if (pu < 1) ink(o); if (Math.hypot(u - 0.5, v - 0.53) < 0.055 && v > cut + 0.03) white(o, 1); }
+            if (e > 0.8 || (e > 0.6 && v < 0.42)) ink(o);
+          } else if (e < 1) o.t = 0.5; // the lid
+          if (cut > 0 && Math.abs(v - cut) < 0.035 && Math.abs(ex) < 0.98) ink(o);
+        } else if (kind === 1) { // almond eye under a heavy lash, big coloured iris, thin brow: Ocarina's townsfolk
+          const cy = 0.62, ex = (u - 0.5) / 0.38, ey = (v - cy) / 0.2, e = ex * ex + ey * ey, top = cy - 0.2 * Math.sqrt(Math.max(0, 1 - ex * ex));
+          o.t -= sstep(0.2, 0.0, Math.abs(v - 0.38)) * 0.06; // shadow under the brow
+          const by = 0.24 - 0.1 * Math.sin(Math.PI * clamp((u - 0.1) / 0.8, 0, 1)) + (mood - 0.5) * 0.1 * (u - 0.5); if (Math.abs(v - by) < 0.028 + 0.012 * u && u > 0.12 && u < 0.9) ink(o);
+          if (lid > 0.75) { if (Math.abs(v - (cy + 0.06 - 0.07 * ex * ex)) < 0.03 && Math.abs(ex) < 1.05) ink(o); else if (Math.abs(ex) < 1 && v < cy + 0.06 && v > top) o.t = 0.5; return; }
+          const cut = lid > 0.25 ? cy - 0.03 : -1;
+          if (e < 1 && v > cut) {
+            white(o, v > cy + 0.07 ? 0.8 : 0.95); const ir = Math.hypot(u - 0.53, v - cy + 0.015);
+            if (ir < 0.18) { hue(o, 0.2 + (v - cy + 0.18) * 1.9); if (ir > 0.15) hue(o, 0.05); if (ir < 0.075) ink(o); if (Math.hypot(u - 0.46, v - cy + 0.085) < 0.05 && v > cut + 0.03) white(o, 1); }
+          } else if (e < 1) o.t = 0.5;
+          const lash = cut > 0 ? cut : top; if (Math.abs(ex) < 1.12 && v > lash - 0.065 + 0.03 * Math.abs(ex) && v < lash + 0.015) ink(o);
+          if (u < 0.2 && u > 0.07 && Math.abs(v - (cy - 0.02 - (0.2 - u) * 0.6)) < 0.03) ink(o); // flick at the outer corner
+          if (e > 1 && e < 1.45 && v > cy + 0.04) o.t -= 0.07;
+        } else { // glare: the eye cut off by a slanted brow
+          const brow = 0.2 + u * 0.42, ex = (u - 0.52) / 0.33, ey = (v - 0.6) / 0.3, e = ex * ex + ey * ey;
+          if (lid > 0.75) { if (Math.abs(v - (brow + 0.1)) < 0.05 && u > 0.12 && u < 0.92) ink(o); return; }
+          if (e < 1 && v > brow + (lid > 0.25 ? 0.12 : 0)) { white(o); if (Math.hypot((u - 0.62) / 0.1, (v - 0.66) / 0.14) < 1) ink(o); else if (e > 0.8) ink(o); }
+          if (Math.abs(v - brow - (lid > 0.25 ? 0.12 : 0)) < 0.06 && u > 0.1 && u < 0.94) ink(o);
+        }
+      };
+    } },
+  mouth: { label: 'Mouth', cat: 'Characters', A: [24, 0.34, 1], B: [0, 0, 1], C: [222, 0.8, 0.5], tile: false, bevel: 0, grain: 0, lum: 1.5,
+    make(c) {
+      const s = c.seed, kind = c.kind ?? ((Math.round(s / 7919) % 3) + 3) % 3, smile = hash(3, 4, s), open = c.lid;
+      const ink = (o) => { o.k = 1; o.t = 0; o.m = 0; }, white = (o) => { o.m = 1; o.t = 0.93; o.k = 0; };
+      return (u, v, o) => {
+        const x = Math.abs(u - 0.5); o.h = 0.5; o.t = 0.56; o.m = 0; o.k = 0;
+        if (u < 0.05 || u > 0.95 || v < 0.05 || v > 0.95) return;
+        if (kind === 0) { // a curved line; a wide grin shows the inside
+          const my = 0.52 - (0.6 + smile) * 1.1 * (x * x - 0.03), deep = (smile > 0.5 || open ? 0.2 : 0) + open * 0.12;
+          if (v > my && v < my + deep * (1 - x / 0.3) && x < 0.3) { o.t = 0.25; if (v > my + deep * 0.55) o.t = 0.4; } // mouth inside, tongue
+          if (Math.abs(v - my) < 0.045 && x < 0.32) ink(o);
+          if (Math.hypot(x - 0.36, v - 0.42) < 0.09) o.t += 0.05; // cheek
+        } else if (kind === 1) { // small lips: a dark line, a shaded lower lip, a shadow under it and under the nose
+          const my = 0.55 - (smile - 0.3) * 1.4 * x * x, w = 0.17;
+          if (Math.abs(v - 0.2) < 0.03 && x < 0.07) o.t -= 0.14;
+          if (Math.abs(v - my) < 0.03 + open * 0.05 && x < w) ink(o); else if (v > my && v < my + 0.12 && x < w * 0.75 * (1 - (v - my) * 3)) o.t = 0.4; else if (v < my && v > my - 0.07 && x < w * 0.6) o.t = 0.46;
+          if (Math.abs(v - my - 0.2) < 0.03 && x < 0.08) o.t -= 0.08;
+        } else { // a jagged row of teeth
+          const my = 0.38 + 1.2 * x * x;
+          if (v > my && v < my + 0.3 && x < 0.36) { ink(o); const tooth = Math.abs(fract(x / 0.12) - 0.5) * 2; if (v < my + 0.2 * tooth && x > 0.03) white(o); }
+        }
+      };
+    } },
   garment: { label: 'Garment (folds, trim, motif)', cat: 'Characters', A: [150, 0.45, 0.5], B: [42, 0.5, 0.85], C: [20, 0.6, 0.35], bevel: 0.2, grain: 0.6, tileV: false,
     // One wrap of the body: collar at the top, hem band at the bottom, an optional belt and a row of motifs, as on the
     // 16- and 32-texel clothing textures of Ocarina's townsfolk. seed picks belt and motif.

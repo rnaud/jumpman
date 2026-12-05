@@ -155,11 +155,37 @@ arms out, elbow bend, stance, and a hair style. They change the recipe's measure
 stretched. `build(seed, shade, tweaks)` takes the same values in code, and a link can carry them:
 `#asset=villager&shape=height:1.4,belly:2,hair:cap`.
 
+## Fifth pass: faces, blinking, joints that bend
+
+An error in the study itself came first. The renders of the original models used to compare against ignored each
+texture's wrap setting and tiled everything. The models clamp or mirror most textures, so their faces came out
+scrambled. With clamp and mirror honoured, the real construction of a face is plain to see:
+
+- **The head is plain skin.** In Mario 64 it is a flat colour; in Ocarina an 8x8 texture.
+- **Each eye is its own texture** on a small patch of the head: 32x32 for one eye in Ocarina, mirrored for the
+  other; 32x32 for the pair in Mario 64. The texture's border is skin, and clamping stretches that border over
+  whatever the patch does not cover.
+- **The mouth is another**, 32x16 in Ocarina. Moustaches, sideburns and brows are further patches.
+- **Blinking swaps the eye texture.** Mario carries eight eye textures: open, half closed, closed, looking four ways, dead.
+
+One 32x32 face texture stretched over the whole head, as we had, gives an eye about 8 texels. A texture per eye
+gives it 32. That is most of why the originals' faces read so clearly at this resolution.
+
+Applied:
+
+- Three face materials: `faceskin`, `eye` (one eye, drawn open, half or closed, in a cartoon, storybook or enemy
+  style) and `mouth`. The two front panels of the head at eye height carry the eye texture, mirrored; the two below
+  carry the mouth. Slot 3 of a character is the head's skin and its last two slots are the eye and the mouth.
+- The viewer generates the closed eye too and swaps it in for a moment every few seconds.
+- **Elbows and knees bend in the walk.** A forearm or shin is carried round by the limb above, then folded about its
+  own joint. In the Ocarina recipe the ring of vertices at the joint stays with the upper limb while the rest of the
+  tube turns, so the skin stretches across the joint with no gap, as the originals' rigid-per-vertex skins do. In
+  the Mario recipe the forearm and fist turn as rigid pieces.
+
 ## What still differs
 
-- Poses are fixed per character. The originals move between authored idle, walk, talk and attack cycles.
-- Joints share a ring but nothing is skinned: the elbow's bend is fixed when the figure is built, and knees stay straight.
+- The walk is one generated cycle (swing plus a fold at elbow and knee). The originals have authored idle, walk, talk and attack cycles.
 - Ocarina-style figures still run 520 to 740 triangles against roughly 400.
 - Thighs and feet keep 4 and 5 sides where the originals get away with 3.
-- One face texture per character at 32x32; the games swap eye textures to blink and change expression.
-- Animation is a swing of each limb. The originals have authored walk, idle, talk and attack cycles.
+- Eyes blink, but mouths do not move when a character talks, and there are no other expressions.
+- Ocarina skin tones in the reference renders look yellow-green: the exported models seem to lack the tint the game applies, so skin colour was not compared.
