@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { ASSETS, bake, box, cyl, card, at, mapWorld } from './assets.js';
 import './props2.js';
 import './props3.js';
-import { family } from './props4.js';
+import { family, AUTO } from './props4.js';
 import { CHARACTERS, restyle, vary } from './characters.js';
 import { MONSTERS } from './monsters.js';
 import { hash, util, MATERIALS, OVERLAYS } from './texgen.js';
@@ -39,6 +39,7 @@ function world(def) {
       },
       /** Place a prop from assets.js. over: { slotIndex: texture spec } replaces its default textures. */
       put(name, x, y, z, ry = 0, s = 1, over = {}, ent = null) {
+        if (AUTO.has(name)) over = { ...family(name, Math.floor(hash(Math.round(x * 7), Math.round(z * 7), seed + 5) * 60)), ...over }; // crates, barrels, pots, banners: one mesh, a different member of its family at each spot
         const id = ent ? ents.push({ name, x, y, z, ry, s, ...ent }) - 1 : null; // ent: this placement moves or reacts at run time (see app.js), so its pieces stay separate
         const a = ASSETS[name] || CHARACTERS[name] || MONSTERS[name], k = ent && ent.vary != null ? vary(a, ent.vary) : undefined, ps = a.build(seed + n++ * 13, undefined, k), slots = k ? restyle(a, k) : a.slots, bb = new THREE.Box3(); // vary: a different individual of the same kind
         for (const p of ps) { p.geometry.computeBoundingBox(); bb.union(p.geometry.boundingBox); }
@@ -228,6 +229,15 @@ function world(def) {
           api.add(at(box(len / n, h / rows, o.t ?? 0.4, len / n, h / rows), x0 + (x1 - x0) * t, y + (r + 0.5) * (h / rows), z0 + (z1 - z0) * t, ry), { material: o.material || 'plate', kind, ...(o.spec || {}) }, { tint: o.tint, tintBack: o.back, front: [Math.sin(ry), Math.cos(ry)], ao: [y - 1.2, y + h] });
         }
       },
+      /** A ceiling over a rectangle: one sheet that faces down, so a camera above the room looks straight through it. Light panels every `lights` metres. */
+      ceiling(x0, z0, x1, z1, y, o = {}) {
+        const sheet = (cx, cz, w, d, yy, rep) => { const g = new THREE.PlaneGeometry(w, d).toNonIndexed(), uv = g.attributes.uv; if (rep) for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * (w / rep), uv.getY(i) * (d / rep)); g.rotateX(Math.PI / 2); g.translate(cx, yy, cz); return g; };
+        const w = Math.abs(x1 - x0), d = Math.abs(z1 - z0), cx = (x0 + x1) / 2, cz = (z0 + z1) / 2, every = o.lights ?? 5, nx = Math.max(1, Math.round(w / every)), nz = Math.max(1, Math.round(d / every));
+        api.add(sheet(cx, cz, w, d, y, o.rep ?? 1.7), o.spec || { material: 'plate', kind: 0 }, { tint: o.tint, nonsolid: true, ao: [y - 9, y + 1] });
+        if (every) for (let i = 0; i < nx; i++) for (let j = 0; j < nz; j++) api.add(sheet(cx - w / 2 + ((i + 0.5) * w) / nx, cz - d / 2 + ((j + 0.5) * d) / nz, 1.2, 0.6, y - 0.02), 'lightpanel', { nonsolid: true, ao: [y - 9, y + 1] });
+      },
+      /** A person at work: 'seat' on a chair, 'desk' seated and typing, 'work' standing at a console, 'guard' on sentry. They stay put and look round at you. */
+      staff(name, x, y, z, ry, clip, o = {}) { api.npc(name, x, y, z, ry, { post: clip, sit: clip === 'seat' || clip === 'desk' ? 0.5 : 0, ...o }); }, // sit: how high the seat is
       /** Something the player can pick up, carry and throw. */
       carry(name, x, y, z, s = 0.55) { return api.put(name, x, y ?? api.h(x, z), z, 0, s, {}, { kind: 'carry' }); },
       /** Path strip that follows the ground. pts: [[x, z], ...] */
@@ -299,7 +309,7 @@ export const WORLDS = {
       w.scatter(14, (x, y, z) => w.gem(x, y, z), 3); w.scatter(9, (x, y, z, n) => w.enemy(['critter', 'beetle', 'worm', 'slime', 'digger', 'spitter'][n % 6], x, y, z, { roam: n % 6 === 5 ? 0 : 5, vary: n + 1 }), 4);
       w.crowd(['villager', 'woman', 'sprout', 'elder', 'woman', 'villager'], 7, 6, { kind: 'npc', roam: 3, from: 20, says: ['Lovely day for it.', 'Have you seen the pond? You can swim in it now.', 'The guard keeps the burrs off the green. Mostly.', 'Crates can be thrown, you know.'] });
       w.npc('knight', 5, 0, 9, 0, { fights: true, roam: 5, say: 'I keep the burrs off the green.' }); w.npc('knight', -9, 0, 13, 2, { fights: true, roam: 5, vary: 4, say: 'Stay behind me if anything bites.' }); w.scatter(2, (x, y, z, n) => w.put('house', x, y, z, n * 2, 1.2, n ? { 0: 'plaster', 1: 'thatch' } : {}), 5); w.put('lamp', -6.5, 0, 3, 0, 1); w.put('lamp', 8, 0, -3.5, 0, 1);
-      w.put('stall', -14, 0, 4, 0.5, 1); w.put('bench', -1, 0, 9, Math.PI, 1); w.put('pipe', 4, 0, 20, 0, 1);
+      w.put('stall', -14, 0, 4, 0.5, 1); w.put('bench', -1, 0, 9, Math.PI, 1); w.staff('villager', -0.5, 0, 9.12, Math.PI, 'seat', { sit: 0.55, say: 'I sit here and watch the pond. It is a living.' }); w.staff('woman', -14.43, 0, 3.21, 0.5, 'work', { say: 'Fruit, pots, sacks. Mind the pots.' }); w.put('pipe', 4, 0, 20, 0, 1);
       // lived in (WORLDS.md): things to collect that lead you on, things that break, open and answer, small animals, and the clutter of a place where people work
       { const [cx, cy, cz] = w.cell(3, 4, 0, 1); w.chest(cx, cy, cz, 0.4, 5); }
       w.coins('line', 0, null, 9, { n: 5, r: 1.4 }); w.coins('ring', -2, null, -1, { n: 8, r: 2.3 }); w.coins('line', 15, 1.25, 0, { n: 5, r: 1.5 }); w.coins('stack', 9.55, null, 10.4, { n: 5 });
@@ -352,7 +362,7 @@ export const WORLDS = {
         44433333333444` });
       w.sky({ material: 'skyline', colorA: [0.5, 0.55, 0.66], colorC: [0.3, 0.36, 0.34] });
       w.water(0, -0.45, -2.5, 60, 55); w.ladder(2, 0, 30.26, 1.8, Math.PI); w.carry('crate', 2.5, 0, 26); w.carry('crate', -2.5, 0, 26.5);
-      w.npc('knight', 2.5, Y0, 9.5, 0.3, { fights: true, say: 'The gate opens for anyone who walks up to it.' }); w.npc('knight', -2.5, Y0, 9.5, -0.3, { fights: true, say: 'Keep clear of the graveyard after dark.' }); w.npc('elder', -5, Y0, 2.5, 2, { roam: 2.5, say: 'The keep has stood empty for a hundred years.' }); w.npc('woman', 4, Y0, 1, 1, { roam: 3, say: 'I only came for water from the well.' });
+      w.staff('knight', 2.5, Y0, 9.5, 0.3, 'guard', { fights: true, say: 'The gate opens for anyone who walks up to it.' }); w.staff('knight', -2.5, Y0, 9.5, -0.3, 'guard', { fights: true, say: 'Keep clear of the graveyard after dark.' }); w.npc('elder', -5, Y0, 2.5, 2, { roam: 2.5, say: 'The keep has stood empty for a hundred years.' }); w.npc('woman', 4, Y0, 1, 1, { roam: 3, say: 'I only came for water from the well.' });
       w.enemy('ghoul', -9, 0, 24, { roam: 4 }); w.enemy('ghost', -12, 0, 21, { roam: 3 }); w.enemy('bat', -6, 0, 20, { roam: 5 }); w.enemy('bones', -10, 0, 17, { roam: 3 }); w.enemy('ogre', -14, 0, 26, { roam: 3 });
       w.scatter(16, (x, y, z, n) => w.put(n % 2 ? 'pine' : 'tree', x, y - 0.05, z, n, 1.6 + (n % 4) * 0.3), 1); w.scatter(6, (x, y, z, n) => w.put(n % 2 ? 'rock' : 'gravestone', x, y, z, n, 1), 2);
       w.scatter(12, (x, y, z) => w.gem(x, y, z), 3); w.scatter(7, (x, y, z, n) => w.enemy(['ghoul', 'spider', 'ghost', 'bat', 'bones'][n % 5], x, y, z, { roam: 4, vary: n + 1 }), 4);
@@ -429,24 +439,26 @@ export const WORLDS = {
         if (sx < 0) P(x, -6, -18, -6, b, a); else P(x, -6, 18, -6, a, b);
       }
       P(-2, -16, -D, -16, HALL, GOLD); P(D, -16, 2, -16, HALL, GOLD); lintel(0, -16, 0, HALL, GOLD);
+      const DIM = (t, f = 1.5) => t.map((c) => c * f); // a ceiling is in shade, so its tint is raised to read as lit from below
+      w.ceiling(-18, -6, -2, 6, 3.4, { tint: DIM(TAN) }); w.ceiling(2, -6, 18, 6, 3.4, { tint: DIM(BLUE) }); w.ceiling(-18, -24, -2, -6, 3.4, { tint: DIM(OLIVE) }); w.ceiling(2, -24, 18, -6, 3.4, { tint: DIM(RUST) }); w.ceiling(-2, -16, 2, 6, 3.4, { tint: DIM(HALL), lights: 4.4 }); w.ceiling(-2, -24, 2, -16, 3.4, { tint: DIM(GOLD), lights: 4 });
       w.flat(0, 0.03, -9, 3.6, 30, 'tread', 1.8); w.flat(0, 0.035, 6, 1.5, 0.8, 'hazard', 0.75); w.flat(0, 0.035, -16, 1.5, 0.8, 'hazard', 0.75);
       for (const z of [0, -12]) for (const x of [-2, 2]) w.flat(x, 0.035, z, 0.8, 1.5, 'hazard', 0.75);
-      for (const z of [3, -3, -9, -14]) w.add(at(box(4.4, 0.25, 0.3, 1.1, 0.25), 0, 3.5, z), 'hazard', { nonsolid: true, ao: [0, 3.6] });
+      for (const z of [3, -3, -9, -14]) w.add(at(box(4.0, 0.25, 0.3, 1.1, 0.25), 0, 3.26, z), 'hazard', { nonsolid: true, ao: [0, 3.6] });
       // doors: the front, barracks, control room and machine hall open as you come; the store needs the switch in the control room, the vault needs a weight on the plate in the machine hall
       w.door(0, 0, 6, 0, 0); w.door(-2, 0, 0, Math.PI / 2, 1); w.door(2, 0, 0, Math.PI / 2, 2); w.door(2, 0, -12, Math.PI / 2, 3); w.door(-2, 0, -12, Math.PI / 2, 4, 'store'); w.door(0, 0, -16, 0, 5, 'vault');
       for (const [x, z, ry, v] of [[-1.5, 6.25, 0, 3], [1.5, 6.25, 0, 0], [-1.78, 1.4, Math.PI / 2, 8], [1.78, 1.4, -Math.PI / 2, 13], [-1.78, -10.6, Math.PI / 2, 1], [1.78, -10.6, -Math.PI / 2, 18], [1.2, -15.78, 0, 5], [-1.78, -4, Math.PI / 2, 2], [1.78, -8, -Math.PI / 2, 7]]) w.fam('wallsign', x, 1.9, z, ry, v);
       w.put('beacon', -1.78, 2.75, -12, Math.PI / 2); w.put('beacon', 0, 2.75, -15.78, 0); w.put('wallvent', 1.78, 2.4, 4, -Math.PI / 2); w.put('wallvent', -1.78, 2.4, -8, Math.PI / 2);
       // barracks (west, front): lockers, desks, a television
       for (let i = 0; i < 9; i++) { const z = 4.6 - i * 0.5, id = w.fam('locker', -17.5, 0, z, Math.PI / 2, i * 5 + (i > 5 ? 1 : 0), 1, i === 3 || i === 7 ? { kind: 'break', rad: 0.4, solid: true } : null); if (i === 3 || i === 7) w.loot(id, -16.6, 0, z, i === 3 ? 3 : 'heart'); }
-      for (const [x, z, ry] of [[-10, 3.5, 0], [-6.5, -3, Math.PI]]) { w.put('desk', x, 0, z, ry); w.put('chair', x, 0, z + (ry ? 0.7 : -0.7), ry); }
+      for (const [x, z, ry] of [[-10, 3.5, 0], [-6.5, -3, Math.PI]]) { w.put('desk', x, 0, z, ry); w.put('chair', x, 0, z + (ry ? 0.7 : -0.7), ry); } // a chair faces its desk, and whoever is posted there is put on the same spot
       w.put('tvset', -10.3, 0.86, 3.5, 0.3, 0.8); w.fam('cabinet', -14, 0, 5.4, Math.PI, 0); w.fam('cabinet', -13.4, 0, 5.4, Math.PI, 1); w.fam('shelf', -9, 0, -5.5, 0, 1);
       w.fam('cardbox', -4, 0, 4.6, 0.3, 2, 1, { kind: 'break', rad: 0.4 }); w.fam('cardbox', -4.9, 0, 4.9, 1.1, 0, 1, { kind: 'break', rad: 0.4 }); w.put('boxstack', -15.5, 0, -4.4, 0.4);
-      w.npc('villager', -12, 0, 0, 1, { roam: 2.5, vary: 3, say: 'Locker 44 and locker 61 have something in them. Hit them.' }); w.coins('line', -8, null, 0.5, { n: 5, r: 1.2, ry: Math.PI / 2 });
+      w.npc('guard', -12, 0, 0, 1, { roam: 2.5, vary: 3, say: 'Locker 44 and locker 61 have something in them. Hit them.' }); w.staff('guard', -10, 0, 2.8, 0, 'seat', { vary: 12 }); w.staff('clerk', -6.5, 0, -2.3, Math.PI, 'desk', { vary: 4 }); w.coins('line', -8, null, 0.5, { n: 5, r: 1.2, ry: Math.PI / 2 });
       // control room (east, front): terminals along the wall, screens above, the switch for the store
       for (let i = 0; i < 6; i++) { w.fam('terminal', 5 + i * 2.1, 0, 5.3, Math.PI, i); w.fam('monitor', 5 + i * 2.1, 2.5, 5.75, Math.PI, i + 2); }
       for (let i = 0; i < 4; i++) w.fam('monitor', 17.75, 1.9, 3.5 - i * 1.6, -Math.PI / 2, i * 3 + 1);
       for (const [x, z] of [[8, 0], [12.5, 0], [8, -3.4], [12.5, -3.4]]) { w.put('desk', x, 0, z, Math.PI); w.put('chair', x, 0, z + 0.75, Math.PI); }
-      w.button(15.5, null, -3.5, 'store'); w.fam('wallsign', 15.5, 1.6, -5.78, 0, 6); w.fam('cabinet', 17.4, 0, -4.8, -Math.PI / 2, 2); w.npc('robot', 10, 0, 2.6, 0, { roam: 2, say: 'STORE DOOR CONTROL IS THE FLOOR SWITCH BY THE ARROW.' });
+      w.button(15.5, null, -3.5, 'store'); w.fam('wallsign', 15.5, 1.6, -5.78, 0, 6); w.fam('cabinet', 17.4, 0, -4.8, -Math.PI / 2, 2); w.npc('clerk', 10.5, 0, 2.2, 0, { roam: 2, vary: 2, say: 'The store door is worked from the floor switch by the arrow.' }); for (const [i, v] of [[0, 1], [2, 5], [3, 8], [5, 11]]) w.staff('worker', 5 + i * 2.1, 0, 4.42, 0, 'work', { vary: v }); for (const [x, z, v] of [[8, 0.75, 6], [12.5, -2.65, 9], [8, -2.65, 14]]) w.staff('clerk', x, 0, z, Math.PI, 'desk', { vary: v });
       w.coins('line', 6, null, 2.8, { n: 6, r: 1.5 });
       // store (west, back): crates in rows, drums, boxes on shelves; one crate you can carry
       for (let i = 0; i < 14; i++) { const cx = -15.5 + (i % 5) * 2.6, cz = -9 - Math.floor(i / 5) * 3.4, up = i % 4 === 1; const id = w.fam('mcrate', cx, 0, cz, (i % 3) * 0.2, i, 1, { kind: 'break', rad: 0.5, solid: true }); if (i % 3 === 0) w.loot(id, cx, 0, cz, i % 2 ? 'heart' : 3); if (up) w.fam('mcrate', cx + 0.95, 0, cz, 0.1, i + 7); }
@@ -456,7 +468,7 @@ export const WORLDS = {
       w.put('tank', 14.5, 0, -20, 0, 1.1); w.put('tank', 14.5, 0, -15.5, 0, 0.9); w.put('gear', 17.4, 2.2, -10, -Math.PI / 2, 1.2); w.put('valve', 6, 0, -23, 0, 1); w.put('girder', 9.5, 0, -18, 0.2, 1);
       w.smoke(6.2, 1.2, -22.6, { rise: 1.6, life: 1.6, every: 0.35 }); w.fire('flamejet', 10.5, null, -22.5, { period: 4 });
       w.button(8, null, -10, 'vault', 'while'); w.fam('wallsign', 8, 1.6, -6.22, Math.PI, 15); w.put('barrier', 5.2, 0, -14.5, Math.PI / 2); w.fam('fueldrum', 4.2, 0, -22.4, 0, 3); w.fam('fueldrum', 4.9, 0, -22.9, 1, 4);
-      w.enemy('robot', 12.5, 0, -19, { roam: 2.5, vary: 5 });
+      w.enemy('robot', 12.5, 0, -19, { roam: 2.5, vary: 5 }); w.staff('worker', 6, 0, -21.9, Math.PI, 'work', { vary: 17, say: 'That machine has gone wrong. Keep it off the plate.' }); w.staff('guard', 0, 0, -14.6, 0, 'guard', { fights: true, vary: 30 });
       // vault
       w.chest(0, 0, -22.6, 0, 8); w.coins('line', 0, null, -19.5, { n: 4, r: 1.1, ry: Math.PI / 2 }); w.put('beacon', -1.78, 2.4, -20, Math.PI / 2); w.put('beacon', 1.78, 2.4, -20, -Math.PI / 2);
       // yard: stacked crates, drums, barriers, a guard post
@@ -466,7 +478,7 @@ export const WORLDS = {
       for (let i = 0; i < 5; i++) w.fam('cardbox', 15 + (i % 3) * 0.8, 0, 24 + Math.floor(i / 3) * 0.8, i, i, 1, { kind: 'break', rad: 0.4 });
       w.put('lamp', -6, 0, 9, 0, 1.2); w.put('lamp', 6, 0, 9, 0, 1.2); w.put('lamp', -20, 0, 24, 0, 1.2); w.put('lamp', 20, 0, 24, 0, 1.2);
       w.sign(2.4, 0, 19.5, -0.4, 'The store is locked from the control room. The vault at the end of the corridor opens only while something heavy sits on the plate in the machine hall.');
-      w.npc('knight', -3, 0, 9.5, 0, { fights: true, roam: 3, say: 'Front door opens by itself. Mind the machines.' }); w.npc('knight', 3, 0, 9.5, 0, { fights: true, roam: 3, vary: 7 });
+      w.staff('guard', -1.6, 0, 7.2, 0, 'guard', { fights: true, vary: 1, say: 'Front door opens by itself. Mind the machines.' }); w.staff('guard', 1.6, 0, 7.2, 0, 'guard', { fights: true, vary: 7 }); w.npc('guard', -12, 0, 16, 1, { fights: true, roam: 6, vary: 21 }); w.npc('guard', 12, 0, 20, 2, { fights: true, roam: 6, vary: 16 }); w.npc('worker', 18, 0, 13, 0, { roam: 3, vary: 3, say: 'Those drums are for the machine hall. Do not kick them.' });
       w.coins('ring', 0, null, 16, { n: 8, r: 2.4 }); w.coins('line', -14, null, 20, { n: 5, r: 1.4 }); w.coins('arc', 14, null, 14, { n: 5, r: 1.4, h: 1.6 });
       w.enemy('robot', -15, 0, 22, { roam: 5, vary: 2 }); w.enemy('beetle', 18, 0, 17, { vary: 3 }); w.enemy('slime', -24, 0, 9, { vary: 4 }); w.spring(24, null, 26); w.prize(-12, null, 12, 3); w.pot(10, null, 26, 1);
     },

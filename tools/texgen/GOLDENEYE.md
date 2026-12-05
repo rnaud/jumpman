@@ -197,10 +197,43 @@ then opening after the switch; the plate setting its flag under the player and u
 rising, the player reaching the chest, the gate falling when the crate is taken off; lockers holding their loot; a
 minute parked with no errors; the four older worlds still load and run.
 
-Limits: the rooms have no ceiling (the camera looks in from above); people are still the cartoon body type, so
-items 7 and 8 (separate head, hat and held item; a realistic body with its own idle and walk) are not started; the
-sign's white parts come out pale yellow and the lamp texture is pinkish; draw calls in the depot are high (about
-800) because each wall plate variant is its own mesh; not measured on a phone.
+### Second pass: people, ceilings, posts
+
+Items 7 and 8, and the gaps the first pass left.
+
+- **A realistic body** (`REAL` in `characters.js`): the Ocarina recipe with an adult's measurements, 7.6 heads tall.
+  Head, hip height, shoulder and hip width are the measured averages above; arm lengths and girths are ordinary
+  anatomy, because the stored arm bones read too short to use. Three people on it: soldier, technician, clerk, 650
+  to 770 triangles each.
+- **Head, hat and held thing picked separately.** `vary(person, seed)` now chooses for a realistic person: hair,
+  facial hair, skin, hair and eye colour; one of 6 hats (beret, peaked cap, hard hat, steel helmet, fur hat, side cap)
+  or none; one of 7 things in the hand (baton, torch, radio, clipboard, wrench, case, mug) or nothing; and a uniform
+  from the job's own list of three or four. Bodies differ less than the cartoon ones do. Twelve soldiers from seeds 1
+  to 12 gave 5 different hats and 4 different hands.
+- **How they move** (`realise` in `anim.js`): the idle is cut to under a third of the cartoon one; a free arm swings
+  about 30 degrees and an arm that carries something under 10; lean goes into the spine instead of tipping the whole
+  body from the feet; the two sides differ by a few percent.
+- **Posts** (`w.staff(name, x, y, z, ry, clip)`): a placed person stays where they work and only looks round at you.
+  Four clips: sit on a chair, sit and type, work at a console, stand guard. A seat higher than the sitter's knees
+  lifts them and lets the feet hang. The depot has 13 people at posts (clerks at desks, technicians at the consoles
+  and the valve, a soldier watching television, three sentries) and 5 walking about; the castle gate has two
+  sentries; the village has a man on the bench and a keeper behind the stall.
+- **Ceilings** (`w.ceiling`): one sheet per room that faces down, with light panels. On foot you are under a lit
+  ceiling; from above the camera looks straight through it, so the overview still shows the rooms.
+- **Families everywhere**: crates, barrels, pots, jars, banners, flags, stall awnings, sacks, gravestones and flower
+  boxes now take a family member by where they stand, in every world, with no change to how they are placed.
+- **Fixed**: the no-entry sign is white, not pale yellow; the signal lamp is red, not pink.
+
+Checked: every animation clip drawn on the soldier; the three people and six poses looked at; in play, the 13
+posted people did not move in 8 s with the player beside them, a sentry turned and spoke when approached, a
+patrolling soldier walked; the vault puzzle still works; 60 s of each of the five worlds with no errors.
+
+Limits: a person is 20 to 40 separate pieces, so the depot now makes about 1,360 draw calls and 21,800 triangles
+(1.5 ms a frame on this Mac; not measured on a phone). Realistic people use the storybook face texture, which is
+large-eyed for the body. Hats and held things can only be chosen by seed or by deep link, not from the viewer's
+menus. The seated pose suits adult proportions; the cartoon villager on the bench sits with his hips sunk a little
+into the seat. The fight between a soldier and an enemy was not watched closely: the enemy was beaten, the strike
+clips were not sampled. The hero is still the cartoon body, two thirds the height of the staff.
 
 ## Not done
 

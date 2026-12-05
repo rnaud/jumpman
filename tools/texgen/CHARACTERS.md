@@ -343,6 +343,13 @@ caterpillar returned after 30 s.
 Limits: fights are not balanced (a village guard can lose to three beasts); a hurt guard does not heal until it is
 beaten and returns; creatures of one side never quarrel; there is no sound.
 
+## Thirteenth pass: a realistic body
+
+Soldier, technician and clerk: the Ocarina recipe at an adult's 7.6 heads, with a hat and a held thing picked apart
+from the head, a near-still idle and a walk whose arm swing depends on what is carried. Measurements, what `vary`
+chooses for them, the four post clips (sit, sit and type, work at a console, stand guard) and the limits are in
+GOLDENEYE.md under "Second pass". Deep links: `#asset=guard&shape=hat:peaked,held:radio`, `#asset=clerk&clip=desk`.
+
 ## Monsters
 
 35 monsters from the two games were measured. They are far smaller than people:

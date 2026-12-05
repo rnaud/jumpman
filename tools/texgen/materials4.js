@@ -126,11 +126,13 @@ const NEW = {
     } },
   tvfront: { label: 'Television front', cat: 'Parts (do not tile)', A: [30, 0.12, 0.3], B: [200, 0.2, 0.75], C: [0, 0, 0.1], tile: false, bevel: 0.6, grain: 0.3,
     make(c) { const s = c.seed; return (u, v, o) => { const e = edge(u, v, 0.08, 0.08, 0.78, 0.92), d = Math.min(u, 1 - u, v, 1 - v); o.m = 0; o.k = 0; o.h = d < 0.04 ? 0.2 : 0.6; o.t = 0.45 - (d < 0.04 ? 0.2 : 0); if (e > 0) { o.h = e < 0.03 ? 0.1 : 0.4; o.m = 1; o.t = e < 0.03 ? 0.1 : 0.25 + hash(Math.floor(u * 48), Math.floor(v * 48), s) * 0.6; } else if (u > 0.82 && (Math.hypot(u - 0.89, v - 0.25) < 0.045 || Math.hypot(u - 0.89, v - 0.45) < 0.045)) { o.h = 1; o.t = 0.7; } else if (u > 0.83 && u < 0.95 && v > 0.6 && v < 0.88 && fract(v * 18) < 0.5) { o.k = 1; o.t = 0.3; } }; } },
-  lamp: { label: 'Signal lamp', cat: 'Parts (do not tile)', A: RED, B: [0, 0, 1], tile: false, bevel: 0.2, grain: 0.2, lum: 1.5,
-    make() { return (u, v, o) => { const r = Math.hypot(u - 0.5, v - 0.5) * 2; o.h = 1 - r; o.t = 0.75 - r * 0.4; o.m = clamp(1 - Math.hypot(u - 0.36, v - 0.34) * 5); }; } },
+  lamp: { label: 'Signal lamp', cat: 'Parts (do not tile)', A: RED, B: [0, 0, 1], tile: false, bevel: 0.2, grain: 0.2, lum: 1,
+    make() { return (u, v, o) => { const r = Math.hypot(u - 0.5, v - 0.5) * 2; o.h = 1 - r; o.t = 0.62 - r * 0.38; o.m = 0.45 * clamp(1 - Math.hypot(u - 0.36, v - 0.34) * 7); }; } },
+  lightpanel: { label: 'Ceiling light panel', cat: 'Parts (do not tile)', A: [48, 0.1, 1], B: DARK, tile: false, bevel: 0.2, grain: 0.1, lum: 1.25,
+    make() { return (u, v, o) => { const e = Math.min(u, v, 1 - u, 1 - v), bar = Math.abs(u - 0.5) < 0.02; o.h = e < 0.08 ? 0.3 : 0.8; o.m = e < 0.07 || bar ? 1 : 0; o.t = e < 0.07 || bar ? 0.4 : 0.82 + 0.12 * Math.cos((v - 0.5) * 6); }; } },
 };
 Object.assign(MATERIALS, NEW);
-MATERIALS.screen.anim = { glow: 1 }; MATERIALS.lamp.anim = { glow: 1 }; MATERIALS.tvfront.anim = { glow: 0.4 };
+MATERIALS.screen.anim = { glow: 1 }; MATERIALS.lamp.anim = { glow: 1 }; MATERIALS.lightpanel.anim = { glow: 1 }; MATERIALS.tvfront.anim = { glow: 0.4 };
 for (const k of ['plate', 'tread', 'drum', 'metalcrate', 'steeldoor', 'lockerfront']) MATERIALS[k].anim = { shine: 0.2 };
 
 // GoldenEye's numbers (GOLDENEYE.md): 256-colour palettes, mid brightness, half the saturation of Mario 64, photographic grain, soft bevels.

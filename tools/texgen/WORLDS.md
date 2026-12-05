@@ -99,7 +99,8 @@ errors. The enemy behaviour run from the eleventh pass gives the same results.
 ## Not done
 
 - No sound beyond beeps; no pick-up animation for chests; a broken thing simply vanishes in a burst of points.
-- People do not use any of it: nobody sits on the bench, tends the fire or chases the hens.
+- People use little of it: one man sits on the village bench, a keeper stands behind the stall and sentries hold
+  the castle gate and the depot (see GOLDENEYE.md, second pass), but nobody tends the fire or chases the hens.
 - Enemies do not break things and are not burned by fire.
 - Buildings in the four outdoor worlds still have no insides. The fifth world, the depot, is a building with rooms
   and working doors (see GOLDENEYE.md, "What was built from this").

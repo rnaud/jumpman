@@ -778,6 +778,7 @@ function stepActors(dt) {
       if (enemy) a.st = 'idle'; // a guard with nobody to fight is one of the townsfolk
       let scare = null, sd = 4.5; if (!enemy) for (const e of actors) if (!e.gone && e.def.kind === 'enemy' && e.st !== 'die' && !(e.B && e.B.gone) && sideOf(e) !== 'none') { const dd = Math.hypot(e.x - a.x, e.z - a.z); if (dd < sd && Math.abs(e.y - a.y) < 2) { sd = dd; scare = e; } }
       if (scare && Math.hypot(a.x - d.x, a.z - d.z) < (d.roam || 0) + 9) { wantYaw = Math.atan2(a.x - scare.x, a.z - scare.z); speed = 3; a.fear = true; a.t = 0; } // townsfolk run from anything that bites
+      else if (d.post) { if (a.fig) a.fig.R.sitH = d.sit || 0; speed = 0; wantYaw = d.ry || 0; if (near && dist < 2.7 && d.say) say = d.say; if (near && d.post === 'guard') wantYaw = Math.atan2(dx, dz); } // someone at a post stays there: seated or working they only look round at you, a sentry turns
       else if (near) { wantYaw = Math.atan2(dx, dz); if (dist < 2.7 && d.say) say = d.say; } // people stop and turn to you
       else if (d.roam) [wantYaw, speed] = wander(a, d, dt, 1.1);
     }
@@ -791,7 +792,7 @@ function stepActors(dt) {
     a.moving += ((speed ? 1 : 0) - a.moving) * Math.min(1, dt * 8); a.phase += speed * dt * 4;
     if (a.fig) { // people talk and watch you; each enemy plays what its behaviour says
       const f = a.fig, c = Math.cos(a.yaw), sn = Math.sin(a.yaw), close = near && dist < 2.7;
-      f.clip = B ? B.clip : a.fear ? (speed ? 'run' : 'scared') : speed ? 'walk' : close && d.say ? 'talk' : 'idle';
+      f.clip = B ? B.clip : a.fear ? (speed ? 'run' : 'scared') : speed ? 'walk' : d.post && !(close && d.say && d.post === 'guard') ? d.post : close && d.say ? 'talk' : 'idle';
       f.inp = { speed, look: near ? new THREE.Vector3(dx * c - dz * sn, dy + 1.0, dx * sn + dz * c) : null, shot: a.shot ? [(a.shot.x - a.x) * c - (a.shot.z - a.z) * sn - a.shot.o[0], a.shot.y - a.y - a.shot.o[1], (a.shot.x - a.x) * sn + (a.shot.z - a.z) * c - a.shot.o[2]] : null };
     }
     if (B && on && !B.gone && foe) { // touching: land on it from above to beat it, unless it is armoured or spiked; anything else hurts

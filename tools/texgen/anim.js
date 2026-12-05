@@ -31,7 +31,7 @@ function ik(a, c, pole, l1, l2) {
 /** Build the skeleton from the joints a figure's builder reports (characters.js), scaled by s. */
 export function makeRig(j, s = 1) {
   if (j.nodes) return makeBeast(j, s);
-  const v = (a) => V(a[0] * s, a[1] * s, a[2] * s), o = { root: V(), hips: v(j.hips), chest: v(j.chest), head: v(j.head), tail: v(j.tail || j.head) }, R = { o, s, H: j.H * s, toon: !!j.toon, stride: j.stride ?? 1, carry: j.carry || {}, arm: {}, leg: {} };
+  const v = (a) => V(a[0] * s, a[1] * s, a[2] * s), o = { root: V(), hips: v(j.hips), chest: v(j.chest), head: v(j.head), tail: v(j.tail || j.head) }, R = { o, s, H: j.H * s, toon: !!j.toon, real: !!j.real, stride: j.stride ?? 1, carry: j.carry || {}, arm: {}, leg: {} };
   o.skirt = o.hips.clone();
   for (const [S] of SIDES) {
     Object.assign(o, { ['arm' + S]: v(j.sh[S]), ['fore' + S]: v(j.el[S]), ['hand' + S]: v(j.wr[S]), ['prop' + S]: v((j.grip && j.grip[S]) || j.wr[S]), ['thigh' + S]: v(j.hip[S]), ['shin' + S]: v(j.kn[S]), ['foot' + S]: v(j.an[S]) });
@@ -95,6 +95,11 @@ const breathe = (p, t, a = 1) => { const b = sin(t * 1.8); p.cx += 0.015 * a * b
 function kneel(p, t, c, asleep) { const b = sin(t * (asleep ? 1.1 : 1.8)); p.hy = c.R.kneelY; p.hz = -0.12; feet(p, 0.02, 0, -0.42, 1.45, 0.05); p.cx = asleep ? 0.3 + 0.03 * b : 0.06 + 0.015 * b; p.nx = asleep ? 0.5 + 0.04 * b : 0; p.nz = asleep ? 0.15 : 0; arms(p, -c.R.mx * 0.5, -0.62, 0.45, 1, 0.8, -0.5, -0.2); if (asleep) p.look = 0; }
 /** The clips. dur 0: loops for ever. fn(p, t, c): fill pose p at time t; c has ph (gait clock, in cycles), R (the rig), show (viewer, not a world). */
 export const CLIPS = {
+  // ---- posts: what people do when they are at work (app.js gives a placed person one of these instead of the idle)
+  seat: { label: 'Sit on a chair', group: 'People', fn(p, t, c) { const G = c.R.leg.R, th = G.l1 / c.R.L, up = max(0, (c.R.sitH || 0) - (c.R.o.hips.y - G.l1)); p.stow = 0; p.hy = -th; p.hz = -th * 0.25; p.hrx = -0.06; feet(p, 0.03, -up / c.R.L, th * 0.82, up ? 0.25 : 0, 0.05); if (up) { p.y = up / c.R.H; p.gr = 0; } /* on a seat higher than the knee the whole figure is lifted and the feet hang */ arms(p, 0.12, -0.72, 0.42, 1, 0.9, -0.2, -0.6); p.cx = 0.05 + 0.012 * sin(t * 1.7); p.ny = 0.12 * sin(t * 0.31) * sin(t * 0.17 + 1); } },
+  desk: { label: 'Sit and type', group: 'People', fn(p, t, c) { CLIPS.seat.fn(p, t, c); const a = (S, f) => arm(p, S, 0.02, -0.5 + 0.025 * sin(t * f), 0.62 + 0.04 * sin(t * f * 0.37 + 1), 1, 0.9, -0.5, -0.3); a('R', 9.1); a('L', 7.3); p.cx = 0.14; p.nx = 0.1 + 0.05 * sin(t * 0.4); p.ny = 0.1 * sin(t * 0.23); p.use = 1; } },
+  work: { label: 'Work at a console', group: 'People', fn(p, t) { breathe(p, t, 0.5); const a = (S, f, o) => arm(p, S, 0.04, -0.42 + 0.04 * sin(t * f + o), 0.66 + 0.05 * sin(t * f * 0.41 + o), 1, 0.9, -0.5, -0.3); a('R', 5.3, 0); a('L', 3.9, 2); p.cx = 0.1; p.nx = -0.04 + 0.05 * sin(t * 0.5); p.ny = 0.25 * tanh(sin(t * 0.33) * 3) * (0.5 + 0.5 * sin(t * 0.11)); p.use = 1; } },
+  guard: { label: 'Stand guard', group: 'People', fn(p, t) { breathe(p, t, 0.6); feet(p, 0.07, 0, 0); p.hy -= 0.012; arm(p, 'L', -0.22, -0.78, -0.24, 1, 0.6, 0.2, -1); p.cx = -0.04; p.ny = 0.5 * tanh(sin(t * 0.21) * 4) * (0.5 + 0.5 * sin(t * 0.13 + 2)); } },
   // ---- standing and moving
   idle: { label: 'Idle (breathing, shifting weight)', group: 'Moving', fn(p, t) { breathe(p, t); const w = tanh(sin(t * 0.45) * 2.2); p.hx = 0.035 * w; p.hrz = 0.035 * w; p.cz = -0.05 * w; p.ny = 0.3 * sin(t * 0.37) * sin(t * 0.23 + 1); p.nz = 0.03 * w; } },
   walk: { label: 'Walk', group: 'Moving', gait: WALK, fn(p, t, c) { gait(p, c, WALK); } },
@@ -196,7 +201,17 @@ function mirror(p) { const q = { ...p }; for (const key of KEYS) { const m = /^(
 export function poseOf(R, name, t, ph, show = true, climb) {
   const clip = CLIPS[name] || CLIPS.idle, p = { ...DEF }, tt = clip.dur ? min(t, clip.dur) : t;
   clip.fn(p, tt, { ph: ph ?? (clip.gait ? (tt * clip.gait.v * clip.gait.duty) / abs(clip.gait.stride) : tt * 0.9), R, show, climb });
+  if (R.real) realise(p, name, clip);
   return clip.one && R.carry.R && !R.carry.L ? mirror(p) : p; // a one-handed gesture is made with the hand that is free
+}
+/** A realistic body moves as GoldenEye's people do (GOLDENEYE.md, Animations): the idle is all but still (no joint over 5 degrees), a free arm swings
+ *  about 30 degrees and one that carries something under 10, speed shows as lean and twist in the spine rather than the whole body tipping from the
+ *  feet, and the two sides are not quite mirror images. */
+function realise(p, name, clip) {
+  if (name === 'idle' || name === 'guard') { for (const key of ['hx', 'hrz', 'cz', 'ny', 'nz', 'cx']) p[key] = DEF[key] + (p[key] - DEF[key]) * 0.3; p.aRs *= 0.4; p.aLs *= 0.4; return; }
+  if (!clip.gait || !clip.gait.arm) return;
+  const lean = p.rx; p.rx = lean * 0.35; p.cx += lean * 0.75; p.nx += lean * 0.35; p.cy *= 1.4; p.hrz *= 0.6;
+  p.aRs *= 0.62; p.aLs *= 0.52; p.fRz *= 1.04; p.fLz *= 0.97;
 }
 /** Advance a figure by dt and place its bones. inp: speed (ground speed, world units a second; omitted on show), look (a point to look at, in the figure's own frame),
  *  raw (no springs or fades: exactly the clip), show (jumps travel), vy (for the tail). Fills st.M (a matrix per bone) and st.sq. */

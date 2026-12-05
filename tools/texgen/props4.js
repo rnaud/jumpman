@@ -38,6 +38,7 @@ Object.assign(ASSETS, {
 const SCREENS = [undefined, [0.95, 0.62, 0.12], [0.3, 0.7, 1]], PAINT = [[0.42, 0.44, 0.48], [0.36, 0.42, 0.36], [0.5, 0.46, 0.38], [0.34, 0.38, 0.48]];
 const CRATES = [undefined, [0.36, 0.38, 0.42], [0.48, 0.42, 0.3]], DRUMS = [undefined, [0.5, 0.2, 0.16], [0.24, 0.36, 0.26], [0.45, 0.45, 0.47], [0.55, 0.45, 0.12]];
 const tint = (spec, c) => (c ? { ...spec, colorA: c } : spec);
+const WOODS = [undefined, [0.5, 0.36, 0.2], [0.68, 0.56, 0.36], [0.36, 0.26, 0.18]], CLAYS = [undefined, [0.82, 0.74, 0.58], [0.3, 0.42, 0.62], [0.42, 0.5, 0.34], [0.5, 0.26, 0.2]], CLOTHS = [undefined, [0.2, 0.3, 0.6], [0.2, 0.45, 0.25], [0.75, 0.6, 0.15], [0.45, 0.2, 0.5]];
 const FAMILY = {
   terminal: (v) => ({ 0: flat(PAINT[v % 4]), 1: pic('consolepanel', { seed: 1 + v }), 2: tint(pic('screen', { seed: 1 + v, kind: v % 4 }), SCREENS[v % 3]) }),
   monitor: (v) => ({ 1: tint(pic('screen', { seed: 11 + v, kind: v % 4 }), SCREENS[v % 3]) }),
@@ -48,8 +49,21 @@ const FAMILY = {
   fueldrum: (v) => ({ 0: tint(pic('drum', { seed: 1 + (v % 6) }), DRUMS[v % 5]) }),
   shelf: (v) => ({ 1: pic('shelfrow', { seed: 1 + (v % 4) }) }),
   sdoor: (v) => ({ 0: pic('steeldoor', { seed: 1 + (v % 6) }) }),
-  wallsign: (v) => ({ 0: pic('signage', { seed: 1 + v, kind: v % 5 }) }),
+  wallsign: (v) => ({ 0: tint(pic('signage', { seed: 1 + v, kind: v % 5 }), v % 5 === 1 ? [0.96, 0.96, 0.93] : undefined) }), // the no-entry sign's bar and ring are white, not the warning yellow
+  // the older worlds' common props: placed without a picture of their own, each takes a member by where it stands (worlds.js put)
+  crate: (v) => ({ 0: tint({ material: 'crate', seed: 1 + (v % 4) }, WOODS[v % 4]) }),
+  barrel: (v) => ({ 0: tint({ material: 'planks', rot: true, seed: 1 + (v % 3) }, WOODS[(v + 1) % 4]), 1: tint({ material: 'metal' }, [undefined, [0.3, 0.3, 0.33], [0.7, 0.55, 0.25]][v % 3]) }),
+  pot: (v) => ({ 0: tint({ material: 'pottery', seed: 1 + (v % 4) }, CLAYS[v % 5]) }),
+  jar: (v) => ({ 0: tint({ material: 'pottery', seed: 5 + (v % 4) }, CLAYS[(v + 2) % 5] || [0.3, 0.42, 0.62]) }),
+  banner: (v) => ({ 1: tint({ material: 'carpet', seed: 1 + (v % 4) }, CLOTHS[v % 5]) }),
+  flagpole: (v) => ({ 1: tint({ material: 'curtain', seed: 1 + (v % 3) }, CLOTHS[(v + 1) % 5]) }),
+  stall: (v) => ({ 1: tint({ material: 'curtain', seed: 1 + (v % 3) }, CLOTHS[(v + 3) % 5]) }),
+  sack: (v) => ({ 0: tint({ material: 'weave', seed: 1 + (v % 3) }, [undefined, [0.7, 0.62, 0.45], [0.5, 0.42, 0.3]][v % 3]) }),
+  gravestone: (v) => ({ 0: { material: 'carved', seed: 1 + (v % 5), ...(v % 3 === 2 ? { overlay: 'moss', overlayAmount: 0.5 } : {}) } }),
+  planter: (v) => ({ 1: { material: 'flowers', seed: 1 + (v % 4) } }),
 };
+/** Props that take a family member by themselves when a world places them without saying which. */
+export const AUTO = new Set(['crate', 'barrel', 'pot', 'jar', 'banner', 'flagpole', 'stall', 'sack', 'gravestone', 'planter']);
 /** Texture overrides for member v of a prop family ({} for props that have none). */
 export const family = (name, v = 0) => (FAMILY[name] ? FAMILY[name](v) : {});
 export const FAMILIES = Object.keys(FAMILY);
