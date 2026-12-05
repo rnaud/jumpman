@@ -20,8 +20,8 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   for (let i = 0; i < argv.length; i++) if (argv[i].startsWith('--')) { const k = argv[i].slice(2), v = argv[i + 1]; if (v === undefined || v.startsWith('--')) a[k] = true; else { a[k] = isNaN(+v) ? (v === 'true' ? true : v === 'false' ? false : v) : +v; i++; } }
   const styles = a.style === 'all' ? Object.keys(STYLES) : [a.style || 'sm64'];
   const mats = !a.material || a.material === 'all' ? Object.keys(MATERIALS) : String(a.material).split(',');
-  const count = a.count || 1, out = a.out || 'texgen-out', seed0 = a.seed || 1, sheet = a.sheet;
-  for (const k of ['style', 'material', 'count', 'out', 'seed', 'sheet']) delete a[k];
+  const count = a.count || 1, out = a.out || 'texgen-out', seed0 = a.seed || 1, sheet = a.sheet, normals = a.normal;
+  for (const k of ['style', 'material', 'count', 'out', 'seed', 'sheet', 'normal']) delete a[k];
   for (const s of styles) if (!STYLES[s]) { console.error(`unknown style ${s}; one of ${Object.keys(STYLES)}`); process.exit(1); }
   for (const m of mats) if (!MATERIALS[m]) { console.error(`unknown material ${m}; one of ${Object.keys(MATERIALS)}`); process.exit(1); }
   fs.mkdirSync(out, { recursive: true });
@@ -30,6 +30,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     const t = generate({ ...a, style, material, seed: seed0 + i });
     const name = `${style}_${material}_${seed0 + i}.png`;
     fs.writeFileSync(path.join(out, name), png(t.width, t.height, t.data));
+    if (normals) fs.writeFileSync(path.join(out, name.replace('.png', '_n.png')), png(t.width, t.height, t.normal));
     manifest.push({ file: name, ...t.meta, tmem: tmemBytes(t.width, t.height, t.meta.format) });
     tiles.push(t);
   }

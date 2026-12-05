@@ -24,6 +24,7 @@
   #swatches { position: absolute; right: 12px; top: 12px; display: flex; flex-direction: column; gap: 8px; align-items: flex-end; }
   #swatches canvas { image-rendering: pixelated; border: 1px solid var(--line); background: repeating-conic-gradient(#444 0 25%, #666 0 50%) 0 0/16px 16px; }
   #info { color: var(--dim); font-size: 12px; margin-top: 6px; min-height: 2.8em; }
+  #hud { position: absolute; left: 12px; bottom: 12px; background: #000a; padding: 6px 10px; border-radius: 4px; font-size: 12px; pointer-events: none; }
   .check { display: flex; gap: 6px; align-items: center; margin: 4px 0; }
 </style>
 <script type="importmap">{ "imports": { "three": "./vendor/three.module.js", "three/addons/": "./vendor/addons/" } }</script>
@@ -51,12 +52,16 @@
   <label>Vertex shading <input id="shade" type="range" min="0" max="1" step="0.05"><output></output></label>
   <div class="check"><input id="lowres" type="checkbox"><span>Render at 320×240</span></div>
   <div class="check"><input id="spin" type="checkbox" checked><span>Turntable</span></div>
+  <div class="check"><input id="animate" type="checkbox" checked><span>Animate (scrolling water and lava, glow)</span></div>
+  <div class="check"><input id="bump" type="checkbox"><span>Normal-map lighting (modern, not N64)</span></div>
+  <div class="row"><button id="explore" style="display:none">Explore on foot</button></div>
   <h2>Export</h2>
-  <div class="row"><button id="savePng">Texture PNG</button><button id="saveGlb">Model GLB</button></div>
+  <div class="row"><button id="savePng">Texture PNG</button><button id="saveNormal">Normal map</button><button id="saveGlb">Model GLB</button></div>
   <div class="row"><button id="savePack">All materials in this look (zip)</button></div>
 </aside>
 <main>
   <canvas id="view"></canvas>
+  <div id="hud" style="display:none">Click the view to capture the mouse · WASD or arrows to move · mouse to look · Shift to run · Space to jump · Esc to release the mouse, Esc again to stop</div>
   <div id="swatches"><canvas id="sw1" width="192" height="192"></canvas><canvas id="sw3" width="192" height="192"></canvas></div>
 </main>
 <script type="module" src="./app.js"></script>

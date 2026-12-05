@@ -31,3 +31,9 @@ formats, the tint to multiply in.
 - `cli.mjs`: batch PNG output.
 - `analysis/`: the scripts behind ANALYSIS.md (need Python with numpy and Pillow).
 - `vendor/`: three.js r187 (MIT).
+
+## Surface behaviour, normal maps and walking
+
+- **Movement, glow and shine.** Materials carry an `anim` hint (`meta.anim`, table in `materials2.js`): `scroll` and `scroll2` (texture slides, optionally with a second copy sliding another way and averaged in), `glow` (drawn at full brightness, ignoring vertex shading) and `shine` (fake camera-following reflection). These are the tricks the N64 games used for water, lava, waterfalls, lit windows and metal. The viewer plays them (Display > Animate); GLB exports carry them as `extras.n64` on each material, for the engine to apply. The exported GLB itself is static.
+- **Normal maps.** Every texture also returns `normal`, built from the same height field (green up). The N64 had none, so this is an optional modern extra: preview with Display > Normal-map lighting, export with the Normal map button, `--normal` in the CLI, or the zip pack (`*_n.png`).
+- **Explore on foot.** Test worlds have an Explore button: WASD or arrows, mouse look (click to capture the mouse, or drag), Shift to run, Space to jump, Esc to stop. Solid meshes block you, see-through cards (vines, bars, grass) do not, and lava sends you back to the start. Keyboard and mouse only: no touch controls.

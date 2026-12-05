@@ -510,7 +510,7 @@ export function generate(opts = {}) {
   const rc = makeRamp(p.colorC ? rgb2hsv(...p.colorC) : mat.C || [0, 0, 0.5], p.colorC ? { ...p, lum: 0.54 } : pa, null);
   const rd = ov ? makeRamp(p.colorD ? rgb2hsv(...p.colorD) : ovd.D, p.colorD ? { ...p, lum: 0.54 } : { ...p, lum: Math.min(0.9, p.lum * (ovd.lum || 1)) }, null) : null;
   // shade at work resolution (light from the top-left, the N64 convention), then box-filter down
-  const out = new Float32Array(W * H * 4), d = SS;
+  const out = new Float32Array(W * H * 4), hs = new Float32Array(W * H), d = SS;
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const i = y * w + x;
     const e = hh[mod(y + d, h) * w + mod(x + d, w)] - hh[mod(y - d, h) * w + mod(x - d, w)];
@@ -524,7 +524,7 @@ export function generate(opts = {}) {
       const k2 = Math.min(63, Math.round(clamp(ot[i] + e * 0.5 * p.bevel) * 63)) * 3, ko = ok[i];
       r = mix(r, rd[k2], ko); g = mix(g, rd[k2 + 1], ko); b = mix(b, rd[k2 + 2], ko);
     }
-    out[j] += r; out[j + 1] += g; out[j + 2] += b; out[j + 3] += aa[i];
+    out[j] += r; out[j + 1] += g; out[j + 2] += b; out[j + 3] += aa[i]; hs[j >> 2] += hh[i];
   }
   const n = SS * SS, data = new Uint8ClampedArray(W * H * 4), hasAlpha = !!(mat.cutout && p.cutout);
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
@@ -575,7 +575,15 @@ export function generate(opts = {}) {
       data[i * 4] = data[i * 4 + 1] = data[i * 4 + 2] = Math.round((q / levels) * 255); data[i * 4 + 3] = out[i * 4 + 3] * 255;
     }
   }
-  return { width: W, height: H, data, meta };
+  // normal map from the same height field (not an N64 feature: for engines with per-pixel lighting). Green = up.
+  const normal = new Uint8ClampedArray(W * H * 4), ks = (2.2 * Math.max(0.4, p.bevel)) / n;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const dx = (hs[y * W + mod(x + 1, W)] - hs[y * W + mod(x - 1, W)]) * ks, dy = (hs[mod(y + 1, H) * W + x] - hs[mod(y - 1, H) * W + x]) * ks;
+    const l = Math.hypot(dx, dy, 1), j = (y * W + x) * 4;
+    normal[j] = (-dx / l * 0.5 + 0.5) * 255; normal[j + 1] = (dy / l * 0.5 + 0.5) * 255; normal[j + 2] = (1 / l * 0.5 + 0.5) * 255; normal[j + 3] = 255;
+  }
+  meta.anim = mat.anim || {};
+  return { width: W, height: H, data, normal, meta };
 }
 
 /** Bytes this texture would take in N64 texture memory (the hardware limit is 4096 per tile). */

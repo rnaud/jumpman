@@ -28,10 +28,11 @@ camera.position.set(5, 3.6, 6.5);
 const controls = new OrbitControls(camera, renderer.domElement); controls.target.set(0, 1.1, 0); controls.enableDamping = true;
 const group = new THREE.Group(); scene.add(group);
 
-const VERT = `attribute vec3 color; varying vec2 vUv; varying vec3 vCol; varying float vDepth;
-void main(){ vUv = uv; vCol = color; vec4 mv = modelViewMatrix * vec4(position, 1.0); vDepth = -mv.z; gl_Position = projectionMatrix * mv; }`;
-const FRAG = `uniform sampler2D map; uniform vec2 size; uniform int mode; uniform vec3 tint; uniform float cut; uniform vec3 fogColor; uniform vec2 fogRange;
-varying vec2 vUv; varying vec3 vCol; varying float vDepth;
+const VERT = `attribute vec3 color; varying vec2 vUv; varying vec3 vCol; varying vec3 vPos;
+void main(){ vUv = uv; vCol = color; vec4 mv = modelViewMatrix * vec4(position, 1.0); vPos = mv.xyz; gl_Position = projectionMatrix * mv; }`;
+const FRAG = `uniform sampler2D map; uniform sampler2D nmap; uniform vec2 size; uniform int mode; uniform vec3 tint; uniform float cut; uniform vec3 fogColor; uniform vec2 fogRange;
+uniform float time; uniform float glow; uniform float shine; uniform float bump; uniform float dual; uniform vec2 scroll; uniform vec2 scroll2;
+varying vec2 vUv; varying vec3 vCol; varying vec3 vPos;
 vec4 threePoint(vec2 uv){ // the N64's cheap bilinear: blends 3 texels instead of 4, which gives the diamond look
   vec2 o = fract(uv * size - 0.5); o -= step(1.0, o.x + o.y);
   vec4 c0 = texture2D(map, uv - o / size);
@@ -39,10 +40,30 @@ vec4 threePoint(vec2 uv){ // the N64's cheap bilinear: blends 3 texels instead o
   vec4 c2 = texture2D(map, uv - vec2(o.x, o.y - sign(o.y)) / size);
   return c0 + abs(o.x) * (c1 - c0) + abs(o.y) * (c2 - c0);
 }
-void main(){ vec4 c = mode == 0 ? threePoint(vUv) : texture2D(map, vUv);
+vec4 samp(vec2 uv){ return mode == 0 ? threePoint(uv) : texture2D(map, uv); }
+void main(){
+  vec2 uv = vUv + scroll * time; // scrolling texture: water, lava, waterfalls
+  vec4 c = samp(uv);
+  if (dual > 0.5) c = mix(c, samp(vUv + scroll2 * time + vec2(0.37, 0.61)), 0.5); // second copy sliding another way
   if (c.a < cut) discard;
-  float f = clamp((vDepth - fogRange.x) / (fogRange.y - fogRange.x), 0.0, 1.0); // N64-style distance fog
-  gl_FragColor = vec4(mix(c.rgb * tint * vCol, fogColor, f), 1.0); }`;
+  vec3 dp1 = dFdx(vPos), dp2 = dFdy(vPos), fn = normalize(cross(dp1, dp2)), n = fn;
+  vec3 L = normalize((viewMatrix * vec4(-0.5, 0.8, 0.35, 0.0)).xyz), light = vCol;
+  if (bump > 0.0) { // modern extra: per-pixel light from the normal map, on top of the vertex shading
+    vec3 t = texture2D(nmap, uv).xyz * 2.0 - 1.0; vec2 d1 = dFdx(vUv), d2 = dFdy(vUv);
+    vec3 p2 = cross(dp2, fn), p1 = cross(fn, dp1), T = p2 * d1.x + p1 * d2.x, B = p2 * d1.y + p1 * d2.y;
+    float inv = inversesqrt(max(max(dot(T, T), dot(B, B)), 1e-12));
+    n = normalize(T * inv * t.x + B * inv * t.y + fn * t.z);
+    light *= clamp(1.0 + (dot(n, L) - dot(fn, L)) * bump, 0.25, 1.9);
+  }
+  light = mix(light, vec3(1.0 + 0.07 * sin(time * 2.3)), glow); // glowing surfaces ignore shading
+  vec3 col = c.rgb * tint * light;
+  if (shine > 0.0) { // fake reflection that moves with the camera
+    vec3 v = normalize(-vPos); float s = pow(max(dot(n, normalize(L + v)), 0.0), 10.0), fr = pow(1.0 - max(dot(n, v), 0.0), 3.0);
+    col += shine * (s * vec3(1.0, 0.97, 0.9) + fr * fogColor * 0.6);
+  }
+  float f = clamp((-vPos.z - fogRange.x) / (fogRange.y - fogRange.x), 0.0, 1.0); // N64-style distance fog
+  gl_FragColor = vec4(mix(col, fogColor, f), 1.0); }`;
+const TIME = { value: 0 }, BUMP = { value: 0 };
 
 // textures that do not tile (doors, windows, capped edges) are clamped, as the games do
 function setWrap(texture, meta) {
@@ -52,22 +73,28 @@ function setWrap(texture, meta) {
 function makeMaterial(i, double) {
   const t = tex[i], d = state.display;
   t.texture.magFilter = t.texture.minFilter = d.filter === 'linear' ? THREE.LinearFilter : THREE.NearestFilter;
-  setWrap(t.texture, t.result.meta);
-  t.texture.needsUpdate = true;
+  setWrap(t.texture, t.result.meta); setWrap(t.ntexture, t.result.meta);
+  t.ntexture.magFilter = t.ntexture.minFilter = d.filter === 'nearest' ? THREE.NearestFilter : THREE.LinearFilter;
+  t.texture.needsUpdate = t.ntexture.needsUpdate = true;
+  const an = t.result.meta.anim;
   return new THREE.ShaderMaterial({
     vertexShader: VERT, fragmentShader: FRAG, side: double ? THREE.DoubleSide : THREE.FrontSide,
     uniforms: { fogColor: { value: new THREE.Color(ASSETS[state.asset].sky ?? SKY) }, fogRange: { value: new THREE.Vector2(...(ASSETS[state.asset].fog || [1e5, 2e5])) }, map: { value: t.texture }, size: { value: new THREE.Vector2(t.result.width, t.result.height) }, mode: { value: d.filter === 'n64' ? 0 : 1 },
-      tint: { value: new THREE.Vector3(...t.result.meta.tint) }, cut: { value: t.result.meta.alpha ? 0.5 : -1 } },
+      tint: { value: new THREE.Vector3(...t.result.meta.tint) }, cut: { value: t.result.meta.alpha ? 0.5 : -1 }, nmap: { value: t.ntexture }, time: TIME, bump: BUMP,
+      glow: { value: an.glow || 0 }, shine: { value: an.shine || 0 }, dual: { value: an.scroll2 ? 1 : 0 }, scroll: { value: new THREE.Vector2(...(an.scroll || [0, 0])) }, scroll2: { value: new THREE.Vector2(...(an.scroll2 || [0, 0])) } },
   });
 }
 
 function regen(i) {
   const r = generate({ ...state.slots[i], style: state.style });
-  const t = tex[i] || (tex[i] = { canvas: document.createElement('canvas') });
+  const t = tex[i] || (tex[i] = { canvas: document.createElement('canvas'), ncanvas: document.createElement('canvas') });
   t.result = r; t.canvas.width = r.width; t.canvas.height = r.height;
   t.canvas.getContext('2d').putImageData(new ImageData(r.data, r.width, r.height), 0, 0);
   if (t.texture) t.texture.dispose();
   t.texture = new THREE.CanvasTexture(t.canvas); t.texture.generateMipmaps = false; t.texture.colorSpace = THREE.NoColorSpace;
+  t.ncanvas.width = r.width; t.ncanvas.height = r.height; t.ncanvas.getContext('2d').putImageData(new ImageData(r.normal, r.width, r.height), 0, 0);
+  if (t.ntexture) t.ntexture.dispose();
+  t.ntexture = new THREE.CanvasTexture(t.ncanvas); t.ntexture.generateMipmaps = false; t.ntexture.colorSpace = THREE.NoColorSpace;
 }
 
 function rebuildScene() {
@@ -80,6 +107,7 @@ function rebuildScene() {
     const key = p.slot + (p.double ? 'd' : ''), mesh = new THREE.Mesh(p.baked ? p.geometry : bake(p.geometry, state.display.shade, bb.min.y, bb.max.y), mats[key] || (mats[key] = makeMaterial(p.slot, !!p.double)));
     mesh.userData = { slot: p.slot, double: !!p.double }; group.add(mesh);
   }
+  walk.solids = group.children.filter((m) => m.material.uniforms.cut.value < 0); // see-through cards do not block walking
 }
 
 function drawSwatches() {
@@ -91,7 +119,8 @@ function drawSwatches() {
     for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) g.drawImage(t.canvas, x * r.width * z, y * r.height * z, r.width * z, r.height * z);
   }
   const m = r.meta, bytes = tmemBytes(r.width, r.height, m.format);
-  $('info').textContent = `${r.width}×${r.height} ${m.format.toUpperCase()}${m.colors ? `, ${m.colors} colours` : ''}: ${bytes} bytes of the N64's 4096-byte texture memory${bytes > 4096 ? ' (too big for real hardware)' : ''}.`;
+  const an = m.anim, beh = [an.scroll && (an.scroll2 ? 'two scrolling layers' : 'scrolls'), an.glow && 'glows (ignores shading)', an.shine && 'shiny'].filter(Boolean).join(', ');
+  $('info').textContent = (beh ? `In game: ${beh}. ` : '') + `${r.width}×${r.height} ${m.format.toUpperCase()}${m.colors ? `, ${m.colors} colours` : ''}: ${bytes} bytes of the N64's 4096-byte texture memory${bytes > 4096 ? ' (too big for real hardware)' : ''}.`;
 }
 
 function refresh(what = 'slot') {
@@ -139,6 +168,8 @@ function syncUI() {
 function setAsset(name) {
   state.asset = name; state.slot = 0;
   const a = ASSETS[name];
+  if (walk.on) setWalk(false);
+  $('explore').style.display = a.world ? '' : 'none';
   if (a.world) { state.style = a.style; const st = STYLES[a.style]; state.display = { filter: st.filter, wrap: st.wrap, shade: st.shade }; $('spin').checked = false; }
   group.rotation.y = 0; renderer.setClearColor(a.sky ?? SKY);
   const [pos, target] = a.view || [[5, 3.6, 6.5], [0, 1.1, 0]]; camera.position.set(...pos); controls.target.set(...target);
@@ -166,18 +197,22 @@ $('resetA').onclick = () => set('colorA', null); $('resetB').onclick = () => set
 for (const k of ['filter', 'wrap']) $(k).onchange = (e) => { state.display[k] = e.target.value; refresh('none'); };
 $('shade').oninput = (e) => { state.display.shade = +e.target.value; e.target.nextElementSibling.textContent = e.target.value; refresh('none'); };
 $('lowres').onchange = resize;
+$('bump').onchange = (e) => { BUMP.value = e.target.checked ? 1 : 0; };
+$('explore').onclick = () => setWalk(!walk.on);
 
 // ---- export
 function download(blob, name) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); }
 const pngBlob = (canvas) => new Promise((res) => canvas.toBlob(res, 'image/png'));
 const texName = (i) => `${state.style}_${state.slots[i].material}_${state.slots[i].seed}`;
 $('savePng').onclick = async () => download(await pngBlob(tex[state.slot].canvas), texName(state.slot) + '.png');
+$('saveNormal').onclick = async () => download(await pngBlob(tex[state.slot].ncanvas), texName(state.slot) + '_n.png');
 $('saveGlb').onclick = () => {
   const out = new THREE.Group();
   const mats = {}, mk = (i, double) => {
     const t = new THREE.CanvasTexture(tex[i].canvas); t.magFilter = THREE.NearestFilter; t.minFilter = THREE.NearestFilter; t.generateMipmaps = false; t.colorSpace = THREE.SRGBColorSpace; t.name = texName(i);
     const m = tex[i].result.meta; setWrap(t, m); t.flipY = false;
-    return new THREE.MeshBasicMaterial({ map: t, vertexColors: true, color: new THREE.Color(...m.tint), alphaTest: m.alpha ? 0.5 : 0, side: double ? THREE.DoubleSide : THREE.FrontSide, name: texName(i) });
+    return new THREE.MeshBasicMaterial({ map: t, vertexColors: true, color: new THREE.Color(...m.tint), alphaTest: m.alpha ? 0.5 : 0, side: double ? THREE.DoubleSide : THREE.FrontSide, name: texName(i),
+      userData: Object.keys(m.anim).length ? { n64: m.anim } : {} }); // scroll / glow / shine hints, written as glTF extras
   };
   group.children.forEach((mesh, n) => {
     const g = mesh.geometry.clone(), uv = g.attributes.uv; for (let i = 0; i < uv.count; i++) uv.setY(i, 1 - uv.getY(i)); // glTF has V pointing down
@@ -206,11 +241,64 @@ $('savePack').onclick = async () => {
     const r = generate({ style: state.style, material, seed }); cv.width = r.width; cv.height = r.height;
     cv.getContext('2d').putImageData(new ImageData(r.data, r.width, r.height), 0, 0);
     const name = `${state.style}_${material}_${seed}.png`;
-    files.push([name, new Uint8Array(await (await pngBlob(cv)).arrayBuffer())]); manifest.push({ file: name, ...r.meta });
+    files.push([name, new Uint8Array(await (await pngBlob(cv)).arrayBuffer())]); manifest.push({ file: name, normal: name.replace('.png', '_n.png'), ...r.meta });
+    cv.getContext('2d').putImageData(new ImageData(r.normal, r.width, r.height), 0, 0);
+    files.push([name.replace('.png', '_n.png'), new Uint8Array(await (await pngBlob(cv)).arrayBuffer())]);
   }
   files.push(['manifest.json', new TextEncoder().encode(JSON.stringify(manifest, null, 1))]);
   download(zip(files), `n64-textures_${state.style}_${seed}.zip`);
 };
+
+// ---- first-person walk mode for the test worlds
+const EYE = 1.05, RADIUS = 0.3, STEP = 0.55;
+const walk = { on: false, feet: new THREE.Vector3(), vy: 0, yaw: 0, pitch: 0, ground: false, keys: new Set(), solids: [], drag: false };
+const ray = new THREE.Raycaster(), DOWN = new THREE.Vector3(0, -1, 0), tmp = new THREE.Vector3(), dir = new THREE.Vector3();
+function cast(x, y, z, d, far) { ray.set(tmp.set(x, y, z), d); ray.near = 0; ray.far = far; return ray.intersectObjects(walk.solids, false)[0]; }
+function lock() { try { renderer.domElement.requestPointerLock()?.catch?.(() => {}); } catch {} } // refused in some embedded views: dragging still looks around
+function spawn() {
+  const a = ASSETS[state.asset], [x, z, yaw] = a.spawn || [0, 0, 0], h = cast(x, 60, z, DOWN, 200);
+  walk.feet.set(x, h ? h.point.y : 0, z); walk.vy = 0; walk.yaw = yaw; walk.pitch = 0;
+}
+function setWalk(on) {
+  walk.on = on; controls.enabled = !on; walk.keys.clear();
+  $('explore').textContent = on ? 'Stop exploring (Esc)' : 'Explore on foot'; $('hud').style.display = on ? '' : 'none';
+  camera.fov = on ? 62 : 45; camera.near = on ? 0.05 : 0.1; camera.updateProjectionMatrix();
+  if (on) { $('spin').checked = false; group.rotation.y = 0; group.updateMatrixWorld(true); document.activeElement?.blur(); spawn(); lock(); }
+  else { if (document.pointerLockElement) document.exitPointerLock(); const [pos, target] = ASSETS[state.asset].view || [[5, 3.6, 6.5], [0, 1.1, 0]]; camera.position.set(...pos); controls.target.set(...target); }
+}
+function stepWalk(dt) {
+  const k = walk.keys, f = (k.has('KeyW') || k.has('ArrowUp') ? 1 : 0) - (k.has('KeyS') || k.has('ArrowDown') ? 1 : 0), s = (k.has('KeyD') ? 1 : 0) - (k.has('KeyA') ? 1 : 0);
+  const turn = (k.has('ArrowLeft') ? 1 : 0) - (k.has('ArrowRight') ? 1 : 0); walk.yaw += turn * 2.2 * dt;
+  const sp = (k.has('ShiftLeft') || k.has('ShiftRight') ? 8.5 : 4.5) / (Math.hypot(f, s) || 1), sn = Math.sin(walk.yaw), cs = Math.cos(walk.yaw);
+  const move = [(-sn * f + cs * s) * sp * dt, (-cs * f - sn * s) * sp * dt], p = walk.feet;
+  for (let ax = 0; ax < 2; ax++) { // one axis at a time, so you slide along walls
+    const d = move[ax]; if (!d) continue;
+    dir.set(ax ? 0 : Math.sign(d), 0, ax ? Math.sign(d) : 0);
+    if (cast(p.x, p.y + STEP, p.z, dir, RADIUS + Math.abs(d)) || cast(p.x, p.y + EYE - 0.1, p.z, dir, RADIUS + Math.abs(d))) continue;
+    if (ax) p.z += d; else p.x += d;
+  }
+  if (walk.ground && k.has('Space')) { walk.vy = 6.5; walk.ground = false; }
+  if (!walk.ground) { walk.vy -= 20 * dt; p.y += walk.vy * dt; }
+  const h = walk.vy <= 0 && cast(p.x, p.y + STEP, p.z, DOWN, STEP + (walk.ground ? 0.3 : 0.02)); // steps up to STEP high, follows slopes down
+  if (h) { p.y = h.point.y; walk.vy = 0; walk.ground = true; } else walk.ground = false;
+  if (h && state.slots[h.object.userData.slot]?.material === 'lava') return spawn(); // lava sends you back to the start
+  if (p.y < -25 || Math.abs(p.x) > 60 || Math.abs(p.z) > 60) spawn();
+  camera.position.set(p.x, p.y + EYE, p.z); camera.rotation.set(walk.pitch, walk.yaw, 0, 'YXZ');
+}
+const cv = renderer.domElement;
+cv.addEventListener('click', () => { if (walk.on && !document.pointerLockElement) lock(); });
+cv.addEventListener('pointerdown', () => { walk.drag = true; }); addEventListener('pointerup', () => { walk.drag = false; });
+addEventListener('pointermove', (e) => { // mouse look; dragging works too when the browser will not capture the mouse
+  if (!walk.on || !(document.pointerLockElement === cv || walk.drag)) return;
+  walk.yaw -= e.movementX * 0.0025; walk.pitch = Math.max(-1.45, Math.min(1.45, walk.pitch - e.movementY * 0.0025));
+});
+addEventListener('keydown', (e) => {
+  if (!walk.on) return;
+  if (e.code === 'Escape' && !document.pointerLockElement) return setWalk(false);
+  walk.keys.add(e.code); if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
+});
+addEventListener('keyup', (e) => walk.keys.delete(e.code));
+addEventListener('blur', () => walk.keys.clear());
 
 // ---- loop
 function resize() {
@@ -220,8 +308,14 @@ function resize() {
   camera.aspect = w / h; camera.updateProjectionMatrix();
 }
 addEventListener('resize', resize);
-renderer.setAnimationLoop(() => { if ($('spin').checked) group.rotation.y += 0.004; controls.update(); renderer.render(scene, camera); });
+let last = performance.now();
+renderer.setAnimationLoop((now) => {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  if ($('animate').checked) TIME.value += dt;
+  if (walk.on) stepWalk(dt); else { if ($('spin').checked) group.rotation.y += 0.004; controls.update(); }
+  renderer.render(scene, camera);
+});
 
 state.display = { filter: 'n64', wrap: 'repeat', shade: STYLES.sm64.shade };
 resize(); setAsset('plane');
-window.__texgen = { state, tex, setAsset, setStyle, refresh, generate, camera, controls, group };
+window.__texgen = { state, tex, setAsset, setStyle, refresh, generate, camera, controls, group, walk, setWalk, stepWalk, TIME, BUMP };

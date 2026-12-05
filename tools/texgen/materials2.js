@@ -374,4 +374,15 @@ const CATS = {
 };
 for (const [cat, keys] of Object.entries(CATS)) for (const k of keys) MATERIALS[k].cat = cat;
 Object.assign(MATERIALS, NEW);
+
+// How a surface behaves in the game, the way the N64 did it: scroll = texture slides (repeats per second),
+// scroll2 = a second copy sliding another way and averaged in, glow = drawn at full brightness whatever the
+// vertex shading says, shine = fake reflection that follows the camera.
+const ANIM = {
+  lava: { scroll: [0.012, 0.02], scroll2: [-0.016, 0.009], glow: 1 }, water: { scroll: [0.03, 0.012], scroll2: [-0.02, 0.025], shine: 0.3 },
+  waterfall: { scroll: [0, 0.7], scroll2: [0.01, 0.45] }, clouds: { scroll: [0.012, 0] }, gradient: { glow: 1 },
+  nightwindows: { glow: 0.85 }, stainedglass: { glow: 0.6 }, crystal: { glow: 0.25, shine: 0.5 },
+  metal: { shine: 0.35 }, panel: { shine: 0.2 }, corrugated: { shine: 0.25 }, ice: { shine: 0.4 }, marble: { shine: 0.15 }, window: { shine: 0.3 },
+};
+for (const [k, v] of Object.entries(ANIM)) MATERIALS[k].anim = v;
 export const CATEGORIES = ['Stone and masonry', 'Ground', 'Nature', 'Wood and woven', 'Metal and tech', 'Fabric and decor', 'Liquids and sky', 'Cutouts', 'Parts (do not tile)'];

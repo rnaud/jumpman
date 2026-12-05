@@ -59,14 +59,14 @@ function world(def) {
     def.build(api);
     return { parts, specs };
   };
-  return { label: def.label, world: true, style: def.style, sky: def.sky, fog: def.fog, view: def.view, get slots() { return this._slots || (this._slots = run(1, 0.5).specs); }, build: (seed, shade) => run(seed, shade).parts };
+  return { label: def.label, world: true, style: def.style, sky: def.sky, fog: def.fog, view: def.view, spawn: def.spawn, get slots() { return this._slots || (this._slots = run(1, 0.5).specs); }, build: (seed, shade) => run(seed, shade).parts };
 }
 
 const subdivide = (pts, n = 4) => pts.flatMap((p, i) => (i === pts.length - 1 ? [p] : Array.from({ length: n }, (_, k) => [p[0] + ((pts[i + 1][0] - p[0]) * k) / n, p[1] + ((pts[i + 1][1] - p[1]) * k) / n])));
 
 export const WORLDS = {
   village: world({
-    label: 'Village green', style: 'sm64', sky: 0x7db4e8, fog: [30, 90], view: [[17, 9, 21], [0, 1, 0]],
+    label: 'Village green', style: 'sm64', sky: 0x7db4e8, fog: [30, 90], view: [[17, 9, 21], [0, 1, 0]], spawn: [2, 6, 0.3],
     build(w) {
       const hf = (x, z) => sstep(9, 20, Math.hypot(x, z)) * (1.5 * Math.sin(x * 0.2 + 1) * Math.cos(z * 0.18) + 0.8 * Math.sin(x * 0.33 + z * 0.27) + 0.7);
       w.terrain(60, 30, hf, 'grass');
@@ -86,7 +86,7 @@ export const WORLDS = {
     },
   }),
   castle: world({
-    label: 'Castle ruins', style: 'oot', sky: 0x9aa7b8, fog: [22, 70], view: [[16, 11, 24], [0, 1.5, -1]],
+    label: 'Castle ruins', style: 'oot', sky: 0x9aa7b8, fog: [22, 70], view: [[16, 11, 24], [0, 1.5, -1]], spawn: [0, 17, 0],
     build(w) {
       const hf = (x, z) => sstep(16, 26, Math.max(Math.abs(x), Math.abs(z))) * (1.2 * Math.sin(x * 0.25) * Math.cos(z * 0.2) + 0.5);
       w.terrain(70, 28, hf, 'grass');
@@ -113,7 +113,7 @@ export const WORLDS = {
     },
   }),
   snow: world({
-    label: 'Snow peak', style: 'bk', sky: 0xa9c4e6, fog: [18, 75], view: [[18, 10, 20], [0, 1.5, 0]],
+    label: 'Snow peak', style: 'bk', sky: 0xa9c4e6, fog: [18, 75], view: [[18, 10, 20], [0, 1.5, 0]], spawn: [0, 11, 0],
     build(w) {
       const flatten = (x, z) => sstep(4, 9, Math.hypot(x - 4, z - 3)) * sstep(3, 7, Math.hypot(x + 7, z + 4));
       const hf = (x, z) => flatten(x, z) * (2.2 * Math.sin(x * 0.16 + 2) * Math.cos(z * 0.2) + 1.2 * Math.sin(x * 0.3 - z * 0.25) + 1.4) + sstep(14, 28, -z) * 5;
@@ -129,14 +129,14 @@ export const WORLDS = {
     },
   }),
   foundry: world({
-    label: 'Lava foundry', style: 'bk', sky: 0x2a1410, fog: [16, 60], view: [[17, 11, 20], [0, 1.5, 0]],
+    label: 'Lava foundry', style: 'bk', sky: 0x2a1410, fog: [16, 60], view: [[17, 11, 20], [0, 1.5, 0]], spawn: [0, 1.5, 0],
     build(w) {
       w.flat(0, 0, 0, 70, 70, 'lava', 3);
       const deck = (x, z, sx, sz, h = 1.2) => { w.add(at(box(sx, h, sz), x, h / 2, z), 'panel'); w.add(at(box(sx + 0.2, 0.25, sz + 0.2), x, h - 0.2, z), 'hazard'); w.add(at(box(sx - 0.3, 0.06, sz - 0.3), x, h + 0.02, z), 'metal', { ao: NO_AO }); };
       deck(0, 0, 8, 8); deck(-11, -2, 6, 6); deck(10.5, 3, 6, 7); deck(0, -11, 7, 5, 2);
       const steel = { 0: 'corrugated', 1: 'metal' };
       w.put('bridge', -6, 0.75, -1, 0, 0.85, steel); w.put('bridge', 5.8, 0.75, 1.5, 0, 0.85, steel);
-      w.put('stairs', 0, 1.2, -6.2, 0, 0.55, { 0: 'metal' });
+      for (let i = 0; i < 4; i++) { const h = 1.2 + 0.2 * (i + 1); w.add(at(box(2.4, h, 1.14), 0, h / 2, -4.56 - i * 1.125), 'metal'); } // steps from the main deck up to the high one
       w.add(at(card(8, 1.1, 4, 1), 0, 1.75, 4), 'lattice', { double: true });
       w.add(at(card(6, 1.1, 3, 1), -11, 1.75, -5), 'grate', { double: true });
       w.add(at(card(7, 1.1, 3.5, 1), 13.5, 1.75, 3, Math.PI / 2), 'lattice', { double: true });
