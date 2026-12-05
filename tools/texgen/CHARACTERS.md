@@ -353,6 +353,9 @@ GOLDENEYE.md under "Second pass". Deep links: `#asset=guard&shape=hat:peaked,hel
 Their faces are one painted 32x64 picture each (`realface`), generated from positions and tones measured on
 GoldenEye's heads: see GOLDENEYE.md, "Third pass: faces". `#asset=guard&shape=face:412,beard:3`.
 
+Chest, waist, limb thickness and arm length were then set from the game's 42 bodies, every figure became one mesh
+with a draw per texture, and the depot got a realistic adult to play (`#hero=agent`): GOLDENEYE.md, "Fourth pass".
+
 ## Monsters
 
 35 monsters from the two games were measured. They are far smaller than people:

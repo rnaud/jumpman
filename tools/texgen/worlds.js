@@ -270,7 +270,7 @@ function world(def) {
     parts.ents = ents; parts.chars = chars; parts.half = half; parts.pools = pools; parts.ladders = ladders;
     return { parts, specs };
   };
-  return { label: def.label, world: true, style: def.style, sky: def.sky, fog: def.fog, view: def.view, spawn: def.spawn, lighting: def.lighting, light: def.light, get slots() { return this._slots || (this._slots = run(1, 0.5).specs); }, build: (seed, shade) => run(seed, shade).parts };
+  return { label: def.label, world: true, style: def.style, sky: def.sky, fog: def.fog, view: def.view, spawn: def.spawn, hero: def.hero, lighting: def.lighting, light: def.light, get slots() { return this._slots || (this._slots = run(1, 0.5).specs); }, build: (seed, shade) => run(seed, shade).parts };
 }
 
 const subdivide = (pts, n = 4) => pts.flatMap((p, i) => (i === pts.length - 1 ? [p] : Array.from({ length: n }, (_, k) => [p[0] + ((pts[i + 1][0] - p[0]) * k) / n, p[1] + ((pts[i + 1][1] - p[1]) * k) / n])));
@@ -406,7 +406,7 @@ export const WORLDS = {
     },
   }),
   depot: world({
-    label: 'Depot (indoors, doors and rooms)', style: 'ge', sky: 0x2a323c, fog: [70, 220], view: [[24, 34, 40], [0, 0, -8]], spawn: [0, 22, 0], texScale: 0.5,
+    label: 'Depot (indoors, doors and rooms)', style: 'ge', hero: 'agent', sky: 0x2a323c, fog: [70, 220], view: [[24, 34, 40], [0, 0, -8]], spawn: [0, 22, 0], texScale: 0.5,
     light: { sun: [1.25, 1.22, 1.15], shade: [0.5, 0.54, 0.64] },
     build(w) {
       w.terraces({ heights: [-1, 0, 4.2], rep: 5, top: 'concrete', cliff: 'concrete', map: `

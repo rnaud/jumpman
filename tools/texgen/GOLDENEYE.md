@@ -202,8 +202,8 @@ minute parked with no errors; the four older worlds still load and run.
 Items 7 and 8, and the gaps the first pass left.
 
 - **A realistic body** (`REAL` in `characters.js`): the Ocarina recipe with an adult's measurements, 7.6 heads tall.
-  Head, hip height, shoulder and hip width are the measured averages above; arm lengths and girths are ordinary
-  anatomy, because the stored arm bones read too short to use. Three people on it: soldier, technician, clerk, 650
+  Head, hip height, shoulder and hip width are the measured averages above; arm lengths and girths were ordinary
+  anatomy at first and were replaced by measured ones in the fourth pass, below. Three people on it: soldier, technician, clerk, 650
   to 770 triangles each.
 - **Head, hat and held thing picked separately.** `vary(person, seed)` now chooses for a realistic person: hair,
   facial hair, skin, hair and eye colour; one of 6 hats (beret, peaked cap, hard hat, steel helmet, fur hat, side cap)
@@ -228,12 +228,12 @@ Checked: every animation clip drawn on the soldier; the three people and six pos
 posted people did not move in 8 s with the player beside them, a sentry turned and spoke when approached, a
 patrolling soldier walked; the vault puzzle still works; 60 s of each of the five worlds with no errors.
 
-Limits: a person is 20 to 40 separate pieces, so the depot now makes about 1,360 draw calls and 21,800 triangles
-(1.5 ms a frame on this Mac; not measured on a phone). Realistic people used the storybook face texture, which was
+Limits: a person is 20 to 40 separate pieces, so the depot then made about 1,360 draw calls and 21,800 triangles
+(1.5 ms a frame on this Mac; not measured on a phone; cut to 885 calls in the fourth pass). Realistic people used the storybook face texture, which was
 large-eyed for the body (replaced in the third pass, below). Hats and held things can only be chosen by seed or by deep link, not from the viewer's
 menus. The seated pose suits adult proportions; the cartoon villager on the bench sits with his hips sunk a little
 into the seat. The fight between a soldier and an enemy was not watched closely: the enemy was beaten, the strike
-clips were not sampled. The hero is still the cartoon body, two thirds the height of the staff.
+clips were not sampled. The hero was still the cartoon body, two thirds the height of the staff (the depot now has a realistic one: fourth pass).
 
 ### Third pass: faces
 
@@ -271,6 +271,60 @@ outer columns of the picture are plain skin and also paint the back of the head,
 behind the ears. The viewer's eye, mouth and facial-hair menus do not apply to these three; face and beard are
 chosen by seed or by deep link (`#asset=guard&shape=face:412,beard:3`). Heads were measured only from the front:
 ears, the side and back textures, and how the 17 covered heads are built were not studied.
+
+### Fourth pass: bodies measured, one mesh per person, someone realistic to play
+
+**Measured** (`analysis/goldeneye_bodies.py`, 42 bodies, medians as fractions of the standing height). The bodies
+are stored with the arms straight out and the legs laid sideways, so each bone's length and each part's thickness
+can be read directly:
+
+| | Game | Ours before | Ours now |
+|---|---|---|---|
+| Upper arm, forearm, hand (length) | 0.118, 0.130, 0.076 | 0.165, 0.145, 0.092 | 0.14, 0.145, 0.08 |
+| Fingertips, arm hanging | 0.437 | 0.40 | 0.435 |
+| Shoulder joint, neck joint, hip joint (height) | 0.76, 0.869, 0.534 | | unchanged |
+| Chest, width by depth | 0.196 by 0.14 | 0.20 by 0.12 | 0.197 by 0.14 |
+| Waist | 0.151 by 0.112 | 0.165 by 0.105 | 0.155 by 0.112 |
+| Upper arm, forearm (thickest) | 0.065 to 0.074, 0.053 to 0.062 | 0.056, 0.046 | 0.066, 0.055 |
+| Elbow, wrist | 0.046 to 0.050, 0.032 to 0.038 | | |
+| Thigh, knee, shin (thickest) | 0.116, 0.086, 0.076 | 0.092, 0.064, 0.058 | 0.104, 0.08, 0.072 |
+| Hand, length by width | 0.076 by 0.054 | 0.092 by 0.064 | 0.08 by 0.056 |
+| Foot, length by width | 0.149 by 0.070 | 0.15 by 0.056 | 0.15 by 0.066 |
+
+The earlier note that the arm bones "read too short" was wrong: the arms really are short, a third of the height
+against the 0.44 of a real adult, with the forearm longer than the upper arm, and the limbs are thick. Our shoulder
+pivot sits higher than the game's joint (0.80 against 0.76), so the arm is a little longer than the game's to put
+the fingertips at the same height. The thigh is kept under the measured 0.116 so the two do not merge.
+
+**One mesh per person.** A figure was one draw call per piece (29 for a soldier). Merging the pieces that share a
+bone and a texture saved almost nothing, because nearly every piece already differs in one or the other. Instead
+the pieces now stay out of the scene and are written each frame, already placed by their bones, into one geometry
+with one group per texture (`batchFigure`, `fillBatch` in `app.js`). Blinking eyes and talking mouths stay separate.
+
+| Draw calls, parked at the start | Before | After |
+|---|---|---|
+| A soldier alone | 29 | 16 |
+| Depot | 1,277 | 885 |
+| Castle | 812 | 560 |
+| Village | 803 | 458 |
+| Snow | 493 | 394 |
+| Foundry | 204 | 120 |
+
+**Someone realistic to play.** A world can name who the player is (`hero:` in `worlds.js`); the depot names a new
+bare-headed, empty-handed adult (`agent`), so the player is the same height and build as the staff. Any world takes
+`#hero=agent` (or `guard`, `worker`, `clerk`), and `#asset=depot&hero=hero` gives the cartoon hero back.
+
+Checked: before and after pictures of the body from the front and the side; sit, type, work and walk on the new
+measurements; all 69 clips posed on the new adult with no piece below the floor; the collision, hole and density
+checks run on the batched figures; 30 s of walking and jumping in each of the five worlds with no errors; in the
+depot as the adult, through the front door and down the corridor, the store switch and the vault plate both work.
+
+Limits: the player's moves are still the cartoon set, so the adult jumps two metres and dives like the cartoon hero.
+In the guard pose one hand sinks 1.5 cm into the deeper chest. Thickness was read as the widest span of each part,
+which includes folds of clothing; hips could not be read reliably and were set by eye between waist and thigh.
+GLB export was changed to write the pieces rather than the batch and was not re-run. The remaining draw calls are
+props (each reacting thing is its own mesh) and one call per texture per person; a single texture sheet per person
+would bring a person to one or two. Frame time was not measured on a phone.
 
 ## Not done
 

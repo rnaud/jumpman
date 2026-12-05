@@ -104,7 +104,8 @@ errors. The enemy behaviour run from the eleventh pass gives the same results.
 - Enemies do not break things and are not burned by fire.
 - Buildings in the four outdoor worlds still have no insides. The fifth world, the depot, is a building with rooms
   and working doors (see GOLDENEYE.md, "What was built from this").
-- The big draw-call count comes from every reacting thing being its own mesh (795 draw calls in the village).
-  Fine on a desktop; not measured on a phone.
+- The big draw-call count comes from every reacting thing being its own mesh (458 draw calls in the village,
+  down from about 800 since each person became one mesh: GOLDENEYE.md, fourth pass). Fine on a desktop; not
+  measured on a phone.
 - A flame jet's timer runs on the wall clock, so it is not exercised by the scripted run beyond "it burns when lit".
 - Scattered props are placed by seed, not by hand: now and then one lands against a tree.

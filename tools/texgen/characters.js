@@ -376,9 +376,10 @@ const wear = (a, kind = 0, b, seed = 1) => ({ material: 'garment', colorA: a, ..
 const armOf = (d, s) => ({ pivot: [s * (d.sw * 0.47 + d.ar * 0.4), d.L + d.T * 0.9, d.sz || 0], anim: swing(s > 0 ? 0 : Math.PI, 0.55) });
 
 /** An adult's measurements as fractions of the height. Head, legs, shoulders and hips are GoldenEye's measured averages (a head is 0.131 of the height,
- *  hips at 0.52, shoulders 0.21 apart, hip joints 0.10 apart); arm lengths and girths are ordinary anatomy, because the game's stored arm bones read too short. */
-const REAL = { real: true, fit: 8, hatSlot: 9, heldSlot: 10, h: 1.78, neck: 0.869, shoulderY: 0.815, shoulderX: 0.106, hipY: 0.52, kneeY: 0.285, chest: [0.2, 0.12], waist: [0.165, 0.105], hips: [0.185, 0.115], headW: 0.094, headD: 0.112, chin: 0.8,
-  arm: [0.056, 0.046], armLen: [0.165, 0.145], hand: [0.064, 0.092], thigh: 0.092, knee: 0.064, shin: 0.058, legX: 0.051, foot: [0.15, 0.056], hair: 'short', curl: 0.45, curlR: 1.3, arms: { lean: 0.1, bend: 0.22, fwd: 0.02 } };
+ *  hips at 0.52, shoulders 0.21 apart, hip joints 0.10 apart). Chest, waist and limb thickness are the medians of its 42 bodies (analysis/goldeneye_bodies.py):
+ *  a deep chest and thick limbs. Its arms are short (0.32 of the height, fingertips at 0.44); ours keep that fingertip height from a slightly higher shoulder. */
+const REAL = { real: true, fit: 8, hatSlot: 9, heldSlot: 10, h: 1.78, neck: 0.869, shoulderY: 0.815, shoulderX: 0.106, hipY: 0.52, kneeY: 0.285, chest: [0.197, 0.14], waist: [0.155, 0.112], hips: [0.175, 0.122], headW: 0.094, headD: 0.112, chin: 0.8,
+  arm: [0.066, 0.055], armLen: [0.14, 0.145], hand: [0.056, 0.08], thigh: 0.104, knee: 0.08, shin: 0.072, legX: 0.051, foot: [0.15, 0.066], hair: 'short', curl: 0.45, curlR: 1.3, arms: { lean: 0.1, bend: 0.22, fwd: 0.02 } };
 /** The 12 texture slots of a realistic person: body, legs, skin, face, hair, shoes, hands, trim, fitting, hat, held thing (dark), held thing (light). */
 const person = (main, second, boots, skin = [0.9, 0.72, 0.56]) => ({ slots: [wear(main), wear(second), tint('skin', skin), { material: 'realface', seed: 1, w: 32, h: 64, colorA: skin, colorC: [0.16, 0.1, 0.05] }, tint('hair', [0.2, 0.12, 0.06]), flat(boots), tint('hand', skin), flat(boots), { material: 'fitting', colorA: [0.75, 0.7, 0.5] }, flat(main.map((x) => x * 0.8)), flat([0.13, 0.13, 0.15]), flat([0.8, 0.8, 0.76])] });
 export const CHARACTERS = {
@@ -426,11 +427,15 @@ export const CHARACTERS = {
     build: folk({ ...REAL, belt: true, hat: 'beret', held: 'baton', hats: ['beret', 'beret', 'peaked', 'steel', 'steel', 'fur', 'forage', 'none'], helds: ['baton', 'baton', 'torch', 'radio', 'none'], hairs: ['short', 'short', 'short', ''],
       palette: [[[0.36, 0.4, 0.28], [0.3, 0.33, 0.24], [0.16, 0.14, 0.12], [0.5, 0.14, 0.12]], [[0.42, 0.42, 0.44], [0.3, 0.3, 0.33], [0.12, 0.12, 0.14]], [[0.2, 0.24, 0.36], [0.16, 0.18, 0.28], [0.1, 0.1, 0.12], [0.16, 0.18, 0.3]], [[0.55, 0.5, 0.36], [0.46, 0.42, 0.3], [0.3, 0.2, 0.12]]] }) },
   worker: { label: 'Technician (realistic, Ocarina recipe)', character: true, ...person([0.25, 0.36, 0.55], [0.25, 0.36, 0.55], [0.2, 0.16, 0.12]),
-    build: folk({ ...REAL, h: 1.72, chest: [0.19, 0.13], waist: [0.17, 0.125], belly: 0.3, buttons: 3, hat: 'hardhat', held: 'wrench', hats: ['hardhat', 'hardhat', 'none', 'none', 'forage'], helds: ['wrench', 'clipboard', 'case', 'mug', 'torch', 'none', 'none'],
+    build: folk({ ...REAL, h: 1.72, chest: [0.2, 0.145], waist: [0.175, 0.13], belly: 0.3, buttons: 3, hat: 'hardhat', held: 'wrench', hats: ['hardhat', 'hardhat', 'none', 'none', 'forage'], helds: ['wrench', 'clipboard', 'case', 'mug', 'torch', 'none', 'none'],
       palette: [[[0.25, 0.36, 0.55], [0.25, 0.36, 0.55], [0.2, 0.16, 0.12], [0.9, 0.7, 0.1]], [[0.8, 0.45, 0.12], [0.3, 0.3, 0.32], [0.14, 0.14, 0.16], [0.9, 0.9, 0.9]], [[0.4, 0.42, 0.4], [0.4, 0.42, 0.4], [0.2, 0.16, 0.12], [0.85, 0.3, 0.1]], [[0.5, 0.2, 0.16], [0.24, 0.24, 0.3], [0.14, 0.12, 0.1], [0.9, 0.7, 0.1]]] }) },
   clerk: { label: 'Clerk in a white coat (realistic, Ocarina recipe)', character: true, ...person([0.86, 0.86, 0.82], [0.26, 0.26, 0.3], [0.12, 0.1, 0.1]),
-    build: folk({ ...REAL, h: 1.7, shoulderX: 0.098, chest: [0.18, 0.115], thigh: 0.08, buttons: 4, hat: 'none', held: 'clipboard', hats: ['none'], helds: ['clipboard', 'clipboard', 'mug', 'case', 'none'], hairs: ['short', 'short', 'bun', 'long', '', 'short'],
+    build: folk({ ...REAL, h: 1.7, shoulderX: 0.098, chest: [0.18, 0.125], thigh: 0.092, buttons: 4, hat: 'none', held: 'clipboard', hats: ['none'], helds: ['clipboard', 'clipboard', 'mug', 'case', 'none'], hairs: ['short', 'short', 'bun', 'long', '', 'short'],
       palette: [[[0.86, 0.86, 0.82], [0.26, 0.26, 0.3], [0.12, 0.1, 0.1]], [[0.8, 0.84, 0.86], [0.34, 0.3, 0.24], [0.2, 0.14, 0.1]], [[0.62, 0.66, 0.6], [0.2, 0.22, 0.26], [0.12, 0.1, 0.1]]] }) },
+  // someone to play as in a realistic world: bare-headed, empty-handed, so the hands are free to carry and to strike
+  agent: { label: 'Visitor in a jacket (realistic, Ocarina recipe)', character: true, side: 'town', ...person([0.3, 0.3, 0.34], [0.42, 0.4, 0.36], [0.14, 0.12, 0.1]),
+    build: folk({ ...REAL, h: 1.76, buttons: 2, hat: 'none', held: 'none', hats: ['none'], helds: ['none'], hairs: ['short', 'short', 'long', ''],
+      palette: [[[0.3, 0.3, 0.34], [0.42, 0.4, 0.36], [0.14, 0.12, 0.1]], [[0.4, 0.26, 0.18], [0.24, 0.26, 0.32], [0.14, 0.1, 0.08]], [[0.2, 0.3, 0.26], [0.36, 0.34, 0.3], [0.12, 0.1, 0.1]]] }) },
   ghoul: { label: 'Ghoul enemy (Ocarina recipe)', character: true, enemy: true, ai: 'stalker', slots: [tint('skin', [0.7, 0.72, 0.62]), wear([0.3, 0.26, 0.2]), tint('skin', [0.7, 0.72, 0.62]), face(2, [0.7, 0.72, 0.62]), tint('hair', [0.2, 0.2, 0.2]), tint('skin', [0.62, 0.64, 0.55]), tint('hand', [0.62, 0.64, 0.55]), tint('skin', [0.6, 0.62, 0.53]), { material: 'fitting', colorA: [0.85, 0.7, 0.25] }],
     // measured from the game's undead: wide flat ribcage on a pinched waist, head hung forward of the chest, stick limbs, long hands
     build: folk({ fit: 8,  h: 1.5, neck: 0.78, shoulderY: 0.74, shoulderX: 0.135, hipY: 0.52, kneeY: 0.27, chest: [0.27, 0.15], waist: [0.14, 0.11], hips: [0.17, 0.13], slouch: 2.6, headW: 0.16, headD: 0.2, chin: 0.5,

@@ -153,6 +153,7 @@ function regen(i) { tex[i] = makeTex(state.slots[i], tex[i]); }
 
 /** Turn built parts into meshes. Parts may carry pos / ry (own position), billboard, anim (swinging limb), shadow, sky. */
 function addMeshes(parts, target, texOf, shade, allLit = false) {
+  const built = new Set();
   const bb = new THREE.Box3(); for (const p of parts) if (!p.sky && !p.shadow) { p.geometry.computeBoundingBox(); bb.union(p.geometry.boundingBox); }
   const mats = {};
   for (const p of parts) {
@@ -177,13 +178,41 @@ function addMeshes(parts, target, texOf, shade, allLit = false) {
     mesh.rotation.order = 'YXZ'; mesh.rotation.y = p.ry || 0;
     if (p.off && !p.shadow) Object.assign(mesh.userData = {}, { off: p.off, base: new THREE.Vector3(...p.pos), bend: p.bend, lag: p.lag, fixed: p.fixed, p0: p.fixed && Float32Array.from(mesh.geometry.attributes.position.array), n0: p.fixed && Float32Array.from(mesh.geometry.attributes.normal.array) });
     mesh.userData = { ...mesh.userData, slot: p.slot, double: !!p.double, shadow: p.shadow, sky: p.sky, billboard: p.billboard, bob: p.bob, anim: p.anim, spin: p.spin, sway: p.sway, tag: p.tag, ent: p.ent, piv: p.piv, ry: p.ry || 0, y0: mesh.position.y, nonsolid: p.nonsolid || p.shadow || p.sky || !!p.pivot };
-    if (p.rigged) { const { bone, fig, w } = p.rigged; Object.assign(mesh.userData, { bone, fig, w, nonsolid: true, p0: w && Float32Array.from(mesh.geometry.attributes.position.array), n0: w && Float32Array.from(mesh.geometry.attributes.normal.array) }); mesh.matrixAutoUpdate = false; mesh.frustumCulled = false; fig.meshes.push(mesh); mesh.userData.ext = extremes(mesh.geometry); }
+    if (p.rigged) { built.add(p.rigged.fig); const { bone, fig, w } = p.rigged; Object.assign(mesh.userData, { bone, fig, w, nonsolid: true, p0: w && Float32Array.from(mesh.geometry.attributes.position.array), n0: w && Float32Array.from(mesh.geometry.attributes.normal.array) }); mesh.matrixAutoUpdate = false; mesh.frustumCulled = false; fig.meshes.push(mesh); mesh.userData.ext = extremes(mesh.geometry); }
     if (p.sky) { mesh.renderOrder = -10; mesh.frustumCulled = false; }
     if (p.shadow) mesh.renderOrder = 5;
     target.add(mesh);
   }
+  for (const fig of built) batchFigure(fig, target);
 }
-function clearGroup(g) { for (const m of g.children) { m.geometry.dispose(); if (m.material !== shadowMaterial) m.material.dispose(); } g.clear(); g.userData.figs = null; }
+/** Draw a figure as one mesh instead of one per piece: the pieces stay as they are (bone, weights, own geometry) but leave the scene, and every frame
+ *  their vertices are written, already placed by their bones, into one shared geometry with one group per texture. A person of 29 pieces becomes about
+ *  12 draws and two buffer uploads. Left as separate meshes: blinking eyes and talking mouths (their texture is swapped per mesh) and tagged pieces. */
+function batchFigure(fig, target) {
+  const ps = fig.meshes.filter((m) => m.parent === target && !m.userData.tag && !m.userData.batched && !m.material.userData.lids && !m.material.userData.mouth && m.geometry.attributes.uv && m.geometry.attributes.color);
+  if (ps.length < 3) return;
+  const mats = [...new Set(ps.map((m) => m.material))]; ps.sort((a, b) => mats.indexOf(a.material) - mats.indexOf(b.material));
+  const n = ps.reduce((t, m) => t + m.geometry.attributes.position.count, 0), P = new Float32Array(n * 3), N = new Float32Array(n * 3), U = new Float32Array(n * 2), C = new Float32Array(n * 3), I = [], g = new THREE.BufferGeometry(); let at = 0, mat = null, g0 = 0;
+  for (const m of ps) { const q = m.geometry, c = q.attributes.position.count;
+    if (m.material !== mat) { if (mat) g.addGroup(g0, I.length - g0, mats.indexOf(mat)); mat = m.material; g0 = I.length; }
+    U.set(q.attributes.uv.array, at * 2); C.set(q.attributes.color.array, at * 3); if (q.index) for (const i of q.index.array) I.push(at + i); else for (let i = 0; i < c; i++) I.push(at + i);
+    m.userData.batched = at; at += c; target.remove(m); }
+  g.addGroup(g0, I.length - g0, mats.indexOf(mat));
+  g.setAttribute('position', new THREE.BufferAttribute(P, 3).setUsage(THREE.DynamicDrawUsage)); g.setAttribute('normal', new THREE.BufferAttribute(N, 3).setUsage(THREE.DynamicDrawUsage)); g.setAttribute('uv', new THREE.BufferAttribute(U, 2)); g.setAttribute('color', new THREE.BufferAttribute(C, 3)); g.setIndex(I);
+  const B = new THREE.Mesh(g, mats), u0 = ps[0].userData; B.matrixAutoUpdate = false; B.frustumCulled = false;
+  B.userData = { slot: u0.slot, double: false, nonsolid: true, ent: u0.ent, piv: u0.piv, ry: 0, y0: 0, bone: fig.R.root, pieces: ps, whole: true };
+  (fig.batches ||= []).push(B); fig.home = target; target.add(B);
+}
+/** Write a figure's pieces into its one mesh, each placed by its bone (the pieces have already been skinned and draped in their own frames). */
+function fillBatch(B, st, base) {
+  const P = B.geometry.attributes.position, N = B.geometry.attributes.normal, p = P.array, nn = N.array;
+  for (const m of B.userData.pieces) { const e = st.M[m.userData.bone].elements, a = m.geometry.attributes.position.array, b = m.geometry.attributes.normal.array;
+    for (let i = 0, o = m.userData.batched * 3; i < a.length; i += 3, o += 3) { const x = a[i], y = a[i + 1], z = a[i + 2], nx = b[i], ny = b[i + 1], nz = b[i + 2];
+      p[o] = e[0] * x + e[4] * y + e[8] * z + e[12]; p[o + 1] = e[1] * x + e[5] * y + e[9] * z + e[13]; p[o + 2] = e[2] * x + e[6] * y + e[10] * z + e[14];
+      nn[o] = e[0] * nx + e[4] * ny + e[8] * nz; nn[o + 1] = e[1] * nx + e[5] * ny + e[9] * nz; nn[o + 2] = e[2] * nx + e[6] * ny + e[10] * nz; } }
+  P.needsUpdate = true; N.needsUpdate = true; B.matrix.copy(base); B.matrixWorldNeedsUpdate = true;
+}
+function clearGroup(g) { for (const m of g.children) { m.geometry.dispose(); for (const q of m.userData.pieces || []) q.geometry.dispose(); for (const x of [].concat(m.material)) if (x !== shadowMaterial) x.dispose(); } g.clear(); g.userData.figs = null; }
 // ---- figures with a skeleton
 const _base = new THREE.Matrix4(), _rel = new THREE.Matrix4(), _sc = new THREE.Vector3();
 /** Move a mesh's shared vertices (a joint ring, the waist of a trunk) part of the way back to the bone above. */
@@ -222,7 +251,8 @@ function poseFigure(fig) {
     let low = st.rest ? 1e9 : 0; for (const m of fig.meshes) { const u = m.userData, e = st.M[u.bone].elements; if (u.bone === 'skirt' || (st.stowed && u.bone.startsWith('prop')) || fig.R.loose?.has(u.bone)) continue; for (const v of u.ext) low = Math.min(low, e[1] * v.x + e[5] * v.y + e[9] * v.z + e[13]); }
     if (low < 0 || (st.rest && low < 1e8)) for (const b of Object.keys(st.M)) st.M[b].elements[13] -= low;
   }
-  for (const m of fig.meshes) { const u = m.userData; m.matrix.multiplyMatrices(_base, st.M[u.bone]); m.matrixWorldNeedsUpdate = true; if (u.bone === 'skirt' && u.p0) drape(m, st.drape || { sy: 1, wide: 1, pts: [], d: 1, rt: 0 }, st.ground && !fig.bind ? st.M.skirt.elements : null, fig.R.H * 0.004); else if (u.w && !fig.R.beast) skin(m, parentRel(fig.R, st, u.bone, _rel)); }
+  for (const m of fig.meshes) { const u = m.userData; m.matrix.multiplyMatrices(_base, st.M[u.bone]); m.matrixWorldNeedsUpdate = true; if (!m.parent && fig.home) m.matrixWorld.multiplyMatrices(fig.home.matrixWorld, m.matrix); /* a piece drawn as part of the whole is not in the scene, but the checks still ask where it is */ if (u.bone === 'skirt' && u.p0) drape(m, st.drape || { sy: 1, wide: 1, pts: [], d: 1, rt: 0 }, st.ground && !fig.bind ? st.M.skirt.elements : null, fig.R.H * 0.004); else if (u.w && !fig.R.beast) skin(m, parentRel(fig.R, st, u.bone, _rel)); }
+  for (const B of fig.batches || []) fillBatch(B, st, _base);
 }
 /** Advance every figure in a group. A figure plays fig.clip with fig.inp (see anim.js update); fig.bind shows it as modelled, unposed. */
 const TALKS = new Set(['talk', 'laugh', 'cheer', 'yawn', 'scared', 'angry']);
@@ -244,7 +274,7 @@ function fold(m, b) {
 }
 function animate(target, walkK, phase) {
   for (const m of target.children) {
-    const u = m.userData;
+    const u = m.userData; if (u.whole) continue;
     if (m.material.userData.mouth) { // the mouth opens and shuts while its owner talks: the open mouth is a second texture, swapped in as the eyelids are
       if (!u.mouthHook) { u.mouthHook = true; m.onBeforeRender = () => { const mat = m.material, f = m.userData.fig, tt = TIME.value * 13 + (f ? (f.x || 0) * 3 + (f.z || 0) : 0), open = f && f.talk && Math.sin(tt) + Math.sin(tt * 0.63) > 0.1; mat.uniforms.map.value = mat.userData.lids[open ? 1 : 0]; mat.uniformsNeedUpdate = true; }; }
     } else if (m.material.userData.lids) m.material.uniforms.map.value = m.material.userData.lids[(TIME.value + (m.parent.id % 5) * 0.7) % 3.4 > 3.26 ? 1 : 0];
@@ -418,7 +448,7 @@ $('saveGlb').onclick = () => {
     return new THREE.MeshBasicMaterial({ map: t, vertexColors: true, color: new THREE.Color(...m.tint), alphaTest: m.alpha ? 0.5 : 0, side: double ? THREE.DoubleSide : THREE.FrontSide, name: texName(i),
       userData: Object.keys(m.anim).length ? { n64: m.anim } : {} }); // scroll / glow / shine hints, written as glTF extras
   };
-  group.children.forEach((mesh, n) => {
+  group.children.flatMap((m) => m.userData.pieces || [m]).forEach((mesh, n) => {
     if (mesh.userData.shadow || mesh.userData.sky) return; // viewer-only helpers
     const g = mesh.geometry.clone(), uv = g.attributes.uv; for (let i = 0; i < uv.count; i++) uv.setY(i, 1 - uv.getY(i)); // glTF has V pointing down
     const { slot, double } = mesh.userData, key = slot + (double ? 'd' : ''), m = new THREE.Mesh(g, mats[key] || (mats[key] = mk(slot, double))); m.name = `${state.asset}_${n}${mesh.userData.billboard ? '_billboard' : ''}`; m.position.copy(mesh.position); m.rotation.set(0, mesh.userData.ry, 0); out.add(m);
@@ -459,11 +489,12 @@ $('savePack').onclick = async () => {
 const EYE = 1.05, RADIUS = 0.3, STEP = 0.55;
 const walk = { on: false, feet: new THREE.Vector3(), vy: 0, yaw: 0, pitch: 0, ground: false, keys: new Set(), solids: [], drag: false, third: true, stick: [0, 0], phase: 0, moving: 0, P: makePlayer(), focus: new THREE.Vector3(), lookT: 9 };
 const avatar = new THREE.Group(), avatarShadow = new THREE.Group(); scene.add(avatar, avatarShadow); avatar.visible = avatarShadow.visible = false;
+const heroName = () => { const n = LINK.get('hero') || ASSETS[state.asset].hero; return CHARACTERS[n] && CHARACTERS[n].build ? n : 'hero'; };
 /** The player's body: the hero character with its own textures in the current look, plus a blob shadow. */
 function buildAvatar() {
   clearGroup(avatar);
-  const c = CHARACTERS.hero, t = restyle(c, state.tweaks.hero).map((sp) => makeTex(sp));
-  addMeshes(c.build(state.slots[0].seed, 0, state.tweaks.hero), avatar, (i) => t[i], state.display.shade, true);
+  const name = heroName(), c = CHARACTERS[name], k = state.tweaks[name], t = restyle(c, k).map((sp) => makeTex(sp)); // a world may name who you play (the depot: a realistic adult); #hero=name overrides it
+  addMeshes(c.build(state.slots[0].seed, 0, k), avatar, (i) => t[i], state.display.shade, true);
   clearGroup(avatarShadow); addMeshes([{ shadow: true, geometry: blobShadow(0, 0, 0, 0.42) }], avatarShadow);
 }
 const ray = new THREE.Raycaster(), DOWN = new THREE.Vector3(0, -1, 0), tmp = new THREE.Vector3(), dir = new THREE.Vector3();
@@ -998,4 +1029,4 @@ window.__texgen = { renderer, scene, sheet, state, tex, setAsset, setStyle, refr
     return report;
   },
   setPose, sampleTimes, CLIPS, figs: () => [...(group.userData.figs || [])],
-  measure: () => measure(group.children.filter((m) => !m.userData.shadow && !m.userData.sky).map((m) => ({ geometry: m.geometry, size: [tex[m.userData.slot].result.width, tex[m.userData.slot].result.height], alpha: tex[m.userData.slot].result.meta.alpha }))) };
+  measure: () => measure(group.children.flatMap((m) => m.userData.pieces || [m]).filter((m) => !m.userData.shadow && !m.userData.sky).map((m) => ({ geometry: m.geometry, size: [tex[m.userData.slot].result.width, tex[m.userData.slot].result.height], alpha: tex[m.userData.slot].result.meta.alpha }))) };
