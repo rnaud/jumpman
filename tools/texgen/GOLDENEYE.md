@@ -4,7 +4,9 @@ Measured from a local copy of the US cartridge with `analysis/goldeneye.py`. Not
 the script reads your own ROM, writes decoded textures and statistics to a work directory outside the repository,
 and prints every number below in about six seconds:
 
-    python analysis/goldeneye.py <rom> <work dir> --sheets
+    python analysis/goldeneye.py <rom> <work dir> --sheets      # textures, counts, placement
+    python analysis/goldeneye_models.py <rom> <work dir>        # every model rebuilt and drawn, posed by the idle clip
+    python analysis/goldeneye_models.py <rom> <work dir> NAME   # one model as OBJ with its textures
 
 The other three documents (ANALYSIS.md, GEOMETRY.md, WORLDS.md) describe cartoon platformers. GoldenEye is the
 opposite pole of the same console: photo-sourced, grey, interior, and dressed with furniture instead of collectables.
@@ -46,14 +48,14 @@ opposite pole of the same console: photo-sourced, grey, interior, and dressed wi
 | | Count | Triangles: 10th percentile / median / 90th / largest | Textures per model (median) |
 |---|---|---|---|
 | Props | 340 | 12 / 30 / 168 / 1,018 | 3 |
-| People (bodies and heads) | 80 | 59 / 345 / 686 / 1,355 | 11 |
+| People (bodies and heads), every level of detail in the file | 80 | 59 / 345 / 686 / 1,355 | 11 |
 | Guns (first-person) | 92 | 22 / 191 / 621 / 1,373 | 5 |
 
 - **A prop is a textured box.** 70% of props are 50 triangles or fewer and a fifth are 12 or fewer (a crate, a
   monitor, a filing cabinet, a desk is 8). The photo texture does the work the geometry does in Mario or Banjo.
   Only 29 props exceed 200 triangles (vehicles, a helicopter, a satellite dish).
-- **A person is a body of 330 triangles or more (median 476) plus a head of 50 to 220**, in rigid pieces (15 in
-  the one file read by hand), with 14 small
+- **A person is a body of 320 to 610 triangles (median 378 at full detail) plus a head of 50 to 213 (median 59)**,
+  in 15 rigid pieces on 15 joints, with 14 small
   textures on the body and 4 on the head (a face photo front, side and back). Heads and bodies are separate
   models mixed at load: 43 bodies and 37 heads give the game its crowd. That is the same idea as `vary()` here,
   done with swaps instead of a seed.
@@ -90,6 +92,63 @@ per level.
 - **Guards are 14% of placements**, twice Mario 64's share of enemies and three times Ocarina's, and each one is a
   body, a head, a hat and a gun picked separately.
 
+## Models, rebuilt
+
+506 of 512 model files were rebuilt from their node trees (three guns have no header entry, one prop has no
+triangles, two more were not accounted for) and drawn with their textures; people are posed with the game's own idle clip.
+
+- **One skeleton for everyone.** 42 of the 43 bodies use the same 15 joints: pelvis, spine, head, and three bones per
+  limb. Bones run along their local X axis and the mesh for each bone hangs under its joint, so a body is 15 rigid
+  lumps. Where two lumps meet (shoulder, elbow, hip, knee) a few vertices are bound to an extra matrix rotated
+  half-way between the two bones, which is the whole of the game's skinning.
+- **Real proportions.** A body is 1,615 units tall without the head (1,430 to 2,140) and a head 243: about seven
+  and a half heads tall, against two to three heads for Mario or Banjo. Thigh 417, shin 477, upper arm about 210,
+  forearm 240, shoulders 395 apart, hips 190 apart.
+- **Two levels of detail per limb**, switched at one fixed distance. The far version of a limb is 10 to 14
+  vertices, a box.
+- **Variants are texture swaps.** 102 of the 339 props belong to 32 families that share one mesh and change the
+  picture: six bridge consoles, six oil drums, five ammunition crates, four metal crates, four steel doors, four
+  roller doors. 60 props are doors. Only 2% of all triangles are untextured.
+- **Furniture is sized to the body**: a desk is 0.58 of a body high and 0.9 wide, a chair seat-and-back 0.63, a
+  crate 0.52 cubed, a locker 1.08, a door 1.3 by 0.54, a console 0.98, an oil drum 0.82. (Sizes are the stored
+  mesh; a per-prop scale in the game table was not applied.)
+
+## Animations
+
+All 183 slots decoded: 170 clips, 13 empty. Every clip drives the same 15 joints with three angles each at 12 bits
+(544 bits a frame, 68 bytes), plus a separate small stream for the root: forward, sideways, height and turn.
+21,767 frames in 1.48 MB.
+
+| | |
+|---|---|
+| Clip length | 17 to 605 frames, median 100 |
+| Marked as looping | 27 of 170 |
+| Walk cycle | 37 frames, 47 units a frame: 1.95 leg lengths per cycle |
+| Run cycle | 24 frames, 117 units a frame: 3.2 leg lengths per cycle |
+| Sprint cycle | 19 frames, 176 units a frame: 3.7 leg lengths per cycle |
+
+Joint travel within a clip, in degrees (largest of the three angles):
+
+| | Thigh | Shin | Foot | Pelvis | Spine | Head | Upper arm | Forearm |
+|---|---|---|---|---|---|---|---|---|
+| Idle (armed, 163 frames) | 0 | 1 to 2 | 0 to 3 | 2 | 2 | 4 | 0 to 5 | 0 to 2 |
+| Walk, armed | 41 to 44 | 75 | 30 | 15 | 23 | 11 | 4 to 8 | 3 |
+| Walk, unarmed | 42 | 74 to 82 | 28 | 14 | 25 | 12 | 26 to 36 | 10 to 27 |
+| Run | 45 to 55 | 93 to 102 | 33 to 39 | 24 | 52 | 35 | 18 | 6 to 28 |
+| Sprint | 67 to 78 | 103 | 22 to 29 | 23 | 61 | 46 | 28 to 33 | 9 to 14 |
+| Median over all 170 clips | 44 | 73 | 35 | 39 | 37 | 53 | 73 | 43 |
+
+- **The idle is nearly still**: no joint moves more than 5 degrees in 163 frames. Life comes from the long list of
+  one-off clips (170 of them, median 100 frames), not from a
+  busy idle. The procedural idles here move far more.
+- **Speed is carried by the spine and the shin, not the thigh.** From walk to sprint the thigh swing grows from 42
+  to 72 degrees, but the spine goes from 23 to 61 and the cycle shortens from 37 to 19 frames.
+- **Holding something changes the walk.** Armed, the arms move 4 to 8 degrees; unarmed, 26 to 36. One flag on the
+  person (carrying or not) should switch the arm swing.
+- **Left and right are not mirror images.** The walk, run and sprint cycles differ between sides by up to 20%, because the clips were
+  recorded from a person. A small fixed asymmetry would make the generated cycles look less mechanical.
+- Clips are mirrored at run time by swapping the left and right channels of each joint, which doubles the set.
+
 ## What this means for the generator
 
 Already in line: variants from separate parts (`vary`), props that answer the player, a small kit per world.
@@ -107,17 +166,23 @@ Worth adding, in order of effect for the cost:
    the dozen, each breakable.
 6. **Doors as gates**: a door prop tied to the existing flag and button system, placed 15 to 25 per indoor world.
 7. **Separate head, hat and held item per person**, each picked on its own, for crowds of guards.
+8. **A realistic body type** at seven and a half heads beside the two-to-three-head figures, on the same 15-joint
+   layout, with a near-still idle, arm swing that depends on what is carried, and spine lean that grows with speed.
+9. **Prop families by texture swap**: one mesh, four to six pictures, as `vary()` does for characters.
 
 ## Not done
 
-- **Animations were not extracted.** The animation data is on the cartridge in a bit-packed format whose table
-  could not be located by inspection, so there are no numbers on clip counts, lengths or joint motion.
-- Models were measured by walking their display lists (triangles, vertices, textures). The joint tree, levels of
-  detail and sizes in metres were not decoded, so the triangle counts for people include every level of detail
-  stored in the file, and no model was rebuilt for viewing.
+- Heads are not attached to bodies in the drawings (the body has a placeholder node for the head, and the game
+  picks the pair at load). The root turn and height of a clip are decoded but not applied when drawing a pose.
+- The 13 empty animation slots, the vehicle clips and the facial textures swapped at run time were not looked at.
+  Only a few clips are identified by name (idle, walk, run, sprint and their unarmed versions); the rest are
+  numbered. The playback rate was not established, so lengths are in frames.
+- Two textures of 2,700 do not decode; three gun models have no header entry in the table that was searched.
 - Level triangle counts come from classifying the compressed room blocks by their last command; a level whose
-  rooms use a different layout would be under-counted (the multiplayer-only maps are not in the table).
+  rooms use a different layout would be under-counted (the multiplayer-only maps are not in the table). Room
+  geometry was counted, not rebuilt.
 - Texel density and texture repeats per polygon (measured for the other games) need the room vertex data paired
   with its display lists, which was not done.
 - The repository linked as the starting point is a recompilation of the Xbox 360 edition of the game. It contains
-  no asset exporter and cannot read the N64 cartridge, so nothing here comes from it.
+  no asset exporter and cannot read the N64 cartridge, so nothing here comes from it. Formats were taken from the
+  public N64 decompilation's source, read online.
