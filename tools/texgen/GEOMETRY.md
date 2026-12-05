@@ -71,7 +71,6 @@ level geometry use the level's coarse density.
 - Cutout textures (fences, foliage, grates) cover under 1% of area against 4–11%.
 - Triangles are a third the size of SM64's and OoT's, about BK's size.
 - Texture repeats per triangle are low for the SM64 look (1.3 against 5): its floors are larger quads.
-- A capped cliff texture (grass or snow edge) on a wall taller than one repeat smears its bottom row downwards.
 - MK64 has no placed-object data in the export, and SM64 vertex colours are white there because it lights with
   normals, so those two cells are not measurements of art direction.
 - The player-height conversion assumes the export's shared collision scale (160 units per PH); SM64 models are

@@ -18,6 +18,16 @@ export function box(w, h, d, ru = UNIT, rv = ru) {
   }
   return g;
 }
+/** Re-map UVs from position, so pieces that touch share one continuous pattern (steps, stacked blocks).
+ *  ru, rv: units per repeat across and up; rd: units per repeat on top faces, front to back. */
+export function mapWorld(g, ru = UNIT, rv = ru, rd = ru) {
+  const p = g.attributes.position, n = g.attributes.normal, uv = g.attributes.uv;
+  for (let i = 0; i < uv.count; i++) {
+    const ax = Math.abs(n.getX(i)), ay = Math.abs(n.getY(i));
+    if (ay > 0.5) uv.setXY(i, p.getX(i) / ru, -p.getZ(i) / rd); else if (ax > 0.5) uv.setXY(i, p.getZ(i) / ru, p.getY(i) / rv); else uv.setXY(i, p.getX(i) / ru, p.getY(i) / rv);
+  }
+  return g;
+}
 /** Cylinder / cone. ur, vr: repeats around and along the side. Caps tile at UNIT like everything else. */
 export function cyl(rt, rb, h, seg, ur, vr, open = false) {
   const g = new THREE.CylinderGeometry(rt, rb, h, seg, 1, open).toNonIndexed(), uv = g.attributes.uv, n = g.attributes.normal, p = g.attributes.position;
@@ -75,7 +85,8 @@ export const ASSETS = {
     { slot: 1, geometry: at(box(0.8, 3, 0.8), -2.9, 1.5, 0) }, { slot: 1, geometry: at(box(0.8, 3, 0.8), 2.9, 1.5, 0) }] },
   cliff: { label: 'Cliff with grass cap', slots: [{ material: 'rock', overlay: 'grasstop', overlayAmount: 0.45 }, 'grass', 'rock'], build: () => [
     { slot: 0, geometry: at(box(6, 2, 2, 2, 2), 0, 1, 0) }, { slot: 1, geometry: at(box(6.02, 0.06, 2.02), 0, 2.02, 0) }, { slot: 2, geometry: at(box(6.02, 0.06, 2.02), 0, -0.02, 0) }] },
-  stairs: { label: 'Stairs', slots: ['blocks'], build: () => [0, 1, 2, 3, 4].map((i) => ({ slot: 0, geometry: at(box(2.4, 0.3 * (i + 1), 0.5), 0, 0.15 * (i + 1), 1 - 0.5 * i) })) },
+  stairs: { label: 'Stairs', slots: ['blocks'], // one course of blocks per step: risers and treads each show exactly one row, and the sides line up with them
+    build: () => [0, 1, 2, 3, 4].map((i) => ({ slot: 0, geometry: mapWorld(at(box(2.4, 0.3 * (i + 1), 0.5), 0, 0.15 * (i + 1), 1 - 0.5 * i), 1.2, 0.6, 1) })) },
   crate: { label: 'Crate', slots: ['crate'], build: () => [{ slot: 0, geometry: at(box(1.5, 1.5, 1.5, 1.5), 0, 0.75, 0) }] },
   barrel: { label: 'Barrel', slots: [{ material: 'planks', rot: true }, 'metal'], build: () => [
     { slot: 0, geometry: at(cyl(0.55, 0.7, 0.8, 10, 4, 0.8), 0, 1.2, 0) }, { slot: 0, geometry: at(cyl(0.7, 0.55, 0.8, 10, 4, 0.8), 0, 0.4, 0) },

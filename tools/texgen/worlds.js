@@ -58,9 +58,18 @@ function world(def) {
             const inside = i + di >= 0 && j + dj >= 0 && i + di < N && j + dj < N; if (!inside) continue; // no wall at the edge of the world
             const o = H(i + di, j + dj), lo = o ? [o[oa], o[ob]] : [base, base];
             if (!(h[a] > lo[0] + 0.01 || h[b] > lo[1] + 0.01) || h[a] < lo[0] - 0.01 || h[b] < lo[1] - 0.01) continue;
-            const pa = q[a], pb = q[b], cs = pick(cliff, l), w = bin(cs), capped = !tiles(cs), topY = Math.max(h[a], h[b]), v = [[pa[0], h[a], pa[2]], [pb[0], h[b], pb[2]], [pb[0], lo[1], pb[2]], [pa[0], lo[0], pa[2]]];
-            const nx = (v[3][1] - v[0][1]) * (v[1][2] - v[0][2]), nz = -(v[3][1] - v[0][1]) * (v[1][0] - v[0][0]), flip = nx * di + nz * dj > 0; // face the lower side
-            for (const c of flip ? [0, 2, 1, 0, 3, 2] : [0, 1, 2, 0, 2, 3]) { w.P.push(...v[c]); w.U.push((v[c][0] + v[c][2]) / rep, capped ? 1 - (topY - v[c][1]) / rep : v[c][1] / rep); w.K.push(c < 2 ? 1 : 1 - shade * 0.6); } // dark at the base
+            const pa = q[a], pb = q[b], cs = pick(cliff, l), capped = !tiles(cs), top = [h[a], h[b]], ends = [pa, pb];
+            const nx = (pb[2] - pa[2]), nz = -(pb[0] - pa[0]), flip = nx * di + nz * dj < 0; // face the lower side
+            // a capped texture (grass or snow edge) is one band that follows the top edge, slopes included; anything below it is the plain material
+            const band = (spec, y1, y0, vOf) => {
+              if (y1[0] - y0[0] < 0.01 && y1[1] - y0[1] < 0.01) return;
+              const w = bin(spec), v = [[0, y1[0]], [1, y1[1]], [1, y0[1]], [0, y0[0]]];
+              for (const c of flip ? [0, 2, 1, 0, 3, 2] : [0, 1, 2, 0, 2, 3]) { const [e, y] = v[c], pt = ends[e]; w.P.push(pt[0], y, pt[2]); w.U.push((pt[0] + pt[2]) / rep, vOf(e, y)); w.K.push(1 - shade * 0.6 * Math.min(1, (top[e] - y) / Math.max(0.01, top[e] - lo[e]))); } // dark at the base
+            };
+            if (capped) {
+              const mid = [Math.max(lo[0], top[0] - rep), Math.max(lo[1], top[1] - rep)];
+              band(cs, top, mid, (e, y) => 1 - (top[e] - y) / rep); band(typeof cs === 'string' ? cs : { material: cs.material }, mid, lo, (e, y) => y / rep);
+            } else band(cs, top, lo, (e, y) => y / rep);
           }
         }
         for (const [slot, b] of Object.entries(bins)) {
