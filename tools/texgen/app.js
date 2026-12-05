@@ -34,13 +34,19 @@ const VERT = `attribute vec3 color; varying vec2 vUv; varying vec3 vCol; varying
 #ifdef USE_BLEND
 attribute float mixk; varying float vMix;
 #endif
-void main(){ vUv = uv; vCol = color; vec4 mv = modelViewMatrix * vec4(position, 1.0); vPos = mv.xyz; gl_Position = projectionMatrix * mv;
+uniform float lit; uniform float twoSided; uniform vec3 ambient; uniform vec3 sun; uniform vec3 lightDir;
+void main(){ vUv = uv; vCol = color;
+  if (lit > 0.5) { // lit at run time per vertex, the way the games light characters (and Mario 64 lights everything)
+    float d = dot(normalize(normalMatrix * normal), lightDir); vCol = ambient + (sun - ambient) * (twoSided > 0.5 ? abs(d) : max(d, 0.0));
+  }
+  vec4 mv = modelViewMatrix * vec4(position, 1.0); vPos = mv.xyz; gl_Position = projectionMatrix * mv;
 #ifdef USE_BLEND
   vMix = mixk;
 #endif
 }`;
 const FRAG = `uniform sampler2D map; uniform sampler2D nmap; uniform vec2 size; uniform int mode; uniform vec3 tint; uniform float cut; uniform vec3 fogColor; uniform vec2 fogRange;
-uniform float time; uniform float glow; uniform float shine; uniform float bump; uniform float lamp; uniform float dual; uniform vec2 scroll; uniform vec2 scroll2;
+uniform float time; uniform float glow; uniform float shine; uniform float bump; uniform float lamp; uniform float dual; uniform vec2 scroll; uniform vec2 scroll2; uniform float vi;
+float bayer(vec2 p){ float m[16] = float[16](0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0); return m[int(mod(p.x, 4.0)) + int(mod(p.y, 4.0)) * 4] / 16.0; }
 varying vec2 vUv; varying vec3 vCol; varying vec3 vPos;
 #ifdef USE_BLEND
 uniform sampler2D map2; uniform vec2 size2; uniform vec3 tint2; varying float vMix;
@@ -82,8 +88,12 @@ void main(){
     col += shine * (s * vec3(1.0, 0.97, 0.9) + fr * fogColor * 0.6);
   }
   float f = clamp((-vPos.z - fogRange.x) / (fogRange.y - fogRange.x), 0.0, 1.0); // N64-style distance fog
-  gl_FragColor = vec4(mix(col, fogColor, f), 1.0); }`;
-const TIME = { value: 0 }, BUMP = { value: 0 }, LAMP = { value: 0 };
+  col = mix(col, fogColor, f);
+  if (vi > 0.5) col = floor(col * 31.0 + bayer(gl_FragCoord.xy)) / 31.0; // the N64 frame buffer: 5 bits per channel, dithered
+  gl_FragColor = vec4(col, 1.0); }`;
+const TIME = { value: 0 }, BUMP = { value: 0 }, LAMP = { value: 0 }, VI = { value: 0 };
+// two lights: Mario 64's, fixed to the camera (upper right, behind the viewer), and a sun fixed to the world
+const LIGHT_CAM = { value: new THREE.Vector3(1, 1, 1).normalize() }, LIGHT_SUN = { value: new THREE.Vector3() }, SUN_WORLD = new THREE.Vector3(-0.5, 0.8, 0.35).normalize();
 // blob shadows: a disc whose vertex colours darken whatever is behind it
 const shadowMaterial = new THREE.ShaderMaterial({ transparent: true, depthWrite: false, blending: THREE.CustomBlending, blendSrc: THREE.ZeroFactor, blendDst: THREE.SrcColorFactor, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
   vertexShader: 'attribute vec3 color; varying vec3 vCol; void main(){ vCol = color; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }', fragmentShader: 'varying vec3 vCol; void main(){ gl_FragColor = vec4(vCol, 1.0); }' });
@@ -93,7 +103,7 @@ function setWrap(texture, meta) {
   const rep = state.display.wrap === 'mirror' ? THREE.MirroredRepeatWrapping : THREE.RepeatWrapping;
   texture.wrapS = meta.tile ? rep : THREE.ClampToEdgeWrapping; texture.wrapT = meta.tileV ? rep : THREE.ClampToEdgeWrapping;
 }
-function makeMaterial(t, double, t2, sky) {
+function makeMaterial(t, double, t2, sky, lit) {
   const d = state.display, m = t.result.meta;
   t.texture.magFilter = t.texture.minFilter = d.filter === 'linear' ? THREE.LinearFilter : THREE.NearestFilter;
   setWrap(t.texture, m); setWrap(t.ntexture, m);
@@ -101,8 +111,11 @@ function makeMaterial(t, double, t2, sky) {
   t.texture.needsUpdate = t.ntexture.needsUpdate = true;
   const an = m.anim, a = ASSETS[state.asset];
   const uniforms = { fogColor: { value: new THREE.Color(a.sky ?? SKY) }, fogRange: { value: new THREE.Vector2(...(sky ? [1e5, 2e5] : a.fog || [1e5, 2e5])) }, map: { value: t.texture }, size: { value: new THREE.Vector2(t.result.width, t.result.height) }, mode: { value: d.filter === 'n64' ? 0 : 1 },
-    tint: { value: new THREE.Vector3(...m.tint) }, cut: { value: m.alpha ? 0.5 : -1 }, nmap: { value: t.ntexture }, time: TIME, bump: sky ? { value: 0 } : BUMP, lamp: LAMP,
+    tint: { value: new THREE.Vector3(...m.tint) }, cut: { value: m.alpha ? 0.5 : -1 }, nmap: { value: t.ntexture }, time: TIME, bump: sky ? { value: 0 } : BUMP, lamp: LAMP, vi: VI,
     glow: { value: an.glow || 0 }, shine: { value: an.shine || 0 }, dual: { value: an.scroll2 ? 1 : 0 }, scroll: { value: new THREE.Vector2(...(an.scroll || [0, 0])) }, scroll2: { value: new THREE.Vector2(...(an.scroll2 || [0, 0])) } };
+  // run-time lighting: everything in a Mario 64 style world (camera light, half-bright ambient), characters everywhere (world sun, the world's shadow colour as ambient)
+  const cam = a.lighting === 'camera' || !a.world, L = a.light, amb = cam || !L ? [0.5, 0.5, 0.5] : L.shade.map((v) => Math.min(1, v * 1.7 + 0.12));
+  Object.assign(uniforms, { lit: { value: lit && !sky ? 1 : 0 }, twoSided: { value: double ? 1 : 0 }, ambient: { value: new THREE.Vector3(...amb) }, sun: { value: new THREE.Vector3(...(cam || !L ? [1, 1, 1] : L.sun)) }, lightDir: cam ? LIGHT_CAM : LIGHT_SUN });
   const opt = { vertexShader: VERT, fragmentShader: FRAG, side: sky ? THREE.BackSide : double ? THREE.DoubleSide : THREE.FrontSide, uniforms };
   if (t2) { // second texture blended in by vertex weight
     t2.texture.magFilter = t2.texture.minFilter = t.texture.magFilter; setWrap(t2.texture, t2.result.meta); t2.texture.needsUpdate = true;
@@ -127,17 +140,18 @@ function makeTex(spec, t = { canvas: document.createElement('canvas'), ncanvas: 
 function regen(i) { tex[i] = makeTex(state.slots[i], tex[i]); }
 
 /** Turn built parts into meshes. Parts may carry pos / ry (own position), billboard, anim (swinging limb), shadow, sky. */
-function addMeshes(parts, target, texOf, shade) {
+function addMeshes(parts, target, texOf, shade, allLit = false) {
   const bb = new THREE.Box3(); for (const p of parts) if (!p.sky && !p.shadow) { p.geometry.computeBoundingBox(); bb.union(p.geometry.boundingBox); }
   const mats = {};
   for (const p of parts) {
     let mesh;
     if (p.shadow) mesh = new THREE.Mesh(p.geometry, shadowMaterial);
     else {
-      const key = p.slot + (p.double ? 'd' : '') + (p.slot2 != null ? '+' + p.slot2 : '') + (p.sky ? 's' : '');
+      const lit = allLit || p.lit || ASSETS[state.asset].lighting === 'camera', key = p.slot + (p.double ? 'd' : '') + (p.slot2 != null ? '+' + p.slot2 : '') + (p.sky ? 's' : '') + (lit ? 'L' : '');
+      if (!p.geometry.attributes.normal) p.geometry.computeVertexNormals();
       const g = p.baked ? p.geometry : bake(p.geometry, shade, bb.min.y, bb.max.y);
       if (p.pivot && !p.pos) { g.translate(-p.pivot[0], -p.pivot[1], -p.pivot[2]); p.pos = p.pivot; } // a prop viewed on its own
-      mesh = new THREE.Mesh(g, mats[key] || (mats[key] = makeMaterial(texOf(p.slot), !!p.double, p.slot2 != null ? texOf(p.slot2) : null, p.sky)));
+      mesh = new THREE.Mesh(g, mats[key] || (mats[key] = makeMaterial(texOf(p.slot), !!p.double, p.slot2 != null ? texOf(p.slot2) : null, p.sky, lit)));
     }
     if (p.pos) mesh.position.set(...p.pos);
     mesh.rotation.order = 'YXZ'; mesh.rotation.y = p.ry || 0;
@@ -152,7 +166,7 @@ function clearGroup(g) { for (const m of g.children) { m.geometry.dispose(); if 
 function animate(target, walkK, phase) {
   for (const m of target.children) {
     const u = m.userData;
-    if (u.sky) m.position.set(camera.position.x, camera.position.y + 35, camera.position.z);
+    if (u.sky) m.position.copy(camera.position);
     if (u.billboard) { m.getWorldPosition(tmp); m.rotation.y = Math.atan2(camera.position.x - tmp.x, camera.position.z - tmp.z) - target.rotation.y; }
     if (u.bob) m.position.y = u.y0 + 0.12 * Math.sin(TIME.value * 3 + m.position.x);
     if (u.anim) m.rotation[u.anim.axis] = u.anim.amp * walkK * Math.sin(phase + u.anim.phase);
@@ -161,7 +175,7 @@ function animate(target, walkK, phase) {
 
 function rebuildScene() {
   clearGroup(group);
-  addMeshes(ASSETS[state.asset].build(state.slots[0].seed, state.display.shade), group, (i) => tex[i], state.display.shade);
+  addMeshes(ASSETS[state.asset].build(state.slots[0].seed, state.display.shade), group, (i) => tex[i], state.display.shade, !!ASSETS[state.asset].character);
   if (ASSETS[state.asset].character) addMeshes([{ shadow: true, geometry: blobShadow(0, 0.01, 0, 0.45) }], group);
   walk.solids = group.children.filter((m) => !m.userData.nonsolid && m.material.uniforms.cut.value < 0); // sprites, shadows and see-through cards do not block walking
   if (walk.on) buildAvatar();
@@ -309,13 +323,13 @@ $('savePack').onclick = async () => {
 
 // ---- first-person walk mode for the test worlds
 const EYE = 1.05, RADIUS = 0.3, STEP = 0.55;
-const walk = { on: false, feet: new THREE.Vector3(), vy: 0, yaw: 0, pitch: 0, ground: false, keys: new Set(), solids: [], drag: false, third: false, stick: [0, 0], phase: 0, moving: 0, facing: 0 };
+const walk = { on: false, feet: new THREE.Vector3(), vy: 0, yaw: 0, pitch: 0, ground: false, keys: new Set(), solids: [], drag: false, third: true, stick: [0, 0], phase: 0, moving: 0, facing: 0, vel: [0, 0] };
 const avatar = new THREE.Group(); scene.add(avatar); avatar.visible = false;
 /** The player's body: the hero character with its own textures in the current look, plus a blob shadow. */
 function buildAvatar() {
   clearGroup(avatar);
   const c = CHARACTERS.hero, t = c.slots.map((sp) => makeTex(typeof sp === 'string' ? { material: sp } : sp));
-  addMeshes(c.build(state.slots[0].seed), avatar, (i) => t[i], state.display.shade);
+  addMeshes(c.build(state.slots[0].seed), avatar, (i) => t[i], state.display.shade, true);
   addMeshes([{ shadow: true, geometry: blobShadow(0, 0.04, 0, 0.42) }], avatar);
 }
 const ray = new THREE.Raycaster(), DOWN = new THREE.Vector3(0, -1, 0), tmp = new THREE.Vector3(), dir = new THREE.Vector3();
@@ -328,7 +342,8 @@ function spawn() {
 function setWalk(on) {
   walk.on = on; controls.enabled = !on; walk.keys.clear();
   $('explore').textContent = on ? 'Stop exploring (Esc)' : 'Explore on foot'; $('hud').style.display = on ? '' : 'none'; document.body.classList.toggle('walking', on);
-  LAMP.value = on && BUMP.value ? 1 : 0; avatar.visible = on; if (on) buildAvatar(); walk.stick = [0, 0];
+  if (on && !$('lowres').checked) { $('lowres').checked = true; resize(); } // exploring shows the picture the console would output
+  LAMP.value = on && BUMP.value ? 1 : 0; avatar.visible = on; walk.vel = [0, 0]; if (on) buildAvatar(); walk.stick = [0, 0];
   camera.fov = on ? 62 : 45; camera.near = on ? 0.05 : 0.1; camera.updateProjectionMatrix();
   if (on) { $('spin').checked = false; group.rotation.y = 0; group.updateMatrixWorld(true); document.activeElement?.blur(); spawn(); lock(); }
   else { if (document.pointerLockElement) document.exitPointerLock(); const [pos, target] = ASSETS[state.asset].view || [[5, 3.6, 6.5], [0, 1.1, 0]]; camera.position.set(...pos); controls.target.set(...target); }
@@ -337,11 +352,13 @@ function stepWalk(dt) {
   const k = walk.keys, f = (k.has('KeyW') || k.has('ArrowUp') ? 1 : 0) - (k.has('KeyS') || k.has('ArrowDown') ? 1 : 0) - walk.stick[1], s = (k.has('KeyD') ? 1 : 0) - (k.has('KeyA') ? 1 : 0) + walk.stick[0];
   const turn = (k.has('ArrowLeft') ? 1 : 0) - (k.has('ArrowRight') ? 1 : 0); walk.yaw += turn * 2.2 * dt;
   const sp = (k.has('ShiftLeft') || k.has('ShiftRight') ? 8.5 : 4.5) / Math.max(1, Math.hypot(f, s)), sn = Math.sin(walk.yaw), cs = Math.cos(walk.yaw);
-  const move = [(-sn * f + cs * s) * sp * dt, (-cs * f - sn * s) * sp * dt], p = walk.feet;
+  const want = [(-sn * f + cs * s) * sp, (-cs * f - sn * s) * sp], ease = Math.min(1, dt * (walk.ground ? 9 : 2.5)); // speed builds up and bleeds off, less control in the air
+  walk.vel[0] += (want[0] - walk.vel[0]) * ease; walk.vel[1] += (want[1] - walk.vel[1]) * ease;
+  const move = [walk.vel[0] * dt, walk.vel[1] * dt], p = walk.feet;
   for (let ax = 0; ax < 2; ax++) { // one axis at a time, so you slide along walls
     const d = move[ax]; if (!d) continue;
     dir.set(ax ? 0 : Math.sign(d), 0, ax ? Math.sign(d) : 0);
-    if (cast(p.x, p.y + STEP, p.z, dir, RADIUS + Math.abs(d)) || cast(p.x, p.y + EYE - 0.1, p.z, dir, RADIUS + Math.abs(d))) continue;
+    if (cast(p.x, p.y + STEP, p.z, dir, RADIUS + Math.abs(d)) || cast(p.x, p.y + EYE - 0.1, p.z, dir, RADIUS + Math.abs(d))) { walk.vel[ax] = 0; continue; }
     if (ax) p.z += d; else p.x += d;
   }
   if (walk.ground && k.has('Space')) { walk.vy = 6.5; walk.ground = false; }
@@ -395,16 +412,19 @@ function resize() {
   const el = renderer.domElement.parentElement, w = el.clientWidth, h = el.clientHeight, low = $('lowres').checked;
   renderer.setPixelRatio(low ? 1 : Math.min(devicePixelRatio, 2));
   renderer.setSize(low ? 320 : w, low ? Math.round((320 * h) / w) : h, false);
+  VI.value = low ? 1 : 0; renderer.domElement.classList.toggle('soft', low); // the console's video chip blurs the picture on the way out
   camera.aspect = w / h; camera.updateProjectionMatrix();
 }
 addEventListener('resize', resize);
 let last = performance.now();
 renderer.setAnimationLoop((now) => {
+  if (VI.value && now - last < 31) return; // N64 output runs at 30 frames a second
   const dt = Math.min(0.05, (now - last) / 1000); last = now;
   if ($('animate').checked) TIME.value += dt;
   if (walk.on) stepWalk(dt); else { if ($('spin').checked) group.rotation.y += 0.004; controls.update(); }
   const playing = $('animate').checked ? 1 : 0;
   animate(group, playing * (ASSETS[state.asset].character ? 1 : 0.5), TIME.value * (ASSETS[state.asset].character ? 7 : 3)); // characters on show walk on the spot; in worlds they sway
+  camera.updateMatrixWorld(); LIGHT_SUN.value.copy(SUN_WORLD).transformDirection(camera.matrixWorldInverse);
   renderer.render(scene, camera);
 });
 

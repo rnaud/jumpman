@@ -44,10 +44,11 @@ function world(def) {
           if (p.pivot) { // turning parts (sprites, limbs) keep their own position and are not rotated into the mesh
             const c = Math.cos(ry), sn = Math.sin(ry), [px, py, pz] = p.pivot.map((v) => v * s);
             g.translate(-px, -py, -pz); bake(g, shade, bb.min.y * s - py, bb.max.y * s - py);
+            if (a.character) part.lit = true;
             Object.assign(part, { pos: [x + px * c + pz * sn, y + py, z - px * sn + pz * c], ry, billboard: p.billboard, bob: p.bob, anim: p.anim, nonsolid: true });
           } else {
             g.rotateY(ry); g.translate(x, y, z); bake(g, shade, y + bb.min.y * s, y + bb.max.y * s);
-            if (a.character) part.nonsolid = true;
+            if (a.character) { part.nonsolid = true; part.lit = true; }
             if (BIG.has(name) && tiles(spec)) { const uv = g.attributes.uv, k = def.texScale ?? 0.5; for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * k, uv.getY(i) * k); } // buildings use big texels, as level geometry does
           }
           parts.push(part);
@@ -55,7 +56,11 @@ function world(def) {
         if (SHADOWED.has(name) || a.character) parts.push({ shadow: true, geometry: blobShadow(x, y + 0.05, z, Math.max(0.35, 0.5 * Math.max(bb.max.x - bb.min.x, bb.max.z - bb.min.z) * s * (TALL.has(name) ? 0.55 : 1))) });
       },
       /** Painted backdrop all round the level: a cylinder that follows the camera. */
-      sky(spec) { parts.push({ sky: true, slot: tex(spec), geometry: bake(cyl(190, 190, 150, 14, 4, 1, true), 0, ...NO_AO), double: true, baked: true, nonsolid: true }); },
+      sky(spec) { // a dome, so it also covers straight up: the picture runs from just below the horizon to about 50 degrees, and its top colour carries on to the zenith
+        const g = new THREE.SphereGeometry(190, 16, 10).toNonIndexed(), p = g.attributes.position, uv = g.attributes.uv;
+        for (let i = 0; i < p.count; i++) uv.setXY(i, uv.getX(i) * 4, (Math.asin(Math.max(-1, Math.min(1, p.getY(i) / 190))) + 0.2) / 1.05);
+        parts.push({ sky: true, slot: tex(spec), geometry: bake(g, 0, ...NO_AO), double: true, baked: true, nonsolid: true });
+      },
       /** Stepped ground the way the games build it: flat shelves joined by vertical cliffs, made of big polygons.
        *  map: square grid of digits (shelf number, row = z, column = x), '.' = no ground. heights[n] = height of shelf n.
        *  ramps: [[column, row, 'N'|'E'|'S'|'W']] tilts that cell up to its neighbour on that side.
@@ -139,7 +144,7 @@ function world(def) {
     }
     return { parts, specs };
   };
-  return { label: def.label, world: true, style: def.style, sky: def.sky, fog: def.fog, view: def.view, spawn: def.spawn, get slots() { return this._slots || (this._slots = run(1, 0.5).specs); }, build: (seed, shade) => run(seed, shade).parts };
+  return { label: def.label, world: true, style: def.style, sky: def.sky, fog: def.fog, view: def.view, spawn: def.spawn, lighting: def.lighting, light: def.light, get slots() { return this._slots || (this._slots = run(1, 0.5).specs); }, build: (seed, shade) => run(seed, shade).parts };
 }
 
 const subdivide = (pts, n = 4) => pts.flatMap((p, i) => (i === pts.length - 1 ? [p] : Array.from({ length: n }, (_, k) => [p[0] + ((pts[i + 1][0] - p[0]) * k) / n, p[1] + ((pts[i + 1][1] - p[1]) * k) / n])));
@@ -148,7 +153,7 @@ const pathTo = (pts, r0, r1) => (x, z) => { let d = 1e9; for (let i = 0; i < pts
 
 export const WORLDS = {
   village: world({
-    label: 'Village green', style: 'sm64', sky: 0x7db4e8, fog: [45, 130], view: [[26, 30, 50], [0, 3, 0]], spawn: [-2, 6, 0.3],
+    label: 'Village green', style: 'sm64', sky: 0x7db4e8, fog: [90, 260], lighting: 'camera', view: [[26, 30, 50], [0, 3, 0]], spawn: [-2, 6, 0.3],
     light: { sun: [1, 1, 0.96], shade: [0.42, 0.44, 0.58] },
     build(w) {
       w.terraces({ heights: [-0.9, 0, 2.4, 4.8, 7.2, 10.5, 14.5], rep: 4, top: (l) => (l === 0 ? 'sand' : l >= 5 ? 'grass' : 'grass'), cliff: (l) => (l >= 5 ? 'rock' : { material: 'dirt', overlay: 'grasstop', overlayAmount: 0.35 }),

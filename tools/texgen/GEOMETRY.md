@@ -82,8 +82,8 @@ Measured on 20 SM64 characters and 71 OoT enemies and residents from the same ex
 
 | | SM64 characters | OoT residents | OoT enemies | generated |
 |---|---|---|---|---|
-| Triangles (typical; range) | 356; 80–1,000 | 400; 180–450 | 95; 18–340 | 98–226 |
-| Body pieces | 11 rigid pieces (5–16), no bending skin | one skinned mesh | one skinned mesh | 8–16 rigid pieces |
+| Triangles (typical; range) | 356; 80–1,000 | 400; 180–450 | 95; 18–340 | 222–620 |
+| Body pieces | 11 rigid pieces (5–16), no bending skin | one skinned mesh | one skinned mesh | 9–21 rigid pieces |
 | Materials | 10, about half of them flat colour | 11 small textures | 5 | 4–9 |
 | Height | 0.4–4.3 PH, hero about 1 PH | 0.5–2.2 PH | 0.2–2.5 PH | 1.0–1.5 PH |
 
@@ -93,7 +93,18 @@ Principles used by `characters.js`:
    cycle is only rotation of those pieces about the shoulders and hips.
 2. **Big head, big hands and feet, short legs.** The head is about a third of the height so the face reads at 320×240.
 3. **Flat colour for clothes, texture only where it earns it.** The face is a small decal of eyes, brows and mouth.
-4. **Faceted, not smooth.** Limbs are five-sided tubes; hands and feet are boxes.
+4. **Rounded pieces, lit at run time.** Spheres and tapered tubes, never boxes, with smooth normals and per-vertex
+   lighting. The face is wrapped onto the front of the head.
 5. **Blob shadow.** A dark disc on the ground, not a cast shadow.
 
 Five presets: hero, villager, knight, robot, critter. The seed varies proportions.
+
+## Lighting and picture
+
+- **Mario 64** lights everything at run time with one light fixed to the camera (upper right, behind the viewer) and
+  a flat half-bright ambient. No baked shadows, no tint, almost no fog. A world with `lighting: 'camera'` does this.
+- **Banjo-Kazooie and Ocarina** bake light into vertex colours for the level, and light characters and objects at
+  run time. Worlds without `lighting: 'camera'` do this: baked level, characters lit by the world's sun with its
+  shadow colour as ambient.
+- **The picture.** "N64 video output" renders 320 pixels wide, quantises to 5 bits per channel with ordered dither,
+  scales up softly as the console's video chip did, and runs at 30 frames a second. It turns on when you explore.
