@@ -104,7 +104,7 @@ frame). Enemies have hit points (`hp`), and beaten ones play their `die` clip be
 
 ## Not done
 
-- Still missing against Mario's list: flying, pole and tree climbing, swimming under water (you float; there is no
+- Still missing against Mario's list: flying, tree climbing (poles can be climbed, see WORLDS.md), swimming under water (you float; there is no
   diving down), hanging from a ceiling, separate start and stop steps.
 - Enemies do not use the new moves, and nobody but the player swims, climbs or carries.
 - Creatures fight each other and townsfolk run away (see CHARACTERS.md, twelfth pass), but nobody dodges, calls for
@@ -114,4 +114,4 @@ frame). Enemies have hit points (`hp`), and beaten ones play their `die` clip be
 - An elder's staff aimed in a thrust still touches the robe; long hair and a scarf can touch a head tipped far
   back; a short tabard splays stiffly in a deep crouch.
 - Seen from under the floor, a knee folded right up in a roll shows a sliver of the inside of the leg.
-- The foundry has no ladder, and no world has a pole.
+- The foundry has no ladder.

@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { ASSETS, bake, box, cyl, card, at, mapWorld } from './assets.js';
 import './props2.js';
+import './props3.js';
 import { CHARACTERS, restyle, vary } from './characters.js';
 import { MONSTERS } from './monsters.js';
 import { hash, util, MATERIALS, OVERLAYS } from './texgen.js';
@@ -12,8 +13,8 @@ const { sstep } = util;
 const NO_AO = [-1e6, -1e6 + 1];
 
 const BIG = new Set(['house', 'tower', 'wall', 'bridge', 'cliff', 'pillar', 'stairs', 'platform', 'well']);
-const SHADOWED = new Set(['tree', 'pine', 'rock', 'crate', 'barrel', 'well', 'sign', 'lamp', 'torch', 'chest', 'treecard', 'pickup', 'pillar', 'gravestone', 'bench', 'stall', 'pipe', 'block']);
-const TALL = new Set(['tree', 'pine', 'treecard']);
+const SHADOWED = new Set(['tree', 'pine', 'rock', 'crate', 'barrel', 'well', 'sign', 'lamp', 'torch', 'chest', 'treecard', 'pickup', 'pillar', 'gravestone', 'bench', 'stall', 'pipe', 'block', 'haybale', 'haystack', 'cart', 'woodpile', 'stump', 'log', 'mushroom', 'scarecrow', 'flagpole', 'planter', 'sack', 'anvil', 'fruitcrate', 'statue', 'brokenpillar', 'rubble', 'cage', 'coffin', 'bonepile', 'deadtree', 'candelabra', 'tomb', 'weaponrack', 'snowman', 'igloo', 'icicles', 'sled', 'tent', 'gear', 'tank', 'chimney', 'valve', 'console', 'drum', 'campfire', 'brazier', 'pole', 'boat']);
+const TALL = new Set(['tree', 'pine', 'treecard', 'deadtree', 'flagpole', 'pole']), NOSHADOW = new Set(['gem', 'coin', 'heart', 'amb', 'fire']);
 /** Round dark disc under a prop: the N64's stand-in for a real shadow. Vertex colour = how much light gets through. */
 export function blobShadow(x, y, z, r, seg = 8) {
   const P = [], C = [];
@@ -52,7 +53,7 @@ function world(def) {
             if (p.joint) Object.assign(part, { off: [jx - px, jy - py, jz - pz], bend: p.bend, lag: p.lag, fixed: p.fixed });
             g.translate(-jx, -jy, -jz); bake(g, shade, bb.min.y * s - jy, bb.max.y * s - jy);
             if (a.character) part.lit = true;
-            Object.assign(part, { pos: [x + px * c + pz * sn, y + py, z - px * sn + pz * c], ry, billboard: p.billboard, bob: p.bob, anim: p.anim, nonsolid: true });
+            Object.assign(part, { pos: [x + px * c + pz * sn, y + py, z - px * sn + pz * c], ry, billboard: p.billboard, bob: p.bob, anim: p.anim, spin: p.spin, sway: p.sway, tag: p.tag, nonsolid: !(ent && ent.solid) || !!p.billboard });
           } else {
             g.rotateY(ry); g.translate(x, y, z); bake(g, shade, y + bb.min.y * s, y + bb.max.y * s);
             if (a.character) { part.nonsolid = true; part.lit = true; }
@@ -61,8 +62,9 @@ function world(def) {
           parts.push(part);
         }
         const R = Math.max(0.35, 0.5 * Math.max(bb.max.x - bb.min.x, bb.max.z - bb.min.z) * s * (TALL.has(name) ? 0.55 : 1));
-        if (ent) { if (ent.kind !== 'gem') parts.push({ shadow: true, geometry: blobShadow(0, 0, 0, R), pos: [x, y + 0.05, z], ent: id, piv: [0, 0.05, 0] }); }
+        if (ent) { if (!NOSHADOW.has(ent.kind)) parts.push({ shadow: true, geometry: blobShadow(0, 0, 0, R), pos: [x, y + 0.05, z], ent: id, piv: [0, 0.05, 0] }); }
         else if (SHADOWED.has(name) || a.character) parts.push({ shadow: true, geometry: blobShadow(x, y + 0.05, z, R) });
+        return id;
       },
       /** Things that live: gems to collect, people who wander and talk, enemies that chase, signs to read. */
       gem(x, y, z) { api.put('pickup', x, y, z, 0, 1, {}, { kind: 'gem' }); },
@@ -152,6 +154,7 @@ function world(def) {
           if (s2 !== undefined && !Number.isNaN(s2)) { g.setAttribute('mixk', new THREE.Float32BufferAttribute(b.M, 1)); part.slot2 = s2; }
           parts.push(part);
         }
+        api.on = (x, z) => lv(Math.floor(x / cell + N / 2), Math.floor(z / cell + N / 2)) !== null;
         api.h = (x, z) => { const l = lv(Math.floor(x / cell + N / 2), Math.floor(z / cell + N / 2)); return l === null ? base : heights[l]; };
         api.cell = (i, j, dx = 0, dz = 0) => [(i + pad - N / 2 + 0.5) * cell + dx, heights[lv(i + pad, j + pad)], (j + pad - N / 2 + 0.5) * cell + dz];
         /** Scatter over the generated outer shelves: fn(x, y, z, n) is called for count flat cells picked at random. */
@@ -170,8 +173,47 @@ function world(def) {
       },
       /** Many different individuals at once: count of them, kinds taken in turn from names, each varied by its own number. o as for enemy() or npc(). */
       crowd(names, count, layer, o = {}) { api.scatter(count, (x, y, z, i) => { const name = names[i % names.length], opt = { ...o, vary: (o.from || 1) + i, ...(o.says ? { say: o.says[i % o.says.length] } : {}) }; if (o.kind === 'npc') api.npc(name, x, y, z, i * 2.4, opt); else api.enemy(name, x, y, z, opt); }, layer); },
+      /** What the big games fill their levels with (WORLDS.md): things that answer when touched. All of these are run by app.js.
+       *  loot: a number = that many coins, or 'heart' or 'gem'; it stays hidden until the thing is broken, opened or hit. */
+      coin(x, y, z, o = {}) { return api.put('coin', x, y ?? api.h(x, z), z, 0, 1, {}, { kind: 'coin', ...o }); },
+      heart(x, y, z, o = {}) { return api.put('heart', x, y ?? api.h(x, z), z, 0, 1, {}, { kind: 'heart', ...o }); },
+      /** Coins in a formation, the way the games lead you along: 'line', 'ring', 'arc' (a jump's path) or 'stack'. o: n, r (spacing or radius), ry, h (arc height). */
+      coins(shape, x, y, z, o = {}) {
+        const n = o.n || 5, r = o.r || 1.3, ry = o.ry || 0, sx = Math.sin(ry), sz = Math.cos(ry), extra = o.flag ? { hid: true, flag: o.flag } : {};
+        for (let i = 0; i < n; i++) {
+          const t = n > 1 ? i / (n - 1) : 0, a = (i / n) * Math.PI * 2;
+          const [px, py, pz] = shape === 'ring' ? [x + Math.cos(a) * r, 0, z + Math.sin(a) * r] : shape === 'stack' ? [x, i * 0.7, z] : [x + sx * r * (i - (n - 1) / 2), shape === 'arc' ? Math.sin(t * Math.PI) * (o.h || 2) : 0, z + sz * r * (i - (n - 1) / 2)];
+          if (y == null && !api.on(px, pz)) continue; // not over a hole
+          api.coin(px, (y ?? api.h(px, pz)) + py, pz, extra);
+        }
+      },
+      loot(id, x, y, z, what) { if (!what) return; const n = typeof what === 'number' ? what : 1, kind = typeof what === 'number' ? 'coin' : what; for (let i = 0; i < n; i++) api.put(kind === 'gem' ? 'pickup' : kind, x + (n > 1 ? Math.cos(i * 2.4) * 0.45 : 0), y, z + (n > 1 ? Math.sin(i * 2.4) * 0.45 : 0), 0, 1, {}, { kind, hid: true, owner: id }); },
+      /** Something that breaks when punched, kicked, pounded or hit by a throw: 'pot', 'jar', 'tuft', 'crate', 'bonepile', 'snowman', 'icicles'... */
+      breakable(name, x, y, z, o = {}) { y = y ?? api.h(x, z); const id = api.put(name, x, y, z, o.ry || 0, o.s || 1, o.over || {}, { kind: 'break', rad: name === 'tuft' ? 0 : 0.42, ...o }); api.loot(id, x, y, z, o.loot); return id; },
+      /** A pot you can also lift and throw; it smashes where it lands. */
+      pot(x, y, z, loot) { y = y ?? api.h(x, z); const id = api.put('pot', x, y, z, 0, 1, {}, { kind: 'carry', fragile: true, rad: 0.4 }); api.loot(id, x, y, z, loot); return id; },
+      chest(x, y, z, ry = 0, loot = 5) { y = y ?? api.h(x, z); const id = api.put('treasure', x, y, z, ry, 1, {}, { kind: 'chest', solid: true }); api.loot(id, x + Math.sin(ry) * 1.2, y, z + Math.cos(ry) * 1.2, loot); return id; },
+      /** A floating block: hit it from below, pound it from above or punch it. up = how far above the ground it hangs. */
+      prize(x, y, z, loot = 3, up = 2.25) { y = (y ?? api.h(x, z)) + up; const id = api.put('prize', x, y, z, 0, 1, {}, { kind: 'prize', solid: true }); api.loot(id, x, y + 0.95, z, loot); return id; },
+      /** A floor button sets a flag: for good, for hold seconds (a ticking timer), or with hold 'while' only as long as something stands on it. Gates and hidden coins listen for the flag. */
+      button(x, y, z, flag, hold) { return api.put('button', x, y ?? api.h(x, z), z, 0, 1, {}, { kind: 'button', flag, hold }); },
+      gate(x, y, z, ry, flag, w = 3.2, h = 3, spec = { material: 'diamonds', colorA: [0.36, 0.37, 0.42] }) { api.mover(at(box(w, h, 0.3, 1.6), 0, h / 2, 0, ry), spec, { kind: 'gate', flag, path: [[x, y, z], [x, y + h - 0.25, z]] }); },
+      spring(x, y, z, power = 16) { return api.put('spring', x, y ?? api.h(x, z), z, 0, 1, {}, { kind: 'spring', power }); },
+      /** A post to pound into the ground, three pounds, for what is under it. */
+      post(x, y, z, loot = 5) { y = y ?? api.h(x, z); const id = api.put('post', x, y, z, 0, 1, {}, { kind: 'post', solid: true }); api.loot(id, x, y + 0.2, z, loot); return id; },
+      /** Fire that burns: 'campfire', 'brazier' or 'flamejet'. period: seconds of a full on and off cycle (none = always lit). */
+      fire(name, x, y, z, o = {}) { return api.put(name, x, y ?? api.h(x, z), z, 0, o.s || 1, {}, { kind: 'fire', rad: name === 'brazier' ? 0.28 : 0, ...o }); },
+      /** Small animals with no part in the game: 'butterfly', 'firefly', 'bird' (flies off when you come near) or 'fish' (jumps out of the water at y). */
+      flock(type, x, y, z, n = 4, r = 3) { y = y ?? api.h(x, z); for (let i = 0; i < n; i++) api.put(type, x, y, z, 0, 1, {}, { kind: 'amb', r, i }); },
+      hen(x, y, z) { return api.put('hen', x, y ?? api.h(x, z), z, 0, 1, {}, { kind: 'carry', alive: true, roam: 3 }); },
+      /** A pole to climb, h tall. Jump at it from any side. */
+      pole(x, y, z, h = 5) { y = y ?? api.h(x, z); api.put('pole', x, y, z, 0, h / 5.1); ladders.push({ x, z, y0: y, y1: y + h, pole: true, nx: 0, nz: 1 }); },
+      /** A plume of smoke or steam from a point. */
+      smoke(x, y, z, o = {}) { ents.push({ kind: 'smoke', x, y, z, ...o }); },
+      /** A prop set down on the ground at (x, z), whatever height the ground is there. */
+      drop(name, x, z, ry = 0, s = 1, over = {}) { return api.put(name, x, api.h(x, z), z, ry, s, over); },
       /** Something the player can pick up, carry and throw. */
-      carry(name, x, y, z, s = 0.55) { api.put(name, x, y, z, 0, s, {}, { kind: 'carry' }); },
+      carry(name, x, y, z, s = 0.55) { return api.put(name, x, y ?? api.h(x, z), z, 0, s, {}, { kind: 'carry' }); },
       /** Path strip that follows the ground. pts: [[x, z], ...] */
       ribbon(pts, width, hf, spec, rep = 2) {
         const P = [], U = []; let len = 0;
@@ -240,7 +282,23 @@ export const WORLDS = {
       w.scatter(14, (x, y, z) => w.gem(x, y, z), 3); w.scatter(9, (x, y, z, n) => w.enemy(['critter', 'beetle', 'worm', 'slime', 'digger', 'spitter'][n % 6], x, y, z, { roam: n % 6 === 5 ? 0 : 5, vary: n + 1 }), 4);
       w.crowd(['villager', 'woman', 'sprout', 'elder', 'woman', 'villager'], 7, 6, { kind: 'npc', roam: 3, from: 20, says: ['Lovely day for it.', 'Have you seen the pond? You can swim in it now.', 'The guard keeps the burrs off the green. Mostly.', 'Crates can be thrown, you know.'] });
       w.npc('knight', 5, 0, 9, 0, { fights: true, roam: 5, say: 'I keep the burrs off the green.' }); w.npc('knight', -9, 0, 13, 2, { fights: true, roam: 5, vary: 4, say: 'Stay behind me if anything bites.' }); w.scatter(2, (x, y, z, n) => w.put('house', x, y, z, n * 2, 1.2, n ? { 0: 'plaster', 1: 'thatch' } : {}), 5); w.put('lamp', -6.5, 0, 3, 0, 1); w.put('lamp', 8, 0, -3.5, 0, 1);
-      w.put('stall', -14, 0, 4, 0.5, 1); w.put('bench', -1, 0, 9, Math.PI, 1); w.put('chest', ...w.cell(3, 4, 0, 1), 0.4, 0.8); w.put('pipe', 4, 0, 20, 0, 1);
+      w.put('stall', -14, 0, 4, 0.5, 1); w.put('bench', -1, 0, 9, Math.PI, 1); w.put('pipe', 4, 0, 20, 0, 1);
+      // lived in (WORLDS.md): things to collect that lead you on, things that break, open and answer, small animals, and the clutter of a place where people work
+      { const [cx, cy, cz] = w.cell(3, 4, 0, 1); w.chest(cx, cy, cz, 0.4, 5); }
+      w.coins('line', 0, null, 9, { n: 5, r: 1.4 }); w.coins('ring', -2, null, -1, { n: 8, r: 2.3 }); w.coins('line', 15, 1.25, 0, { n: 5, r: 1.5 }); w.coins('stack', 9.55, null, 10.4, { n: 5 });
+      w.scatter(9, (x, y, z, n) => w.coins(['ring', 'line', 'arc'][n % 3], x, null, z, { n: 5, r: 1.0, ry: n * 1.3, h: 1.6 }), 7);
+      w.pot(-5.3, null, -4.2, 1); w.pot(-3.9, null, -4.4); w.pot(-12.6, null, 5.6, 1); w.pot(-11.9, null, 6.3); w.breakable('jar', -13.2, null, 6.6, { loot: 'heart' }); w.breakable('crate', -10.5, null, 2.5, { s: 0.6, loot: 2 });
+      w.scatter(34, (x, y, z, n) => w.breakable('tuft', x, y, z, { ry: n, s: 0.9 + (n % 3) * 0.2, loot: n % 5 === 0 ? 1 : n % 13 === 6 ? 'heart' : 0 }), 8);
+      for (const [x, z] of [[7, 12.5], [8.2, 13.4], [6.4, 14], [9, 12], [-7, 10.5], [-8.3, 11.2], [-6.6, 12]]) w.breakable('tuft', x, null, z, { ry: x, loot: x === 9 ? 1 : 0 });
+      w.prize(3, null, 6.5, 3); w.prize(-6, null, 15, 'heart'); w.post(2, null, 14.5, 5); w.post(-15, null, 9, 'heart'); w.spring(-10.5, null, -2);
+      w.button(11, null, -7, 'green', 9); w.coins('ring', 11, null, -7, { n: 8, r: 3, flag: 'green' });
+      w.fire('campfire', -9.5, null, 9); w.smoke(-9.5, 1.1, 9, { rise: 1.2, life: 2.5, every: 0.5 }); w.drop('log', -9.3, 10.7, 0.2, 0.8); w.drop('stump', -11, 8.6, 0, 0.8);
+      w.pole(9, null, 10, 5.2); w.flock('butterfly', -12, null, 22, 5, 3.5); w.flock('butterfly', 7, null, 13, 3, 2.5); w.flock('bird', 2, null, 11.5, 4, 2.5); w.flock('bird', -15, null, 16, 3, 2); w.flock('fish', 15, -0.25, 0, 3, 4);
+      w.hen(-11, null, 7); w.hen(-9, null, 6.6); w.hen(-10, null, 5.5);
+      w.scatter(1, (x, y, z) => w.put('windmill', x, y, z, 2.4, 1.25), 9); w.drop('haystack', -16.5, 17, 0, 1); w.drop('haybale', -14.2, 18, 0.4); w.drop('haybale', -13.7, 19.1, 1.2); w.drop('scarecrow', -10.5, 21.5, 2.6); w.drop('gate', -21.6, 19.6, 0.1);
+      w.drop('cart', -12.4, 8.2, 0.8); w.drop('sack', -15.6, 5.4, 0.3); w.drop('fruitcrate', -13.2, 2.6, 0.5); w.drop('fruitcrate', -15.2, 2.2, 0.2); w.drop('woodpile', -14.6, 11.2, 0.8); w.drop('anvil', -10.2, 13.6, 1); w.drop('washing', -15.4, 14.4, 0.9); w.drop('planter', -7.4, 4.2, 1.2); w.drop('flagpole', 1.5, -6.5);
+      w.put('dock', 12.2, -0.52, 4.4, 0, 1); w.put('boat', 16.5, -0.3, 2.6, 0.7, 1); for (const [x, z] of [[13, -3], [17.5, -2.2], [14.6, 3.4], [18.2, 1.2]]) w.put('lilypad', x, -0.23, z, x, 1); for (const [x, z] of [[10.6, -4], [10.5, 3.8], [19.4, -3.6], [19.5, 3], [15, 4.6]]) w.put('reeds', x, -0.3, z, x, 1);
+      w.scatter(6, (x, y, z, n) => w.put(['stump', 'log', 'mushroom'][n % 3], x, y, z, n, 0.8 + (n % 2) * 0.3), 10); w.scatter(5, (x, y, z, n) => (n % 2 ? w.pot(x, y, z, 1) : w.breakable('crate', x, y, z, { s: 0.6, loot: 2 })), 11); w.scatter(3, (x, y, z, n) => w.flock(n ? 'butterfly' : 'bird', x, y, z, 4, 3), 12);
       for (const [x, z] of [[2, 8], [4, 9.5], [6, 11], [-8, -3], [16, -8]]) w.gem(x, 0, z);
       for (const [i, j] of [[2, 0], [7, 0], [11, 0], [0, 4], [0, 7], [13, 9], [5, 12], [8, 13]]) { const [x, y, z] = w.cell(i, j, w.rnd(i + 30) * 3 - 1.5, w.rnd(j + 40) * 3 - 1.5); w.put('treecard', x, y, z, 0, 1.3 + w.rnd(i + j + 50) * 0.6); }
       w.put('well', -2, 0, -1);
@@ -283,7 +341,20 @@ export const WORLDS = {
       w.scatter(12, (x, y, z) => w.gem(x, y, z), 3); w.scatter(7, (x, y, z, n) => w.enemy(['ghoul', 'spider', 'ghost', 'bat', 'bones'][n % 5], x, y, z, { roam: 4, vary: n + 1 }), 4);
       w.npc('knight', -5, 0, 19, 2.5, { fights: true, roam: 4, vary: 7, say: 'They come out of the graveyard. We put them back.' }); w.npc('knight', -7, 0, 27, 1, { fights: true, roam: 4, vary: 9, say: 'Hold the line!' });
       for (const x of [-1.9, 1.9]) w.put('torch', x, Y0, 13.2, 0, 1.3);
-      w.put('arch', 0, 0, 27, 0, 1.2); w.sign(3.5, 0, 24, -0.4, 'Castle ahead. Run at a wall, jump, and jump again as you touch it to kick off.'); w.put('chest', 6, Y0 + 1.5, -9.5, -0.6, 0.9);
+      w.put('arch', 0, 0, 27, 0, 1.2); w.sign(3.5, 0, 24, -0.4, 'Castle ahead. Run at a wall, jump, and jump again as you touch it to kick off.');
+      // lived in (WORLDS.md)
+      w.chest(3.4, Y0 + 1.5, -6.2, -0.5, 5); w.fire('brazier', 2.4, Y0, -2.6); w.fire('brazier', -2.4, Y0, -2.6); w.fire('brazier', 3.4, 0, 28.2); w.fire('brazier', -3.4, 0, 28.2);
+      for (const x of [-5.5, 5.5]) w.put('banner', x, Y0, -11.5, 0, 1); w.put('statue', 8.6, Y0, -4.5, -1.2, 1); w.put('statue', -8.6, Y0, 8.6, 2.2, 1); w.put('weaponrack', 6, Y0, 10.9, Math.PI, 1);
+      w.pot(-9.7, Y0, -2.2, 1); w.pot(-9.5, Y0, -4.6); w.breakable('jar', -10.4, Y0, -3.4, { loot: 'heart' }); w.pot(9.6, Y0, 9.4, 1); w.pot(8.7, Y0, 10.2, 1);
+      w.put('candelabra', 1.7, Y0 + 1.52, -5.4, 0, 1); w.put('candelabra', -1.7, Y0 + 1.52, -5.4, 0, 1); w.prize(-4, Y0, 6.5, 3); w.pole(8, Y0, 6.5, 6); w.coins('stack', 8.55, Y0, 6.9, { n: 6 });
+      w.coins('line', 0, 0, 23.6, { n: 5, r: 1.5 }); w.coins('ring', 5.5, Y0, 4, { n: 8, r: 2.4 }); w.coins('line', 0, Y0, 8, { n: 4, r: 1.4 }); w.scatter(8, (x, y, z, n) => w.coins(['ring', 'line', 'arc'][n % 3], x, null, z, { n: 5, r: 1.0, ry: n * 1.3, h: 1.6 }), 7);
+      w.put('tomb', -12.5, 0, 21.6, 0.3, 1); w.put('coffin', -7.4, 0, 23.4, 1.1, 1); for (const [x, z, l] of [[-10.4, 21.8, 1], [-13.6, 23.6, 0], [-8.8, 25.2, 1], [-12, 27, 'heart']]) w.breakable('bonepile', x, 0, z, { ry: x, loot: l });
+      w.put('deadtree', -15.4, 0, 22.8, 1, 1.3); w.put('deadtree', -6.4, 0, 21.2, 3, 1.1); w.put('ironfence', -5.2, 0, 22.4, Math.PI / 2, 1); w.put('ironfence', -5.2, 0, 25.6, Math.PI / 2, 1); w.put('cage', -13.9, 0, 25.4, 0, 1.1); w.flock('firefly', -10.5, 0, 22, 7, 4.5);
+      w.post(3.6, 0, 21, 5); w.prize(-2.5, 0, 22, 'heart'); w.spring(6.2, 0, 22.6); w.put('cobweb', -1.95, 2.4, 27, 0, 1); w.put('cobweb', 1.95, 2.4, 27, Math.PI, 1);
+      // a vault in the graveyard: its gate stays up only while something heavy is on the button, so a crate has to be carried there
+      { const vx = 10.5, vz = 26.8, wall = { material: 'blocks', overlay: 'moss', overlayAmount: 0.5 }; w.add(at(box(0.5, 3, 3.6, 2), vx - 1.85, 1.5, vz), wall); w.add(at(box(0.5, 3, 3.6, 2), vx + 1.85, 1.5, vz), wall); w.add(at(box(4.2, 3, 0.5, 2), vx, 1.5, vz + 1.9), wall); w.add(at(box(4.4, 0.4, 4.2, 2), vx, 3.2, vz), 'shingles');
+        w.gate(vx, 0, vz - 1.7, 0, 'vault', 3.2, 3); w.button(vx + 3.6, 0, vz - 3, 'vault', 'while'); w.chest(vx, 0, vz + 0.6, Math.PI, 'gem'); w.sign(vx - 3.2, 0, vz - 3, 0.3, 'The vault opens while something heavy rests on the button.'); }
+      w.scatter(26, (x, y, z, n) => w.breakable('tuft', x, y, z, { ry: n, loot: n % 5 === 0 ? 1 : 0 }), 8); w.scatter(7, (x, y, z, n) => w.put(['rubble', 'brokenpillar', 'deadtree', 'statue'][n % 4], x, y, z, n, 1), 10); w.scatter(4, (x, y, z, n) => (n % 2 ? w.pot(x, y, z, 1) : w.breakable('bonepile', x, y, z, { loot: 2 })), 11); w.scatter(2, (x, y, z) => w.flock('firefly', x, y, z, 5, 4), 12);
       for (const [x, z] of [[-9, 22], [-11, 24.5], [-8, 26]]) w.put('gravestone', x, 0, z, w.rnd(x) - 0.5, 1);
       for (const [x, z] of [[0, 4], [0, 1], [0, -2]]) w.gem(x, Y0, z);
       for (const [i, j] of [[2, 0], [6, 0], [11, 0], [0, 3], [13, 3], [0, 12], [13, 13], [6, 13]]) { const [x, y, z] = w.cell(i, j, w.rnd(i + 30) * 3 - 1.5, w.rnd(j + 40) * 3 - 1.5); w.put('treecard', x, y, z, 0, 1.4 + w.rnd(i + j + 50) * 0.6); }
@@ -334,7 +405,14 @@ export const WORLDS = {
       w.sign(-3, 0, 20, 0.2, 'Snow peak. Grab a ledge by jumping at it, then push forward to climb up.');
       w.scatter(18, (x, y, z, n) => w.put('pine', x, y - 0.05, z, n, 1.5 + (n % 4) * 0.3, { 1: snowcap('grass', 0.7) }), 1); w.scatter(6, (x, y, z, n) => w.put('rock', x, y, z, n, 1 + (n % 3) * 0.4, { 0: n % 2 ? 'crystal' : 'rock' }), 2);
       w.scatter(12, (x, y, z) => w.gem(x, y, z), 3); w.scatter(9, (x, y, z, n) => w.enemy(['critter', 'block', 'beetle', 'slime', 'spitter', 'ogre'][n % 6], x, y, z, n % 6 === 3 ? { over: { 0: { material: 'flatcolor', colorA: [0.6, 0.85, 0.95] }, 1: { material: 'eye', kind: 0, colorA: [0.6, 0.85, 0.95], colorC: [0.1, 0.1, 0.2] } } } : n % 6 === 5 ? { roam: 3, vary: n, over: { 0: { material: 'fur', colorA: [0.85, 0.87, 0.92] }, 2: { material: 'fur', colorA: [0.85, 0.87, 0.92] } } } : { vary: n + 1 }), 4); w.put('lamp', 2.5, 0, 6, 0, 1);
-      w.put('chest', ...w.cell(9, 1, 0, 1), 3, 0.9);
+      { const [cx, cy, cz] = w.cell(9, 1, 0, 1); w.chest(cx, cy, cz, 3, 5); }
+      // lived in (WORLDS.md)
+      w.coins('line', 0.6, 0, 19.5, { n: 5, r: 1.4 }); w.coins('ring', 2, 0, 3.6, { n: 8, r: 2.2 }); w.scatter(9, (x, y, z, n) => w.coins(['ring', 'line', 'arc'][n % 3], x, null, z, { n: 5, r: 1.0, ry: n * 1.3, h: 1.6 }), 7);
+      w.breakable('snowman', -3, 0, 14, { loot: 1, ry: 0.4 }); w.breakable('snowman', 4.4, 0, 7.6, { loot: 'heart', ry: -0.6 }); w.scatter(5, (x, y, z, n) => w.breakable('snowman', x, y, z, { ry: n, loot: n % 2 ? 2 : 0 }), 9);
+      w.scatter(10, (x, y, z, n) => w.breakable('icicles', x, y, z, { ry: n, loot: n % 3 === 0 ? 1 : 0, rad: 0.5 }), 8); w.scatter(10, (x, y, z, n) => w.put('snowdrift', x, y, z, n, 0.8 + (n % 3) * 0.3), 10); w.scatter(2, (x, y, z, n) => w.put(n ? 'tent' : 'igloo', x, y, z, n * 2 + 1, 1.1), 11);
+      w.pot(-4, 0, 5, 1); w.pot(-3.2, 0, 3.4, 'heart'); w.drop('sled', -3.4, 7.4, 0.8); w.drop('woodpile', -6.6, 6, 1.3, 1, { 0: snowcap('woodgrain', 0.5) }); w.fire('campfire', 1.6, 0, 9.6); w.smoke(1.6, 1.1, 9.6, { rise: 1.2, life: 2.5, every: 0.5 }); w.put('log', 3.3, 0, 10.6, 1.1, 0.8, { 0: snowcap('bark', 0.6) });
+      w.prize(-1.5, 0, 11.5, 3); w.prize(3, 0, 17, 'heart'); w.post(-2.5, 0, 2.6, 5); w.spring(3.8, 0, 20); w.flock('bird', 1.5, 0, 13, 4, 2.5); w.put('flagpole', 3.6, 0, 22.6, 0, 1, { 1: { material: 'curtain', colorA: [0.2, 0.4, 0.8] } });
+      w.button(-1.5, 0, 16.5, 'drift', 9); w.coins('ring', -1.5, 0, 16.5, { n: 8, r: 2.1, flag: 'drift' }); w.pole(3.4, 0, 14.6, 5.2); w.coins('stack', 3.95, 0, 15, { n: 5 });
       for (const [x, z] of [[-1, 16], [-1, 13], [-4, 6], [1, 2]]) w.gem(x, 0, z);
       w.put('house', ...w.cell(5, 4, 2, 0), 0.2, 1.3, { 0: { material: 'planks' }, 1: snowcap('shingles', 0.8) });
       w.put('tower', ...w.cell(6, 1, 2.5, 0), 0, 2.2, { 0: snowcap('blocks', 0.4) });
@@ -368,7 +446,19 @@ export const WORLDS = {
       w.flat(0, 0, 0, 122, 122, 'lava', 6);
       w.npc('robot', 2, 1.25, 16, Math.PI, { roam: 1.5, say: 'UNIT 7. The moving decks run on a fixed timetable. Do not fall.' }); w.npc('robot', -11, 1.25, 0.2, 1.2, { say: 'FURNACE STACK IS NORTH. LAVA IS EVERYWHERE ELSE.' });
       w.mover(box(3, 0.4, 3, 1, 1), 'hazard', { path: [[15.5, 1, 3], [25, 1, 3]], period: 8 }); w.mover(box(3, 0.4, 3, 1, 1), 'hazard', { path: [[-15.5, 1, -2], [-26, 1, -2]], period: 9 }); w.mover(box(3, 0.4, 3, 1, 1), 'hazard', { path: [[0, 1, 21.5], [0, 3.2, 28]], period: 7 });
-      w.scatter(14, (x, y, z) => w.gem(x, y, z), 3); w.scatter(8, (x, y, z, n) => w.put(n % 3 ? 'rock' : 'crate', x, y, z, n, 1 + (n % 3) * 0.4, n % 3 ? { 0: crust } : {}), 2); w.scatter(4, (x, y, z, n) => w.enemy(n % 2 ? 'ember' : 'slime', x, y, z, n % 2 ? { roam: 0 } : { roam: 3, over: { 0: { material: 'flatcolor', colorA: [0.95, 0.35, 0.1] }, 1: { material: 'eye', kind: 0, colorA: [0.95, 0.35, 0.1], colorC: [0.2, 0.05, 0.02] } } }), 4); w.scatter(5, (x, y, z, n) => (n % 2 ? w.enemy('chomper', x, y, z, { vary: n + 1 }) : w.enemy('critter', x, y, z, { over: { 0: { material: 'visage', seed: 2, colorA: [0.75, 0.2, 0.1] } } })), 4); w.put('chest', 0, 2.05, -9.6, 0, 0.9);
+      w.scatter(14, (x, y, z) => w.gem(x, y, z), 3); w.scatter(8, (x, y, z, n) => w.put(n % 3 ? 'rock' : 'crate', x, y, z, n, 1 + (n % 3) * 0.4, n % 3 ? { 0: crust } : {}), 2); w.scatter(4, (x, y, z, n) => w.enemy(n % 2 ? 'ember' : 'slime', x, y, z, n % 2 ? { roam: 0 } : { roam: 3, over: { 0: { material: 'flatcolor', colorA: [0.95, 0.35, 0.1] }, 1: { material: 'eye', kind: 0, colorA: [0.95, 0.35, 0.1], colorC: [0.2, 0.05, 0.02] } } }), 4); w.scatter(5, (x, y, z, n) => (n % 2 ? w.enemy('chomper', x, y, z, { vary: n + 1 }) : w.enemy('critter', x, y, z, { over: { 0: { material: 'visage', seed: 2, colorA: [0.75, 0.2, 0.1] } } })), 4);
+      // lived in (WORLDS.md): machines that move, fire on a timer, things to collect over the gaps
+      const D = 1.25; w.chest(0, D, 19.3, Math.PI, 5); w.fire('flamejet', -1.3, D, 11, { period: 3 }); w.fire('flamejet', 1.3, D, 15, { period: 3.6 }); w.put('girder', 0, D, 17, 0, 1); w.put('gear', -3.4, D, 3.5, 0, 1); w.put('gear', -9, D, 0.6, Math.PI / 2, 0.8);
+      w.put('tank', -9.4, D, -4, 0, 0.7); w.put('valve', 12.6, D, 5.6, Math.PI, 1); w.put('crane', 12.4, D, -0.2, Math.PI, 0.9); w.put('console', 12.7, D, 2.6, -Math.PI / 2, 1); w.put('vent', 2.7, D, -1, 0, 1); w.smoke(2.7, 1.45, -1, { color: [0.9, 0.9, 0.95], rise: 2.6, life: 1.1, every: 0.12 });
+      for (const [x, z, l] of [[-12.6, 0.3, 1], [-13, -0.7, 0], [-3, -3, 1]]) w.breakable('drum', x, D, z, { s: 0.85, loot: l });
+      w.coins('line', -6, 1.55, -1, { n: 4, ry: Math.PI / 2, r: 1.1 }); w.coins('line', 5.8, 1.55, 1.5, { n: 4, ry: Math.PI / 2, r: 1.1 }); w.coins('line', 0, D, 13, { n: 7, r: 1.6 }); w.coins('line', 20, 1.5, 3, { n: 5, ry: Math.PI / 2, r: 1.7 }); w.coins('line', -20.5, 1.5, -2, { n: 5, ry: Math.PI / 2, r: 1.7 });
+      w.prize(-2.4, D, -1.5, 3); w.prize(10.5, D, 4.5, 'heart'); w.spring(2.8, D, 3); w.pole(8.3, D, 5.8, 5.5); w.coins('stack', 8.85, D, 6.2, { n: 5 });
+      // a way out over the lava: three plates that drop away under you, then a turntable with the prize on it
+      for (let i = 0; i < 3; i++) w.mover(box(2, 0.3, 2, 1, 1), 'hazard', { kind: 'fall', path: [[5.6 + i * 2.5, 1.2 + i * 0.25, -3 - i * 2.3]] });
+      w.mover(cyl(2.0, 2.0, 0.4, 10, 6, 0.4), { material: 'diamonds', colorA: [0.45, 0.4, 0.36] }, { kind: 'spin', rate: 0.6, path: [[12.6, 1.9, -10.4]] }); w.gem(12.6, 2.2, -10.4); w.coins('ring', 12.6, 2.15, -10.4, { n: 6, r: 1.5 });
+      w.button(-12.4, D, -4.2, 'deck', 10); w.coins('arc', 0, 2.2, -5.6, { n: 6, r: 1.0, h: 1.4, flag: 'deck' });
+      w.scatter(3, (x, y, z, n) => { w.put('chimney', x, y, z, 0, 1.5); w.smoke(x, y + 7.9, z, { color: [0.3, 0.26, 0.26], rise: 2.2, life: 4, every: 0.25 }); }, 9); w.scatter(7, (x, y, z, n) => w.coins(['ring', 'line', 'arc'][n % 3], x, null, z, { n: 5, r: 1.0, ry: n * 1.3, h: 1.6 }), 7); w.scatter(5, (x, y, z, n) => (n % 2 ? w.put('tank', x, y, z, n, 0.8) : w.breakable('drum', x, y, z, { loot: 2 })), 10);
+      for (const [x, z] of [[9, -6], [-7, 8], [8, 12], [-18, 3], [-6, -14]]) w.smoke(x, 0.2, z, { color: [1, 0.5, 0.1], rise: 1.8, life: 1.4, every: 0.6 });
       for (const [x, z] of [[-2.2, 7.5], [2.2, 7.5], [-2.2, 19], [2.2, 19]]) w.put('torch', x, 1.25, z, 0, 1.2);
       for (const [x, z] of [[0, 9], [0, 12], [10.5, 5], [-11, -4]]) w.gem(x, 1.25, z);
       w.put('pipe', 12, 1.2, 1, 0, 0.8, { 0: 'corrugated' });

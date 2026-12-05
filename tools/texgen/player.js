@@ -47,13 +47,15 @@ export function stepPlayer(P, p, inp, dt, env) {
     const L = P.ladder, d = inp.mag > 0.3 ? Math.cos(wrap(inp.yaw - P.facing)) : 0, v = d > 0.3 ? 1.6 : d < -0.3 ? -1.9 : 0;
     p.y += v * dt; P.climbY += v * dt; P.vy = 0; P.fVel = 0; P.lat = 0;
     if (pressed) { P.ladder = null; P.facing += Math.PI; P.vy = 42 * K; P.fVel = 12 * K; P.action = 'jump'; P.airT = 0; P.noGrab = 0.4; P.ground = false; say('jump'); }
+    else if (L.pole && p.y >= L.y1 - 1.0) { p.y = L.y1 - 1.0; if (v > 0) P.climbY -= v * dt; }
     else if (p.y >= L.y1 - 0.02) { P.ladder = null; p.x = L.x - L.nx * 0.55; p.z = L.z - L.nz * 0.55; p.y = L.y1; P.ground = true; P.action = 'walk'; P.landT = 9; P.noGrab = 0.4; }
     else if (p.y <= L.y0 && v < 0) { P.ladder = null; p.y = L.y0; P.ground = true; P.action = 'walk'; P.landT = 9; P.noGrab = 0.4; }
     return;
   }
   if (!P.noGrab && inp.mag > 0.3 && !P.swim && !inp.heavy) for (const L of env.ladders || []) { // walk or jump into a ladder to take hold of it
+    if (L.pole) { const q = Math.hypot(p.x - L.x, p.z - L.z) || 0.01; L.nx = (p.x - L.x) / q; L.nz = (p.z - L.z) / q; } // a pole is taken hold of from whichever side you come
     const ox = p.x - L.x, oz = p.z - L.z, out = ox * L.nx + oz * L.nz, along = Math.abs(ox * L.nz - oz * L.nx);
-    if (out > -0.1 && out < 0.55 && along < 0.4 && p.y > L.y0 - 0.3 && p.y < L.y1 - 0.4 && -(Math.sin(inp.yaw) * L.nx + Math.cos(inp.yaw) * L.nz) > 0.5) {
+    if (out > -0.1 && out < (L.pole ? 0.85 : 0.55) && along < 0.4 && p.y > L.y0 - 0.3 && p.y < L.y1 - 0.4 && -(Math.sin(inp.yaw) * L.nx + Math.cos(inp.yaw) * L.nz) > 0.5) {
       P.ladder = L; p.x = L.x + L.nx * 0.3; p.z = L.z + L.nz * 0.3; p.y = Math.max(p.y, L.y0); P.facing = Math.atan2(-L.nx, -L.nz); P.ground = false; P.action = 'ladder'; P.vy = 0; P.fVel = 0; P.slide = null; P.skid = false; P.climbY = 0; say('grab'); return;
     }
   }

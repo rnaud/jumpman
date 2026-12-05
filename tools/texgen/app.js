@@ -176,7 +176,7 @@ function addMeshes(parts, target, texOf, shade, allLit = false) {
     if (p.pos) mesh.position.set(...p.pos);
     mesh.rotation.order = 'YXZ'; mesh.rotation.y = p.ry || 0;
     if (p.off && !p.shadow) Object.assign(mesh.userData = {}, { off: p.off, base: new THREE.Vector3(...p.pos), bend: p.bend, lag: p.lag, fixed: p.fixed, p0: p.fixed && Float32Array.from(mesh.geometry.attributes.position.array), n0: p.fixed && Float32Array.from(mesh.geometry.attributes.normal.array) });
-    mesh.userData = { ...mesh.userData, slot: p.slot, double: !!p.double, shadow: p.shadow, sky: p.sky, billboard: p.billboard, bob: p.bob, anim: p.anim, ent: p.ent, piv: p.piv, ry: p.ry || 0, y0: mesh.position.y, nonsolid: p.nonsolid || p.shadow || p.sky || !!p.pivot };
+    mesh.userData = { ...mesh.userData, slot: p.slot, double: !!p.double, shadow: p.shadow, sky: p.sky, billboard: p.billboard, bob: p.bob, anim: p.anim, spin: p.spin, sway: p.sway, tag: p.tag, ent: p.ent, piv: p.piv, ry: p.ry || 0, y0: mesh.position.y, nonsolid: p.nonsolid || p.shadow || p.sky || !!p.pivot };
     if (p.rigged) { const { bone, fig, w } = p.rigged; Object.assign(mesh.userData, { bone, fig, w, nonsolid: true, p0: w && Float32Array.from(mesh.geometry.attributes.position.array), n0: w && Float32Array.from(mesh.geometry.attributes.normal.array) }); mesh.matrixAutoUpdate = false; mesh.frustumCulled = false; fig.meshes.push(mesh); mesh.userData.ext = extremes(mesh.geometry); }
     if (p.sky) { mesh.renderOrder = -10; mesh.frustumCulled = false; }
     if (p.shadow) mesh.renderOrder = 5;
@@ -251,6 +251,9 @@ function animate(target, walkK, phase) {
     if (u.sky) m.position.copy(camera.position);
     if (u.billboard) { m.getWorldPosition(tmp); m.rotation.y = Math.atan2(camera.position.x - tmp.x, camera.position.z - tmp.z) - target.rotation.y; }
     if (u.bob) m.position.y = u.y0 + 0.12 * Math.sin(TIME.value * 3 + m.position.x);
+    if (u.spin) m.rotation[u.spin[0]] = TIME.value * u.spin[1] * Math.PI * 2;
+    if (u.sway) m.rotation[u.billboard ? 'z' : 'y'] = (u.ry || 0) + u.sway * (Math.sin(TIME.value * 1.7 + m.position.x) + 0.4 * Math.sin(TIME.value * 4.1 + m.position.z));
+    if (u.tag === 'flame' && m.visible) { const k = 1 + 0.12 * Math.sin(TIME.value * 17 + m.position.x * 5); m.scale.set(2 - k, k, 1); }
     if (u.anim) { // actors walk on their own clock
       const a = u.actor, k = u.anim.always ? 1 : a ? a.moving : walkK, ph = (u.anim.always ? TIME.value * 7 * u.anim.rate : a ? a.phase : phase) + u.anim.phase, th = u.anim.amp * k * Math.sin(ph);
       if (u.off) { // forearm or shin: carried round by the limb above, then folded at its own joint
@@ -464,7 +467,7 @@ function buildAvatar() {
   clearGroup(avatarShadow); addMeshes([{ shadow: true, geometry: blobShadow(0, 0, 0, 0.42) }], avatarShadow);
 }
 const ray = new THREE.Raycaster(), DOWN = new THREE.Vector3(0, -1, 0), tmp = new THREE.Vector3(), dir = new THREE.Vector3();
-function cast(x, y, z, d, far) { ray.set(tmp.set(x, y, z), d); ray.near = 0; ray.far = far; return ray.intersectObjects(walk.solids, false)[0]; }
+function cast(x, y, z, d, far) { ray.set(tmp.set(x, y, z), d); ray.near = 0; ray.far = far; const hs = ray.intersectObjects(walk.solids, false); for (const h of hs) if (h.object.visible) return h; }
 function lock() { try { renderer.domElement.requestPointerLock()?.catch?.(() => {}); } catch {} } // refused in some embedded views: dragging still looks around
 function spawn() {
   const a = ASSETS[state.asset], [x, z, yaw] = a.spawn || [0, 0, 0], h = cast(x, 60, z, DOWN, 200);
@@ -482,9 +485,9 @@ function setWalk(on) {
 const ENV = { cast, STEP, EYE, RADIUS, ladders: [], water(x, z) { for (const q of walk.pools || []) if (x > q.x0 && x < q.x1 && z > q.z0 && z < q.z1) return q.y; return null; } }, TAU = Math.PI * 2, wrapA = (a) => Math.atan2(Math.sin(a), Math.cos(a)), clampN = (v, a, b) => Math.max(a, Math.min(b, v));
 // ---- things that live in a world: gems, people, enemies, signs, lifts and doors (declared by worlds.js, run here)
 let actors = [], worldHalf = 60, AC = null;
-const game = { gems: 0, total: 0, health: 3 };
+const game = { gems: 0, total: 0, health: 3, coins: 0, flags: {} };
 const SOUNDS = { jump: [320, 620, 0.12, 'square'], double: [380, 760, 0.12, 'square'], triple: [450, 1000, 0.22, 'square'], long: [300, 520, 0.16, 'square'], backflip: [300, 700, 0.2, 'square'], side: [340, 720, 0.18, 'square'], wallkick: [420, 840, 0.1, 'square'],
-  gem: [990, 1480, 0.14, 'triangle'], stomp: [300, 90, 0.15, 'square'], hurt: [200, 70, 0.3, 'sawtooth'], pound: [140, 50, 0.2, 'sawtooth'], splash: [900, 200, 0.25, 'triangle'], punch: [240, 160, 0.07, 'square'], throw: [260, 520, 0.12, 'triangle'], spin: [500, 800, 0.1, 'triangle'], grab: [500, 400, 0.06, 'triangle'], win: [660, 1320, 0.5, 'triangle'] };
+  gem: [990, 1480, 0.14, 'triangle'], stomp: [300, 90, 0.15, 'square'], hurt: [200, 70, 0.3, 'sawtooth'], pound: [140, 50, 0.2, 'sawtooth'], splash: [900, 200, 0.25, 'triangle'], punch: [240, 160, 0.07, 'square'], throw: [260, 520, 0.12, 'triangle'], spin: [500, 800, 0.1, 'triangle'], coin: [1320, 1760, 0.07, 'square'], heart: [520, 1040, 0.25, 'triangle'], smash: [180, 60, 0.12, 'sawtooth'], cut: [700, 300, 0.06, 'sawtooth'], open: [260, 780, 0.35, 'triangle'], prize: [400, 900, 0.12, 'square'], click: [150, 110, 0.06, 'square'], tick: [1000, 900, 0.03, 'square'], spring: [200, 900, 0.22, 'triangle'], thud: [110, 60, 0.12, 'square'], cluck: [600, 420, 0.07, 'square'], grab: [500, 400, 0.06, 'triangle'], win: [660, 1320, 0.5, 'triangle'] };
 function beep(kind) {
   const sd = SOUNDS[kind]; if (!sd || !walk.on) return;
   try { AC = AC || new AudioContext(); const [f0, f1, d, type] = sd, t = AC.currentTime, o = AC.createOscillator(), g = AC.createGain(); o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + d); g.gain.setValueAtTime(0.05, t); g.gain.exponentialRampToValueAtTime(0.001, t + d); o.connect(g).connect(AC.destination); o.start(t); o.stop(t + d); } catch {}
@@ -493,7 +496,9 @@ function buildActors(parts) {
   actors = (parts.ents || []).map((def, id) => ({ def, id, meshes: [], x: def.x, y: def.y, z: def.z, yaw: def.ry || 0, moving: 0, phase: id * 1.7, t: (id * 0.37) % 3, tx: def.x, tz: def.z, walk: false, gone: false, squash: 1, squashT: 0, open: 0, time: id * 1.3, tall: (ASSETS[def.name]?.tall ?? (def.name === 'critter' ? 0.75 : 1.5)) * (def.s || 1), hp: ASSETS[def.name]?.hp ?? 1 }));
   for (const m of group.children) if (m.userData.ent != null) { actors[m.userData.ent].meshes.push(m); m.userData.actor = actors[m.userData.ent]; }
   for (const fig of parts.chars || []) { if (fig.ent != null) actors[fig.ent].fig = fig; else fig.base.makeRotationY(fig.ry).setPosition(fig.x, fig.y, fig.z); fig.clip = 'idle'; fig.inp = {}; if (fig.st) fig.st.t = fig.st.ph = (fig.x * 7.3 + fig.z * 3.1) % 5; } // out of step with each other
-  walk.pools = parts.pools || []; ENV.ladders = parts.ladders || []; walk.carry = null;
+  walk.pools = parts.pools || []; ENV.ladders = parts.ladders || []; walk.carry = null; game.coins = 0; game.flags = {};
+  for (const a of actors) { a.tags = {}; for (const m of a.meshes) if (m.userData.tag) (a.tags[m.userData.tag] ||= []).push(m); for (const m of a.tags.off || []) m.visible = false; if (a.def.hid) { a.hid = true; for (const m of a.meshes) m.visible = false; } a.by = a.y; }
+  sparks.life.fill(0); sparks.geo.attributes.position.array.fill(-999); sparks.geo.attributes.position.needsUpdate = true;
   game.total = actors.filter((a) => a.def.kind === 'gem').length; game.gems = 0; game.health = 3; worldHalf = parts.half || 60;
 }
 function poseActor(a) {
@@ -506,6 +511,76 @@ const vanish = (a) => { a.gone = true; for (const m of a.meshes) m.visible = fal
 function hurt(P, dx, dz) { if (P.hurt > 0) return; game.health--; P.hurt = 1.3; P.vy = 6; P.ground = false; P.action = 'fall'; P.facing = Math.atan2(-dx, -dz); P.fVel = -5; P.ledge = null; beep('hurt'); if (game.health <= 0) { game.health = 3; spawn(); } }
 /** An enemy is landed on or pounded: beaten, or with more than one life knocked back (a slime shrinks). */
 function beat(a, quiet) { a.hp = (a.hp ?? 1) - 1; if (!quiet) beep('stomp'); if (a.hp <= 0) { const c = a.fig?.R.clips.die; if (c) { a.st = 'die'; a.tm = 0; a.dieT = Math.min(c.dur || 1, 1.3); } else a.squashT = 0.35; return; } a.st = 'hit'; a.tm = 0; if (ASSETS[a.def.name].ai === 'hopper') a.size = (a.size || 1) * 0.7; }
+// ---- small bits that fly: shards, leaves, sparkles, smoke. One pool of square points, as the games use flat sprites for all of it.
+const sparks = { n: 400, i: 0, life: new Float32Array(400), vel: new Float32Array(1200), g: new Float32Array(400), geo: new THREE.BufferGeometry() };
+sparks.geo.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(1200).fill(-999), 3)); sparks.geo.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array(1200), 3));
+sparks.pts = new THREE.Points(sparks.geo, new THREE.PointsMaterial({ size: 0.16, vertexColors: true, sizeAttenuation: true })); sparks.pts.frustumCulled = false; scene.add(sparks.pts);
+function spark(x, y, z, vx, vy, vz, c, life, g) { const s = sparks, i = (s.i = (s.i + 1) % s.n), P = s.geo.attributes.position, C = s.geo.attributes.color, k = 0.8 + Math.random() * 0.4; P.setXYZ(i, x, y, z); C.setXYZ(i, c[0] * k, c[1] * k, c[2] * k); s.vel[i * 3] = vx; s.vel[i * 3 + 1] = vy; s.vel[i * 3 + 2] = vz; s.life[i] = life; s.g[i] = g; }
+function burst(x, y, z, c, n = 8, v = 3) { for (let i = 0; i < n; i++) { const a = Math.random() * TAU; spark(x, y, z, Math.cos(a) * v * Math.random(), v * (0.5 + Math.random()), Math.sin(a) * v * Math.random(), c, 0.5 + Math.random() * 0.4, 14); } }
+function puff(x, y, z, c, rise, life) { spark(x + (Math.random() - 0.5) * 0.3, y, z + (Math.random() - 0.5) * 0.3, 0.25 + (Math.random() - 0.5) * 0.3, rise, (Math.random() - 0.5) * 0.3, c, life, 0); }
+function stepSparks(dt) { const s = sparks, P = s.geo.attributes.position; let any = false; for (let i = 0; i < s.n; i++) { if (s.life[i] <= 0) continue; any = true; s.life[i] -= dt; if (s.life[i] <= 0) { P.setY(i, -999); continue; } s.vel[i * 3 + 1] -= s.g[i] * dt; P.setXYZ(i, P.getX(i) + s.vel[i * 3] * dt, P.getY(i) + s.vel[i * 3 + 1] * dt, P.getZ(i) + s.vel[i * 3 + 2] * dt); } if (any || s.dirty) P.needsUpdate = s.geo.attributes.color.needsUpdate = true; s.dirty = any; }
+const POUNDED = new Set(['enemy', 'break', 'chest', 'prize', 'post', 'carry']), SHARDS = { pot: [0.7, 0.4, 0.25], jar: [0.35, 0.45, 0.65], tuft: [0.35, 0.7, 0.25], crate: [0.6, 0.42, 0.2], barrel: [0.55, 0.38, 0.2], bonepile: [0.9, 0.88, 0.78], snowman: [0.95, 0.97, 1], icicles: [0.7, 0.9, 1], drum: [0.7, 0.3, 0.15], fruitcrate: [0.9, 0.5, 0.2], haybale: [0.85, 0.7, 0.3] };
+/** What was hidden in something comes out: it hops up from (x, y, z) and can be picked up a moment later. */
+function release(a, x = a.x, y = a.y, z = a.z, under = 0) { for (const o of actors) if (o.def.owner === a.id && o.hid && !o.gone) { const ox = (o.def.x - a.def.x) * (under ? 2 : 1), oz = (o.def.z - a.def.z) * (under ? 2 : 1); o.hid = false; o.x = x + ox; o.z = z + oz; o.y = y + 0.1; const h = cast(o.x, y + 1 - under, o.z, DOWN, 6 + under); o.by = h ? Math.min(h.point.y, y) : y; if (o.by < y - 3 - under) o.by = y; o.vy = 6.5; o.pop = 0; for (const m of o.meshes) m.visible = true; poseActor(o); } }
+function smash(a) { if (walk.carry === a) walk.carry = null; a.held = false; a.vx = a.vz = a.vy = null; burst(a.x, a.y + 0.4, a.z, SHARDS[a.def.name] || [0.6, 0.6, 0.6], a.def.name === 'tuft' ? 7 : 12, 3.5); beep(a.def.name === 'tuft' ? 'cut' : 'smash'); vanish(a); if (!a.def.once) a.respawn = 40; release(a); }
+/** Things that stand still and answer: breakables, chests, prize blocks, posts, buttons, springs and fires. */
+function thing(a, d, dt, on, dist, dx, dz, dy, P, p) {
+  const k = d.kind, atk = on && P.attack && dist < (P.attack === 'punch' ? 1.35 : 1.0) && dy > -1.2 && dy < 1.3 && (dist < 0.4 || (-dx * Math.sin(P.facing) - dz * Math.cos(P.facing)) / dist > 0.2), pound = a.pounded; a.pounded = 0;
+  if (d.rad && on && dist < d.rad + 0.3 && dist > 0.01 && dy > -0.9 && dy < 0.6) { p.x = a.x + (dx / dist) * (d.rad + 0.3); p.z = a.z + (dz / dist) * (d.rad + 0.3); } // it is in the way
+  if (k === 'break') { if (atk || pound || (d.name === 'tuft' && on && P.slide && dist < 0.8 && Math.abs(dy) < 0.8)) { smash(a); if (atk && d.name !== 'tuft') P.fVel *= 0.4; } }
+  else if (k === 'chest') {
+    if (!a.used && (atk || pound)) { a.used = true; a.tm = 0; beep('open'); }
+    if (a.used && a.tm < 1) { a.tm = Math.min(1, a.tm + dt * 2); const e = a.tm * a.tm * (3 - 2 * a.tm); for (const m of a.tags.lid || []) m.rotation.x = -1.9 * e; if (a.tm > 0.5 && !a.out) { a.out = true; release(a, a.x + Math.sin(a.yaw) * 1.2, a.y, a.z + Math.cos(a.yaw) * 1.2); burst(a.x, a.y + 0.8, a.z, [1, 0.9, 0.4], 10, 3); } }
+  } else if (k === 'prize') {
+    const under = on && !P.ground && P.vy > 0 && Math.abs(dx) < 0.62 && Math.abs(dz) < 0.62 && p.y + EYE > a.y - 0.45 && p.y < a.y - 0.6;
+    if (!a.used && (under || pound || atk)) { a.used = true; a.tm = 0; beep('prize'); if (under) P.vy = -1; release(a, a.x, a.y + 0.95, a.z, 2.1); for (const m of a.tags.on || []) m.visible = false; for (const m of a.tags.off || []) m.visible = true; }
+    if (a.used && a.tm < 0.25) { a.tm += dt; const o = Math.sin(Math.min(1, a.tm / 0.25) * Math.PI) * 0.25; for (const m of a.meshes) if (!m.userData.shadow) m.position.y = m.userData.y0 + o; }
+  } else if (k === 'post') {
+    if (pound === 2 && (a.sunk || 0) < 3) { a.sunk = (a.sunk || 0) + 1; a.y = d.y - a.sunk * 0.3; beep('thud'); burst(a.x, d.y + 0.1, a.z, [0.55, 0.45, 0.3], 6, 2); if (on && Math.abs(p.x - a.x) < 0.4 && Math.abs(p.z - a.z) < 0.4) p.y = Math.max(d.y, p.y - 0.3); poseActor(a); for (const m of a.meshes) m.updateMatrixWorld(); if (a.sunk === 3) release(a, a.x + 0.9, d.y, a.z); }
+  } else if (k === 'button') {
+    let down = on && P.ground && dist < 0.6 && Math.abs(dy) < 0.4; if (!down) for (const o of actors) if (o.def.kind === 'carry' && !o.gone && !o.held && o.vx == null && Math.hypot(o.x - a.x, o.z - a.z) < 0.7 && Math.abs(o.y - a.y) < 0.5) down = true;
+    if (down && !a.down) { beep('click'); if (d.hold !== 'while') game.flags[d.flag] = d.hold || Infinity; }
+    if (d.hold === 'while') game.flags[d.flag] = down ? 1 : 0;
+    else if (Number.isFinite(game.flags[d.flag]) && game.flags[d.flag] > 0) { const f0 = game.flags[d.flag], f1 = (game.flags[d.flag] = Math.max(0, f0 - dt)), step = f1 < 3 ? 0.25 : 0.5; if (Math.floor(f0 / step) !== Math.floor(f1 / step)) beep('tick'); }
+    a.down = down; const sunk = down || (d.hold == null && game.flags[d.flag] > 0); for (const m of a.tags.plate || []) m.position.y = m.userData.y0 - (sunk ? 0.11 : 0);
+  } else if (k === 'spring') {
+    if (on && P.ground && dist < 0.6 && Math.abs(dy) < 0.6 && !(a.tm > 0)) { P.vy = d.power || 16; P.ground = false; P.action = 'triple'; P.airT = 0; P.chain = 0; P.slide = null; a.tm = 0.35; beep('spring'); }
+    if (a.tm > 0) a.tm -= dt; const o = a.tm > 0 ? Math.sin((a.tm / 0.35) * Math.PI) * 0.3 : 0; for (const m of a.tags.pad || []) m.position.y = m.userData.y0 + o; for (const m of a.tags.coil || []) m.scale.y = 1 + o / 0.3;
+  } else if (k === 'fire') {
+    const lit = !d.period || (TIME.value + a.id) % d.period < d.period * 0.5, s = d.s || 1; for (const m of a.tags.flame || []) m.visible = lit;
+    if (lit && Math.random() < dt * 6) spark(a.x + (Math.random() - 0.5) * 0.3, a.y + 0.6 * s, a.z + (Math.random() - 0.5) * 0.3, 0, 1.5 + Math.random(), 0, [1, 0.6, 0.15], 0.7, -1);
+    const [f0, f1] = d.name === 'flamejet' ? [0.2, 1.9] : d.name === 'brazier' ? [1.2, 2.0] : [0, 1.0]; if (lit && on && dist < (d.r || 0.55) * s && dy < f1 * s && dy + 1.2 > f0 * s) hurt(P, dx, dz);
+  }
+}
+/** Small animals that take no part in the game but make a place look inhabited. */
+function ambient(a, d, dt, on, dist, p) {
+  const t = TIME.value + a.id * 7.31, r = d.r || 3, m = a.meshes[0]; a.tm = (a.tm || 0) + dt;
+  if (d.name === 'butterfly' || d.name === 'firefly') {
+    const sl = d.name === 'firefly' ? 0.35 : 1; a.x = d.x + r * Math.sin(t * 0.31 * sl + a.id) * Math.cos(t * 0.17 * sl); a.z = d.z + r * Math.cos(t * 0.23 * sl + a.id * 2) * Math.sin(t * 0.13 * sl + 1); a.y = d.y + 0.7 + 0.5 * Math.sin(t * 0.9 * sl) + (d.name === 'firefly' ? 0.5 : 0.15 * Math.sin(t * 9));
+    poseActor(a); if (m) { if (d.name === 'butterfly') m.scale.x = 0.25 + 0.75 * Math.abs(Math.sin(t * 13)); else m.visible = Math.sin(t * 2.3) > -0.3; }
+  } else if (d.name === 'bird') { // pecks about on the ground, flies off when you come near, and comes back when you have gone
+    if (a.st == null) { a.st = 'peck'; a.x = d.x + Math.cos(a.id * 2.4) * r * 0.5; a.z = d.z + Math.sin(a.id * 2.4) * r * 0.5; a.hx = a.x; a.hz = a.z; }
+    if (a.st === 'peck') { const hop = Math.max(0, Math.sin(t * 5)) * (Math.sin(t * 0.7) > 0.3 ? 0.12 : 0); a.y = d.y + hop; if (hop > 0.01) { a.x += Math.cos(a.id + Math.floor(t * 0.7)) * dt * 0.5; a.z += Math.sin(a.id + Math.floor(t * 0.7)) * dt * 0.5; } if (on && dist < 4.5) { a.st = 'fly'; a.tm = 0; const q = Math.hypot(a.x - p.x, a.z - p.z) || 1; a.fx = (a.x - p.x) / q; a.fz = (a.z - p.z) / q; beep('cut'); } }
+    else if (a.st === 'fly') { a.x += a.fx * 5 * dt; a.z += a.fz * 5 * dt; a.y += 3.2 * dt; if (a.tm > 3) { a.st = 'away'; a.tm = 0; if (m) m.visible = false; } }
+    else if (a.st === 'away') { if (a.tm > 5 && (!on || Math.hypot(p.x - a.hx, p.z - a.hz) > 9)) { a.st = 'land'; a.tm = 0; a.x = a.hx; a.z = a.hz; if (m) m.visible = true; } }
+    else if (a.st === 'land') { a.y = d.y + 6 * Math.max(0, 1 - a.tm / 1.5); if (a.tm > 1.5) a.st = 'peck'; }
+    poseActor(a); if (m) m.scale.y = a.st === 'fly' || a.st === 'land' ? 0.6 + 0.4 * Math.abs(Math.sin(t * 16)) : 1;
+  } else if (d.name === 'fish') { // out of sight under the water, except when it jumps
+    if (a.vis === undefined) { a.vis = false; if (m) m.visible = false; }
+    const cyc = 5 + (a.id % 4), u = ((t % cyc) / 0.9), n = Math.floor(t / cyc), ang = a.id * 1.7 + n * 2.4, vis = u < 1;
+    if (vis) { a.x = d.x + Math.cos(ang) * r * 0.6 + Math.cos(ang + 1.6) * (u - 0.5) * 1.6; a.z = d.z + Math.sin(ang) * r * 0.6 + Math.sin(ang + 1.6) * (u - 0.5) * 1.6; a.y = d.y - 0.3 + Math.sin(u * Math.PI) * 1.0; poseActor(a); if (m) m.rotation.z = (0.5 - u) * 2.2; }
+    if (vis !== !!a.vis) { a.vis = vis; burst(a.x, d.y + 0.05, a.z, [0.8, 0.92, 1], 5, 1.6); if (m) m.visible = vis; }
+  }
+}
+/** A hen: it wanders, runs from you, can be carried, flutters down when thrown, and lets you down gently if you jump holding it. */
+function hen(a, d, dt, on, dist, dx, dz, P) {
+  if (a.held) { if (!P.ground && P.vy < -2.6) P.vy = -2.6; a.squash = 1 + 0.08 * Math.sin(TIME.value * 30); if (Math.random() < dt * 0.7) beep('cluck'); return; }
+  a.squash = 1; if (a.vx != null) return;
+  let speed = 0, yaw = a.yaw;
+  if (on && dist < 2.6) { yaw = Math.atan2(-dx, -dz); speed = 2.4; a.t = 0; } else [yaw, speed] = wander(a, d, dt, 1.0);
+  a.yaw += clampN(wrapA(yaw - a.yaw), -6 * dt, 6 * dt);
+  if (speed) { const sx = Math.sin(a.yaw), sz = Math.cos(a.yaw), nx = a.x + sx * speed * dt, nz = a.z + sz * speed * dt, h = cast(nx, a.y + 0.6, nz, DOWN, 1.2); if (h && Math.abs(h.point.y - a.y) < 0.35 && state.slots[h.object.userData.slot]?.material !== 'lava' && !cast(a.x, a.y + 0.3, a.z, dir.set(sx, 0, sz), 0.5)) { a.x = nx; a.z = nz; a.y = h.point.y; a.squash = 1 + 0.1 * Math.abs(Math.sin(TIME.value * (speed > 1 ? 22 : 9))); } else a.t = 0; }
+}
 // Who fights whom. Everything that fights belongs to a side; sides that differ attack each other on sight, and every side but the town's attacks the player.
 const SIDES = { ghoul: 'undead', bones: 'undead', ghost: 'undead', ogre: 'ogre', knight: 'town', plant: 'plant', spitter: 'plant', ember: 'none', block: 'none' };
 const sideOf = (a) => a.def.side || ASSETS[a.def.name]?.side || SIDES[a.def.name] || 'beast', fights = (a) => a.def.kind === 'enemy' || !!a.def.fights;
@@ -632,29 +707,60 @@ function brain(a, d, s) {
 function stepActors(dt) {
   const p = walk.feet, on = walk.on, P = walk.P; let say = '';
   for (const a of actors) {
-    if (a.gone) { if (a.respawn != null && (a.respawn -= dt) <= 0 && (!on || Math.hypot(p.x - a.def.x, p.z - a.def.z) > 14)) revive(a); continue; } // what was beaten comes back once you are well away
+    if (a.gone) { if (a.respawn != null && (a.respawn -= dt) <= 0 && (!on || Math.hypot(p.x - a.def.x, p.z - a.def.z) > 14)) { revive(a); if (a.def.kind === 'break' || a.def.kind === 'carry') for (const o of actors) if (o.def.owner === a.id && o.def.kind !== 'gem' && o.gone) { o.gone = false; o.hid = true; o.x = o.def.x; o.z = o.def.z; o.y = o.by = o.def.y; } } continue; } // what was beaten comes back once you are well away
     a.safe = Math.max(0, (a.safe || 0) - dt);
     const d = a.def, dx = p.x - a.x, dz = p.z - a.z, dist = Math.hypot(dx, dz), dy = p.y - a.y;
-    if (d.kind === 'gem') { if (on && dist < 0.85 && dy > -1.4 && dy < 1.2) { vanish(a); game.gems++; beep(game.gems === game.total ? 'win' : 'gem'); } continue; }
+    if (d.kind === 'gem' || d.kind === 'coin' || d.kind === 'heart') { // things to collect; some wait hidden inside a pot, a chest or behind a button
+      if (d.flag) { const show = game.flags[d.flag] > 0; if (show === a.hid) { a.hid = !show; for (const m of a.meshes) m.visible = show; if (show) burst(a.x, a.y + 0.6, a.z, [1, 0.9, 0.4], 4, 1.5); } }
+      if (a.hid) continue;
+      if (a.pop != null) { a.pop += dt; a.vy -= 22 * dt; a.y += a.vy * dt; if (a.y <= a.by) { a.y = a.by; a.pop = null; } poseActor(a); if (a.pop != null && a.pop < 0.25) continue; }
+      if (on && dist < (d.kind === 'coin' ? 1.0 : 0.85) && dy > -1.4 && dy < 1.2) {
+        vanish(a); burst(a.x, a.y + 0.7, a.z, d.kind === 'heart' ? [1, 0.4, 0.5] : d.kind === 'coin' ? [1, 0.9, 0.3] : [0.5, 0.95, 1], 5, 2);
+        if (d.kind === 'gem') { game.gems++; beep(game.gems === game.total ? 'win' : 'gem'); } else if (d.kind === 'coin') { game.coins++; beep('coin'); } else { game.health = Math.min(3, game.health + 1); beep('heart'); }
+      }
+      continue;
+    }
+    if (d.kind === 'smoke') { a.t -= dt; if (a.t <= 0) { a.t = d.every || 0.3; puff(a.x, a.y, a.z, d.color || [0.75, 0.75, 0.78], d.rise || 1.4, d.life || 3.5); } continue; }
+    if (d.kind === 'amb') { ambient(a, d, dt, on, dist, p); continue; }
+    if (d.kind === 'break' || d.kind === 'chest' || d.kind === 'prize' || d.kind === 'post' || d.kind === 'button' || d.kind === 'spring' || d.kind === 'fire') { thing(a, d, dt, on, dist, dx, dz, dy, P, p); continue; }
     if (d.kind === 'sign') { if (on && dist < 2.4 && Math.abs(dy) < 1.5) say = d.say; continue; }
-    if (d.kind === 'lift' || d.kind === 'door') { // solid movers: whoever stands on one is carried along
+    if (d.kind === 'lift' || d.kind === 'door' || d.kind === 'gate' || d.kind === 'spin' || d.kind === 'fall') { // solid movers: whoever stands on one is carried along
       let f;
-      if (d.kind === 'door') { a.open += clampN((on && dist < 5 ? 1 : 0) - a.open, -1.3 * dt, 1.3 * dt); f = a.open * a.open * (3 - 2 * a.open); } else { a.time += dt; f = 0.5 - 0.5 * Math.cos((TAU * a.time) / d.period); }
+      const stood = on && P.floor && a.meshes.includes(P.floor.object);
+      if (d.kind === 'spin') { // a turntable: whoever stands on it goes round with it
+        const w = (d.rate || 0.5) * dt; a.yaw += w; if (stood) { const ox = p.x - a.x, oz = p.z - a.z, cs = Math.cos(w), sn = Math.sin(w); p.x = a.x + ox * cs + oz * sn; p.z = a.z - ox * sn + oz * cs; P.facing += w; walk.yaw += w; }
+        poseActor(a); for (const m of a.meshes) m.updateMatrixWorld(); continue;
+      }
+      if (d.kind === 'fall') { // a platform that gives way: it shakes, drops, and is back a few seconds later
+        if (a.st == null) { if (stood) { a.st = 'shake'; a.tm = 0; } } else a.tm += dt;
+        if (a.st === 'shake') { a.x = d.x + Math.sin(a.tm * 60) * 0.03; if (a.tm > 0.7) { a.st = 'drop'; a.tm = 0; a.vy = 0; a.x = d.x; beep('thud'); } }
+        else if (a.st === 'drop') { a.vy -= 20 * dt; const ny = a.y + a.vy * dt; if (stood) p.y += ny - a.y; a.y = ny; if (a.tm > 3) { a.st = 'back'; a.tm = 0; a.y = d.y - 4; } }
+        else if (a.st === 'back') { a.y = d.y - 4 * Math.max(0, 1 - a.tm / 0.8); for (const m of a.meshes) m.visible = true; if (a.tm > 0.8) { a.y = d.y; a.st = null; } }
+        if (a.st === 'drop' && a.tm > 1.2) for (const m of a.meshes) m.visible = false;
+        poseActor(a); for (const m of a.meshes) m.updateMatrixWorld(); continue;
+      }
+      if (d.kind === 'door' || d.kind === 'gate') { a.open += clampN(((d.kind === 'gate' ? game.flags[d.flag] > 0 : on && dist < 5) ? 1 : 0) - a.open, -1.3 * dt, 1.3 * dt); f = a.open * a.open * (3 - 2 * a.open); } else { a.time += dt; f = 0.5 - 0.5 * Math.cos((TAU * a.time) / d.period); }
       const [A, B] = d.path, nx = A[0] + (B[0] - A[0]) * f, ny = A[1] + (B[1] - A[1]) * f, nz = A[2] + (B[2] - A[2]) * f;
-      if (on && P.floor && a.meshes.includes(P.floor.object)) { p.x += nx - a.x; p.y += ny - a.y; p.z += nz - a.z; }
+      if (stood) { p.x += nx - a.x; p.y += ny - a.y; p.z += nz - a.z; }
       a.x = nx; a.y = ny; a.z = nz; poseActor(a); for (const m of a.meshes) m.updateMatrixWorld();
       continue;
     }
     if (a.st === 'die') { a.tm += dt; a.fig.clip = 'die'; a.fig.inp = { speed: 0 }; if (a.tm > a.dieT + 0.25) { vanish(a); a.respawn = 30; } else { if (a.tm > a.dieT) a.size = (a.size || 1) * Math.max(0, 1 - dt * 8); poseActor(a); } continue; } // beaten: it plays its own end, then is gone
     if (d.kind === 'carry') { // a thing to pick up: at rest, held over the head, or flying
+      if (d.fragile && !a.held && a.vx == null && on && ((P.attack && dist < (P.attack === 'punch' ? 1.3 : 0.9) && Math.abs(dy) < 1.2) || a.pounded)) { a.pounded = 0; smash(a); continue; }
+      if (d.alive) hen(a, d, dt, on, dist, dx, dz, P);
+      if (d.rad && on && !a.held && a.vx == null && dist < d.rad + 0.3 && dist > 0.01 && Math.abs(dy) < 0.6) { p.x = a.x + (dx / dist) * (d.rad + 0.3); p.z = a.z + (dz / dist) * (d.rad + 0.3); }
       if (a.held) { const H = [...(avatar.userData.figs || [])][0]?.R.H || 1.3, e = clampN(((a.heldT += dt) - 0.12) / 0.3, 0, 1), u = e * e * (3 - 2 * e), fx = Math.sin(P.facing), fz = Math.cos(P.facing); a.x = p.x + fx * 0.5 * (1 - u); a.z = p.z + fz * 0.5 * (1 - u); a.y = p.y + H * 1.16 * u + 0.02; a.yaw = P.facing; }
       else if (a.vx != null) {
         a.vy -= 20 * dt; const nx = a.x + a.vx * dt, nz = a.z + a.vz * dt, sp = Math.hypot(a.vx, a.vz);
         if (sp > 0.1 && cast(a.x, a.y + 0.3, a.z, dir.set(a.vx / sp, 0, a.vz / sp), 0.4 + sp * dt)) a.vx = a.vz = 0; else { a.x = nx; a.z = nz; }
         a.y += a.vy * dt;
         if (sp > 2) for (const e of actors) if (e.def.kind === 'enemy' && !e.gone && e.st !== 'die' && Math.hypot(e.x - a.x, e.z - a.z) < 0.95 && a.y > e.y + (e.lift || 0) - 0.5 && a.y < e.y + (e.lift || 0) + e.tall + 0.3) { e.pounded = 2; a.vx *= -0.2; a.vz *= -0.2; a.vy = 3; beep('stomp'); } // what it hits is struck as if landed on
+        if (sp > 2) for (const e of actors) if (e !== a && !e.gone && (e.def.kind === 'break' || e.def.kind === 'chest' || (e.def.kind === 'carry' && e.def.fragile && e.vx == null)) && Math.hypot(e.x - a.x, e.z - a.z) < 0.8 && Math.abs(a.y - e.y) < 1.2) { e.pounded = 2; if (e.def.kind === 'carry') smash(e); a.vx *= -0.2; a.vz *= -0.2; }
+        if (d.alive && a.vy < -2.5) a.vy = -2.5;
         const h = a.vy < 0 && cast(a.x, a.y + 0.6, a.z, DOWN, 0.6 - a.vy * dt);
-        if (h) { a.y = h.point.y; a.vx = a.vz = a.vy = null; beep('land'); if (state.slots[h.object.userData.slot]?.material === 'lava') vanish(a); } else if (a.y < -30) vanish(a);
+        if (h && d.fragile) { a.y = h.point.y; smash(a); continue; }
+        if (h) { a.y = h.point.y; a.vx = a.vz = a.vy = null; beep(d.alive ? 'cluck' : 'land'); if (state.slots[h.object.userData.slot]?.material === 'lava') vanish(a); } else if (a.y < -30) vanish(a);
       }
       poseActor(a); for (const m of a.meshes) if (m.userData.shadow) m.visible = !a.held && a.vx == null && !a.gone;
       continue;
@@ -707,7 +813,7 @@ function stepActors(dt) {
   }
   for (const f of group.userData.figs || []) if (f.ent == null) { const dx = p.x - f.x, dz = p.z - f.z, c = Math.cos(f.ry), sn = Math.sin(f.ry); f.inp = { look: on && Math.hypot(dx, dz) < 5 ? new THREE.Vector3(dx * c - dz * sn, p.y + 1.0 - f.y, dx * sn + dz * c) : null }; }
   if (on) {
-    $('stat').textContent = `◆ ${game.gems}/${game.total}   ${'♥'.repeat(game.health)}${'♡'.repeat(3 - game.health)}${game.total && game.gems === game.total ? '   All gems found!' : ''}`;
+    $('stat').textContent = `◆ ${game.gems}/${game.total}   ● ${game.coins}   ${'♥'.repeat(game.health)}${'♡'.repeat(3 - game.health)}${game.total && game.gems === game.total ? '   All gems found!' : ''}`;
     $('say').style.display = say ? '' : 'none'; if (say) $('say').textContent = say;
   }
 }
@@ -738,7 +844,7 @@ function stepWalk(dt) {
   carrying(inp, dt);
   if (!walk.third && inp.mag > 0.05) P.facing = inp.yaw;
   stepPlayer(P, p, inp, dt, ENV);
-  for (const e of P.events) { beep(e); if (e === 'pound') for (const a of actors) if (!a.gone && a.def.kind === 'enemy' && Math.hypot(a.x - p.x, a.z - p.z) < 2.2 && Math.abs(a.y + (a.lift || 0) - p.y) < 0.9) a.pounded = Math.hypot(a.x - p.x, a.z - p.z) < 1.4 ? 2 : 1; } // a ground pound flattens what is right under it and shakes what is near
+  for (const e of P.events) { beep(e); if (e === 'pound') for (const a of actors) if (!a.gone && POUNDED.has(a.def.kind) && Math.hypot(a.x - p.x, a.z - p.z) < 2.2 && Math.abs(a.y + (a.lift || 0) - p.y) < 0.9) a.pounded = Math.hypot(a.x - p.x, a.z - p.z) < 1.4 ? 2 : 1; } // a ground pound flattens what is right under it and shakes what is near
   if (P.floor && state.slots[P.floor.object.userData.slot]?.material === 'lava') { beep('hurt'); game.health = 3; return spawn(); } // lava sends you back to the start
   if (p.y < -25 || Math.abs(p.x) > worldHalf + 5 || Math.abs(p.z) > worldHalf + 5) return spawn();
   const speed = Math.abs(P.fVel), A = P.action, flip = A === 'backflip' || A === 'side' || A === 'triple' || A === 'pound';
@@ -811,7 +917,7 @@ renderer.setAnimationLoop((now) => {
   const dt = Math.min(0.05, (now - last) / 1000); last = now;
   if ($('animate').checked) TIME.value += dt;
   if (walk.on) stepWalk(dt); else { avatarShadow.visible = false; if ($('spin').checked) group.rotation.y += 0.004; controls.update(); }
-  const playing = $('animate').checked ? 1 : 0; if (ASSETS[state.asset].world && (playing || walk.on)) stepActors(dt);
+  const playing = $('animate').checked ? 1 : 0; if (ASSETS[state.asset].world && (playing || walk.on)) stepActors(dt); stepSparks(dt);
   animate(group, LINK.has('phase') ? 1 : playing * (ASSETS[state.asset].character ? 1 : 0.5), LINK.has('phase') ? +LINK.get('phase') : TIME.value * (ASSETS[state.asset].character ? 7 : 3)); // creatures on show move on the spot; in worlds they sway
   if (!ASSETS[state.asset].world) for (const fig of group.userData.figs || []) { fig.clip = state.clip; fig.loop = true; fig.bind = !playing && !LINK.has('ct'); fig.inp = LINK.has('ct') ? { at: +LINK.get('ct') } : { show: true }; } // a figure on show plays the chosen animation on the spot
   stepFigures(group, playing ? dt : 0);
@@ -841,7 +947,7 @@ function sheet(which = 3, yaw = 0.6, cell = 170, cols = 9) {
   });
   camera.position.copy(keep[0]); controls.target.copy(keep[1]); camera.aspect = keep[2]; camera.updateProjectionMatrix(); document.getElementById('sheet')?.remove(); document.body.append(cv); return cv;
 }
-window.__texgen = { sheet, state, tex, setAsset, setStyle, refresh, generate, camera, controls, group, walk, setWalk, stepWalk, TIME, BUMP, avatar, ASSETS, game, stepActors, get actors() { return actors; },
+window.__texgen = { renderer, scene, sheet, state, tex, setAsset, setStyle, refresh, generate, camera, controls, group, walk, setWalk, stepWalk, TIME, BUMP, avatar, ASSETS, game, stepActors, get actors() { return actors; },
   // Quality audit (open the page with #audit): plays a figure's animations and looks at it from all round, above and
   // below, counting the pixels where an inside face shows (painted magenta). Returns the total and the worst views as deep links.
   audit(name, tweaks, clips) {

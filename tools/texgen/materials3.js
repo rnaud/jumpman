@@ -238,7 +238,25 @@ const NEW = {
         o.t = 0.5 + facet - sstep(0.82, 1, d) * 0.25; o.m = x < -0.05 && y < -0.05 && d < 0.6 ? 0.8 : 0;
       };
     } },
+  coin: { label: 'Coin sprite', cat: 'Cutouts', A: [46, 0.9, 0.95], B: [52, 0.45, 1], cutout: true, tile: false, bevel: 0, grain: 0.15, lum: 1.4,
+    make() { return (u, v, o) => { const x = u - 0.5, y = v - 0.5, r = Math.hypot(x, y) / 0.44; o.a = r < 1 ? 1 : 0; const rim = r > 0.78, mark = Math.abs(x) < 0.05 && Math.abs(y) < 0.2; o.h = rim ? 0.2 : 0.6; o.t = (rim ? 0.42 : 0.6) - (x + y) * 0.35 - (mark ? 0.2 : 0); o.m = x < -0.08 && y < -0.08 && r < 0.6 ? 0.7 : 0; }; } },
+  heart: { label: 'Heart sprite', cat: 'Cutouts', A: [355, 0.9, 0.95], B: [350, 0.5, 1], cutout: true, tile: false, bevel: 0, grain: 0.15, lum: 1.4,
+    make() { return (u, v, o) => { const x = Math.abs(u - 0.5) / 0.42, y = (0.42 - v) / 0.42, f = x * x + Math.pow(y * 1.1 - Math.sqrt(x) * 0.75, 2); o.a = f < 1 ? 1 : 0; o.h = 1 - f; o.t = 0.5 + 0.22 * (1 - f) - (v - 0.4) * 0.3; o.m = u < 0.42 && v < 0.36 && f < 0.5 ? 0.8 : 0; }; } },
+  butterfly: { label: 'Butterfly sprite', cat: 'Cutouts', A: [40, 0.9, 1], B: [20, 0.9, 0.5], cutout: true, tile: false, bevel: 0, grain: 0.2, lum: 1.3,
+    make() { return (u, v, o) => { const x = Math.abs(u - 0.5), y = v - 0.5, up = Math.hypot((x - 0.24) / 0.24, (y + 0.14) / 0.3), dn = Math.hypot((x - 0.17) / 0.17, (y - 0.24) / 0.2), body = x < 0.035 && Math.abs(y) < 0.3, d = Math.min(up, dn); o.a = d < 1 || body ? 1 : 0; o.h = body ? 1 : d > 0.72 ? 0.95 : 0.1; o.t = body ? 0.15 : d > 0.72 ? 0.3 : 0.62; o.m = !body && d < 0.3 ? 0.6 : 0; }; } },
+  bird: { label: 'Small bird sprite', cat: 'Cutouts', A: [205, 0.45, 0.6], B: [30, 0.3, 0.95], cutout: true, tile: false, bevel: 0, grain: 0.25,
+    make() { return (u, v, o) => { const body = Math.hypot((u - 0.46) / 0.3, (v - 0.56) / 0.22), head = Math.hypot((u - 0.72) / 0.15, (v - 0.34) / 0.15), beak = u > 0.84 && u < 0.99 && Math.abs(v - 0.36) < (0.99 - u) * 0.4, tail = u < 0.24 && Math.abs(v - 0.5 + (0.24 - u) * 0.6) < 0.07, leg = v > 0.74 && v < 0.96 && (Math.abs(u - 0.42) < 0.02 || Math.abs(u - 0.54) < 0.02), eye = Math.hypot(u - 0.76, v - 0.31) < 0.035;
+      o.a = body < 1 || head < 1 || beak || tail || leg ? 1 : 0; o.h = beak || leg ? 1 : body < 1 && v > 0.58 ? 0.8 : 0.1; o.t = eye ? 0.05 : beak || leg ? 0.7 : 0.5 - (v - 0.5) * 0.35 + (body < 1 && v > 0.6 ? 0.2 : 0); o.m = 0; }; } },
+  fish: { label: 'Fish sprite', cat: 'Cutouts', A: [18, 0.85, 0.95], B: [45, 0.3, 1], cutout: true, tile: false, bevel: 0, grain: 0.25, lum: 1.2,
+    make() { return (u, v, o) => { const body = Math.hypot((u - 0.56) / 0.34, (v - 0.5) / 0.2), tail = u < 0.3 && Math.abs(v - 0.5) < (0.3 - u) * 0.9 + 0.02, fin = Math.abs(u - 0.55) < 0.1 && v < 0.34 && v > 0.22 + Math.abs(u - 0.55), eye = Math.hypot(u - 0.76, v - 0.45) < 0.035;
+      o.a = body < 1 || tail || fin ? 1 : 0; o.h = v > 0.55 ? 0.9 : 0.15; o.t = eye ? 0.05 : 0.55 - (v - 0.5) * 0.5 + (Math.abs(fract(u * 7) - 0.5) < 0.12 && body < 0.9 ? -0.1 : 0); o.m = v < 0.42 && body < 0.6 ? 0.5 : 0; }; } },
+  cobweb: { label: 'Cobweb', cat: 'Cutouts', A: [220, 0.08, 0.95], B: [220, 0.1, 0.7], cutout: true, tile: false, bevel: 0, grain: 0.1,
+    make() { return (u, v, o) => { const r = Math.hypot(u, v), a = Math.atan2(v, u) / (Math.PI / 2), spoke = Math.abs(fract(a * 5 + 0.5) - 0.5) * r < 0.012, sag = r + 0.035 * Math.cos(a * 5 * TAU), ring = Math.abs(fract(sag * 5.5) - 0.5) < 0.05; o.a = r < 1.02 && (spoke || ring) ? 1 : 0; o.h = 0.3; o.t = 0.72; o.m = 0; }; } },
+  pottery: { label: 'Painted pottery', cat: 'Fabric and decor', A: [18, 0.6, 0.62], B: [42, 0.35, 0.92], bevel: 0.1, grain: 0.5, tileV: false,
+    make(c) { const s = c.seed; return (u, v, o) => { const n = fbm(u, v, 4 * c.ax, 4, 2, s), band = v > 0.28 && v < 0.44, zig = band && Math.abs(fract(u * 4 * c.ax) - 0.5) * 0.3 > Math.abs(v - 0.36) ; o.h = zig ? 1 : band ? 0.75 : 0.1 + n * 0.2; o.t = (zig ? 0.72 : band ? 0.3 : 0.5) + (n - 0.5) * 0.14 - sstep(0.75, 1, v) * 0.15; o.m = 0; }; } },
+  hay: { label: 'Hay', cat: 'Fabric and decor', A: [44, 0.7, 0.78], B: [36, 0.6, 0.45], bevel: 0.5, grain: 1.2,
+    make(c) { const s = c.seed, nx = cnt(14, c.sx); return (u, v, o) => { const a = fbm(u, v, nx, 2 * c.ay, 2, s), b = fbm(u, v, 3 * c.ax, 3 * c.ay, 2, s + 3), tie = Math.abs(fract(v * c.ay + 0.25) - 0.5) < 0.035; o.h = tie ? 1 : a; o.t = tie ? 0.25 : 0.5 + (a - 0.5) * 0.5 + (b - 0.5) * 0.2; o.m = 0; }; } },
 };
 Object.assign(MATERIALS, NEW);
-const ANIM = { flame: { glow: 1 }, gem: { glow: 0.7 }, lantern: { glow: 1 }, skyline: { glow: 1 }, face: { glow: 0.35 } };
+const ANIM = { flame: { glow: 1 }, gem: { glow: 0.7 }, coin: { glow: 0.7 }, heart: { glow: 0.7 }, lantern: { glow: 1 }, skyline: { glow: 1 }, face: { glow: 0.35 } };
 for (const [k, v] of Object.entries(ANIM)) MATERIALS[k].anim = v;
