@@ -16,6 +16,11 @@ const NEW = {
     // Ocarina's hands: the four fingers are one flat block, and a 16-texel texture of three dark lines makes them fingers.
     // Top half plain skin for the palm and the back of the hand, bottom half the fingers.
     make() { return (u, v, o) => { o.h = 0.5; o.m = 0; o.t = 0.54 - 0.05 * v; if (v > 0.52) { const x = Math.abs(fract(u * 4) - 0.5), edge = u > 0.12 && u < 0.88; if (edge && x > 0.4) o.t -= 0.3 * sstep(0.52, 0.62, v); } else if (v > 0.47) o.t -= 0.05; }; } },
+  fitting: { label: 'Buckle and button', cat: 'Characters', A: [45, 0.7, 0.6], B: [30, 0.4, 0.15], bevel: 0.4, grain: 0.1, tile: false, cutout: true,
+    // The small metal things on the townsfolk are their own pieces with their own tiny texture. Left half: a belt buckle, a frame with a bar across. Right half: a round button with two holes.
+    make() { return (u, v, o) => { o.m = 0; o.a = 1;
+      if (u < 0.5) { const x = Math.abs(u * 4 - 1), y = Math.abs(v * 2 - 1), e = Math.max(x, y), frame = e > 0.52, bar = x < 0.14 && y < 0.6; o.a = e < 0.94 ? 1 : 0; o.h = frame || bar ? 0.9 : 0.2; o.t = frame || bar ? 0.62 - 0.2 * v + (e > 0.8 ? -0.12 : 0) : 0.12; }
+      else { const x = u * 4 - 3, y = v * 2 - 1, r = Math.hypot(x, y), hole = Math.hypot(Math.abs(x) - 0.26, y) < 0.14; o.a = r < 0.86 ? 1 : 0; o.h = hole ? 0.1 : 0.8 - r * 0.4; o.t = hole ? 0.15 : r > 0.66 ? 0.4 : 0.66 - 0.16 * (y + x) * 0.5; } }; } },
   fur: { label: 'Fur', cat: 'Characters', A: [28, 0.6, 0.5], B: [35, 0.5, 0.8], bevel: 0.6, grain: 1.4,
     make(c) {
       const s = c.seed, nx = cnt(10, c.sx);

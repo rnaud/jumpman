@@ -47,8 +47,8 @@ polygons, stretched textures, dark tinted vertex colours, bowls with a landmark)
 ## Characters, sprites, backdrops, more props
 
 - **Characters** (`characters.js`): hero, villager, knight, robot, critter, built from rigid pieces as the games do
-  (measurements in `GEOMETRY.md`). They walk on the spot in the viewer and stand in the test worlds. GLB export is
-  the rest pose: each piece is its own node positioned at its joint, without animation tracks.
+  (measurements in `GEOMETRY.md`). The eight with a skeleton play any of 58 animations in the viewer and act in the test worlds
+  ([ANIMATION.md](ANIMATION.md)). GLB export is the modelled pose: each piece is its own node named after its bone, without animation tracks.
 - **Props** (`props2.js`): signpost, lamp, torch, arch, wall with doorway, wall with window, wall corner, long
   bridge, pipe, chest, floating block, market stall, gravestone, bench, sprite tree, pickup.
 - **Sprites.** Parts flagged `billboard` always face the camera (sprite trees, flames, pickups); in a GLB their node
@@ -66,6 +66,7 @@ polygons, stretched textures, dark tinted vertex colours, bowls with a landmark)
 
 ## Characters and live worlds
 
+- `anim.js` is the skeleton, the 58 procedural animations and the solver (see [ANIMATION.md](ANIMATION.md)).
 - `characters.js` builds figures with the two recipes the games use (see [CHARACTERS.md](CHARACTERS.md)): `toon` for Mario 64 style and `folk` for Ocarina style.
 - **Character shape sliders:** pick a character and change height, head size, build, belly, limb lengths, hands, feet, slouch, arm pose, stance and hair; the model is rebuilt from the new measurements.
 - **Swappable features:** hair style, length and colour, facial hair, eyes, mouth, nose, ears, skin tone, outfit and its colours, and a "Random character" button.

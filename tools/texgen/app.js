@@ -8,6 +8,7 @@ import { MONSTERS } from './monsters.js';
 import { CHARACTERS, FEATURES, COLOURS, PALETTES, restyle } from './characters.js';
 import { makePlayer, stepPlayer } from './player.js';
 import { measure } from './measure.js';
+import { makeRig, makeState, play, update, parentRel, CLIPS, CLIP_GROUPS, PARENT } from './anim.js';
 
 const ASSETS = { ...PROPS, ...CHARACTERS, ...MONSTERS, ...WORLDS };
 const LINK = new URLSearchParams(location.hash.slice(1)), AUDIT = LINK.has('audit'); // #audit paints every inside face magenta: a hole in a model shows at once
@@ -161,6 +162,14 @@ function addMeshes(parts, target, texOf, shade, allLit = false) {
       const lit = allLit || p.lit || ASSETS[state.asset].lighting === 'camera', key = p.slot + (p.double ? 'd' : '') + (p.slot2 != null ? '+' + p.slot2 : '') + (p.sky ? 's' : '') + (lit ? 'L' : '');
       if (!p.geometry.attributes.normal) p.geometry.computeVertexNormals();
       const g = p.baked ? p.geometry : bake(p.geometry, shade, bb.min.y, bb.max.y);
+      const fig = p.shadow ? null : p.char != null ? parts.chars[p.char] : parts.rig ? (parts.fig ||= { rig: parts.rig, s: 1 }) : null;
+      if (fig) { // a figure with a skeleton: each piece is kept in its bone's own frame and placed by the bone every frame (anim.js)
+        fig.R ||= makeRig(fig.rig, fig.s); fig.st ||= makeState(); fig.meshes ||= []; fig.base ||= new THREE.Matrix4(); (target.userData.figs ||= new Set()).add(fig);
+        const bone = p.bone || 'chest', og = fig.R.o[bone], P = g.attributes.position, bl = p.blend || (p.bone ? null : fig.R.blend); let w = p.fixed ? Float32Array.from(p.fixed) : null;
+        if (bl) { w = new Float32Array(P.count); for (let i = 0; i < P.count; i++) { const x = Math.max(0, Math.min(1, (P.getY(i) - bl[0]) / (bl[1] - bl[0]))); w[i] = 1 - x * x * (3 - 2 * x); } } // how much each vertex stays with the bone above
+        if (w && !w.some((x) => x > 0)) w = null;
+        g.translate(-og.x, -og.y, -og.z); p.rigged = { bone, fig, w };
+      }
       if (p.pivot && !p.pos) { const o = p.joint || p.pivot; g.translate(-o[0], -o[1], -o[2]); p.pos = p.pivot; if (p.joint) p.off = p.joint.map((v, i) => v - p.pivot[i]); } // a prop viewed on its own
       mesh = new THREE.Mesh(g, mats[key] || (mats[key] = makeMaterial(texOf(p.slot), !!p.double, p.slot2 != null ? texOf(p.slot2) : null, p.sky, lit)));
     }
@@ -168,12 +177,62 @@ function addMeshes(parts, target, texOf, shade, allLit = false) {
     mesh.rotation.order = 'YXZ'; mesh.rotation.y = p.ry || 0;
     if (p.off && !p.shadow) Object.assign(mesh.userData = {}, { off: p.off, base: new THREE.Vector3(...p.pos), bend: p.bend, lag: p.lag, fixed: p.fixed, p0: p.fixed && Float32Array.from(mesh.geometry.attributes.position.array), n0: p.fixed && Float32Array.from(mesh.geometry.attributes.normal.array) });
     mesh.userData = { ...mesh.userData, slot: p.slot, double: !!p.double, shadow: p.shadow, sky: p.sky, billboard: p.billboard, bob: p.bob, anim: p.anim, ent: p.ent, piv: p.piv, ry: p.ry || 0, y0: mesh.position.y, nonsolid: p.nonsolid || p.shadow || p.sky || !!p.pivot };
+    if (p.rigged) { const { bone, fig, w } = p.rigged; Object.assign(mesh.userData, { bone, fig, w, nonsolid: true, p0: w && Float32Array.from(mesh.geometry.attributes.position.array), n0: w && Float32Array.from(mesh.geometry.attributes.normal.array) }); mesh.matrixAutoUpdate = false; mesh.frustumCulled = false; fig.meshes.push(mesh); mesh.userData.ext = extremes(mesh.geometry); }
     if (p.sky) { mesh.renderOrder = -10; mesh.frustumCulled = false; }
     if (p.shadow) mesh.renderOrder = 5;
     target.add(mesh);
   }
 }
-function clearGroup(g) { for (const m of g.children) { m.geometry.dispose(); if (m.material !== shadowMaterial) m.material.dispose(); } g.clear(); }
+function clearGroup(g) { for (const m of g.children) { m.geometry.dispose(); if (m.material !== shadowMaterial) m.material.dispose(); } g.clear(); g.userData.figs = null; }
+// ---- figures with a skeleton
+const _base = new THREE.Matrix4(), _rel = new THREE.Matrix4(), _sc = new THREE.Vector3();
+/** Move a mesh's shared vertices (a joint ring, the waist of a trunk) part of the way back to the bone above. */
+/** The vertices of a piece that reach furthest in 14 directions: enough to tell how low it comes however it is turned. */
+function extremes(g) {
+  const P = g.attributes.position, out = [], v = new THREE.Vector3();
+  for (const d of [[1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 1], [1, 1, -1], [1, -1, 1], [1, -1, -1]]) for (const s of [1, -1]) { let best = -1e9, at = 0; for (let i = 0; i < P.count; i++) { const q = (P.getX(i) * d[0] + P.getY(i) * d[1] + P.getZ(i) * d[2]) * s; if (q > best) { best = q; at = i; } } out.push(new THREE.Vector3().fromBufferAttribute(P, at)); }
+  return out;
+}
+function skin(m, rel) {
+  const u = m.userData, e = rel.elements, P = m.geometry.attributes.position.array, N = m.geometry.attributes.normal.array, p0 = u.p0, n0 = u.n0, W = u.w;
+  for (let v = 0, i = 0; v < W.length; v++, i += 3) { const w = W[v]; if (!w) continue; const x = p0[i], y = p0[i + 1], z = p0[i + 2], a = n0[i], b = n0[i + 1], c = n0[i + 2];
+    P[i] = x + (e[0] * x + e[4] * y + e[8] * z + e[12] - x) * w; P[i + 1] = y + (e[1] * x + e[5] * y + e[9] * z + e[13] - y) * w; P[i + 2] = z + (e[2] * x + e[6] * y + e[10] * z + e[14] - z) * w;
+    N[i] = a + (e[0] * a + e[4] * b + e[8] * c - a) * w; N[i + 1] = b + (e[1] * a + e[5] * b + e[9] * c - b) * w; N[i + 2] = c + (e[2] * a + e[6] * b + e[10] * c - c) * w; }
+  m.geometry.attributes.position.needsUpdate = true; m.geometry.attributes.normal.needsUpdate = true;
+}
+/** Hang a skirt over the legs. Each vertex keeps its direction from the hips and is moved out to clear every part of a leg at or above its own height
+ *  (D.pts: [x, z, depth, radius] in the hips' frame), so the cloth tents over a raised knee and covers the legs of a figure sitting down. */
+function drape(m, D, e, low) {
+  const u = m.userData, P = m.geometry.attributes.position.array, p0 = u.p0;
+  for (let i = 0; i < p0.length; i += 3) { const x = p0[i], y = p0[i + 1], z = p0[i + 2], f = Math.max(0, Math.min(1, -y / (0.3 * D.d))), kk = f * f * (3 - 2 * f), r0 = Math.hypot(x, z);
+    if (!kk || r0 < 1e-4) { P[i] = x; P[i + 1] = y; P[i + 2] = z; continue; }
+    const dx = x / r0, dz = z / r0, d = -y * D.sy, th = Math.atan2(dx, dz), half = Math.PI / 8; let need = r0 * D.wide, top = 1e9; // the skirt has 8 sides: a vertex answers for the whole eighth of a turn around it, or the flat between two vertices would cut the leg
+    for (const q of D.pts) if (q[2] <= d + 0.1 * D.d) { const l = Math.hypot(q[0], q[1]), a = Math.abs(Math.atan2(Math.sin(th - Math.atan2(q[0], q[1])), Math.cos(th - Math.atan2(q[0], q[1])))); if (a < 1.9) { const n = (l * Math.cos(Math.max(0, a - half)) + q[3]) / Math.cos(half); if (n > need) need = n; if (a < 0.9) top = Math.min(top, q[2] - q[3] * 1.6 - 0.01 * D.d); } }
+    const len = Math.hypot(r0 - D.rt, y); need = Math.min(need, Math.max(r0 * D.wide, D.rt + len * 1.15)); // cloth is only so long: a leg that reaches further comes out from under the hem
+    const fr = Math.max(0, Math.min(1, (-y / D.d - 0.6) / 0.4)), d1 = top < d ? Math.min(d, top + Math.max(0, Math.hypot(r0 - D.rt, y) * 1.2 - Math.hypot(need - D.rt, Math.max(0, top))) * fr * fr * (3 - 2 * fr)) : d; // only the hem hangs: the rings above it rest on the leg // cloth pushed out by a leg lies over it, and only what length is left hangs below the leg
+    const r = r0 + (need - r0) * kk; let X = dx * r, Y = y + (-d1 - y) * kk, Z = dz * r;
+    if (e) { const h = e[1] * X + e[5] * Y + e[9] * Z + e[13]; if (h < low) { const up = low - h; X += e[1] * up; Y += e[5] * up; Z += e[9] * up; } } // cloth that reaches the floor lies on it
+    P[i] = X; P[i + 1] = Y; P[i + 2] = Z; }
+  m.geometry.attributes.position.needsUpdate = true;
+}
+/** Put a figure's pieces where its bones are. fig.base: where the figure stands; fig.flat: squashed flat by a stomp. */
+function poseFigure(fig) {
+  const st = fig.st, sc = st.scale || [1, 1, 1]; _base.copy(fig.base).scale(_sc.set(sc[0], sc[1] * (fig.flat ?? 1), sc[2]));
+  if (st.ground && !fig.bind) { // standing, sitting, lying: the lowest point of the figure rests on the floor
+    let low = st.rest ? 1e9 : 0; for (const m of fig.meshes) { const u = m.userData, e = st.M[u.bone].elements; if (u.bone === 'skirt' || (st.stowed && u.bone.startsWith('prop'))) continue; for (const v of u.ext) low = Math.min(low, e[1] * v.x + e[5] * v.y + e[9] * v.z + e[13]); }
+    if (low < 0 || (st.rest && low < 1e8)) for (const b of Object.keys(PARENT)) st.M[b].elements[13] -= low;
+  }
+  for (const m of fig.meshes) { const u = m.userData; m.matrix.multiplyMatrices(_base, st.M[u.bone]); m.matrixWorldNeedsUpdate = true; if (u.bone === 'skirt' && u.p0) drape(m, st.drape || { sy: 1, wide: 1, pts: [], d: 1, rt: 0 }, st.ground && !fig.bind ? st.M.skirt.elements : null, fig.R.H * 0.004); else if (u.w) skin(m, parentRel(fig.R, st, u.bone, _rel)); }
+}
+/** Advance every figure in a group. A figure plays fig.clip with fig.inp (see anim.js update); fig.bind shows it as modelled, unposed. */
+function stepFigures(target, dt) {
+  for (const fig of target.userData.figs || []) {
+    const st = fig.st;
+    if (fig.bind) { for (const b of Object.keys(PARENT)) st.M[b].makeTranslation(fig.R.o[b].x, fig.R.o[b].y, fig.R.o[b].z); st.scale = [1, 1, 1]; st.drape = null; }
+    else { if (fig.clip) play(st, fig.clip); if (fig.loop && st.done && st.t > CLIPS[st.clip].dur + 0.5) play(st, st.clip, true); update(fig.R, st, dt, fig.inp || {}); }
+    poseFigure(fig);
+  }
+}
 /** Per-frame motion: sprites face the camera, limbs swing, pickups bob, the backdrop follows the camera. walkK: 0 to 1 how much of the walk cycle to play. */
 /** Turn a tube about its joint, leaving the ring that it shares with the limb above where it is: the skin stretches across the joint, as in the games. */
 function fold(m, b) {
@@ -229,6 +288,9 @@ function refresh(what = 'slot') {
 }
 
 // ---- UI
+state.clip = 'walk';
+$('sheetBtn').onclick = () => sheet(3, group.rotation.y + 0.6);
+{ const sel = $('clip'); for (const gname of CLIP_GROUPS) { const og = document.createElement('optgroup'); og.label = gname; for (const c of Object.values(CLIPS)) if (c.group === gname) og.append(new Option(c.label, c.name)); sel.append(og); } sel.value = state.clip; sel.onchange = () => { state.clip = sel.value; $('animate').checked = true; }; }
 const fill = (sel, entries) => { sel.innerHTML = ''; for (const [v, l] of entries) sel.add(new Option(l, v)); };
 fill($('style'), Object.entries(STYLES).map(([k, v]) => [k, v.label]));
 for (const [label, set] of [['Objects', PROPS], ['Characters', CHARACTERS], ['Monsters', MONSTERS], ['Test worlds', WORLDS]]) { const g = document.createElement('optgroup'); g.label = label; for (const [k, v] of Object.entries(set)) g.append(new Option(v.label, k)); $('asset').append(g); }
@@ -347,6 +409,7 @@ $('saveGlb').onclick = () => {
     if (mesh.userData.shadow || mesh.userData.sky) return; // viewer-only helpers
     const g = mesh.geometry.clone(), uv = g.attributes.uv; for (let i = 0; i < uv.count; i++) uv.setY(i, 1 - uv.getY(i)); // glTF has V pointing down
     const { slot, double } = mesh.userData, key = slot + (double ? 'd' : ''), m = new THREE.Mesh(g, mats[key] || (mats[key] = mk(slot, double))); m.name = `${state.asset}_${n}${mesh.userData.billboard ? '_billboard' : ''}`; m.position.copy(mesh.position); m.rotation.set(0, mesh.userData.ry, 0); out.add(m);
+    if (mesh.userData.fig) { const u = mesh.userData, o = u.fig.R.o[u.bone]; if (u.p0) { g.attributes.position.array.set(u.p0); g.attributes.normal.array.set(u.n0); } g.translate(o.x, o.y, o.z); m.name += '_' + u.bone; m.position.set(0, 0, 0); m.rotation.set(0, 0, 0); m.applyMatrix4(u.fig.base); } // a figure is saved as modelled, each piece named after its bone
   });
   new GLTFExporter().parse(out, (buf) => download(new Blob([buf], { type: 'model/gltf-binary' }), `${state.asset}_${state.style}_${state.slots[0].seed}.glb`), (e) => alert('GLB export failed: ' + e), { binary: true });
 };
@@ -419,11 +482,13 @@ function beep(kind) {
 function buildActors(parts) {
   actors = (parts.ents || []).map((def, id) => ({ def, id, meshes: [], x: def.x, y: def.y, z: def.z, yaw: def.ry || 0, moving: 0, phase: id * 1.7, t: (id * 0.37) % 3, tx: def.x, tz: def.z, walk: false, gone: false, squash: 1, squashT: 0, open: 0, time: id * 1.3, tall: (ASSETS[def.name]?.tall ?? (def.name === 'critter' ? 0.75 : 1.5)) * (def.s || 1) }));
   for (const m of group.children) if (m.userData.ent != null) { actors[m.userData.ent].meshes.push(m); m.userData.actor = actors[m.userData.ent]; }
+  for (const fig of parts.chars || []) { if (fig.ent != null) actors[fig.ent].fig = fig; else fig.base.makeRotationY(fig.ry).setPosition(fig.x, fig.y, fig.z); fig.clip = 'idle'; fig.inp = {}; if (fig.st) fig.st.t = fig.st.ph = (fig.x * 7.3 + fig.z * 3.1) % 5; } // out of step with each other
   game.total = actors.filter((a) => a.def.kind === 'gem').length; game.gems = 0; game.health = 3; worldHalf = parts.half || 60;
 }
 function poseActor(a) {
   const c = Math.cos(a.yaw), s = Math.sin(a.yaw);
-  for (const m of a.meshes) { const [px, py, pz] = m.userData.piv; m.position.set(a.x + px * c + pz * s, a.y + py * a.squash, a.z - px * s + pz * c); m.userData.y0 = m.position.y; if (m.userData.base) m.userData.base.copy(m.position); if (!m.userData.billboard) m.rotation.y = a.yaw; m.scale.y = a.squash; }
+  if (a.fig) { a.fig.base.makeRotationY(a.yaw).setPosition(a.x, a.y, a.z); a.fig.flat = a.squash; }
+  for (const m of a.meshes) { if (m.userData.bone) continue; const [px, py, pz] = m.userData.piv; m.position.set(a.x + px * c + pz * s, a.y + py * a.squash, a.z - px * s + pz * c); m.userData.y0 = m.position.y; if (m.userData.base) m.userData.base.copy(m.position); if (!m.userData.billboard) m.rotation.y = a.yaw; m.scale.y = a.squash; }
 }
 const vanish = (a) => { a.gone = true; for (const m of a.meshes) m.visible = false; };
 function stepActors(dt) {
@@ -456,12 +521,19 @@ function stepActors(dt) {
       if (h && Math.abs(h.point.y - a.y) < 0.45 && state.slots[h.object.userData.slot]?.material !== 'lava' && !cast(a.x, a.y + 0.5, a.z, dir.set(sx, 0, sz), 0.6)) { a.x = nx; a.z = nz; a.y = h.point.y; } else { a.t = 0; speed = 0; }
     }
     a.moving += ((speed ? 1 : 0) - a.moving) * Math.min(1, dt * 8); a.phase += speed * dt * 4;
+    if (a.fig) { // people talk and watch you; enemies run at you and strike when close
+      const f = a.fig, c = Math.cos(a.yaw), sn = Math.sin(a.yaw), close = near && dist < (enemy ? 1.5 : 2.7); a.hit = Math.max(0, (a.hit || 0) - dt);
+      if (enemy && close && speed && a.hit <= 0) a.hit = 0.6;
+      f.clip = a.hit > 0 ? (d.name === 'knight' ? 'thrust' : 'slash') : speed ? (speed / f.R.L > 2.2 ? (d.name === 'ghoul' ? 'chase' : 'run') : d.name === 'ghoul' ? 'lurch' : 'walk') : !enemy && close && d.say ? 'talk' : 'idle';
+      f.inp = { speed, look: near ? new THREE.Vector3(dx * c - dz * sn, dy + 1.0, dx * sn + dz * c) : null };
+    }
     if (on && enemy && dist < 0.55 * (d.s || 1) + 0.3 && dy > -0.3 && dy < a.tall + 0.3) {
       if ((P.vy < -0.5 && dy > a.tall * 0.4) || P.action === 'pound') { a.squashT = 0.35; P.vy = walk.keys.has('Space') ? 12 : 8.5; P.ground = false; P.action = 'jump'; P.chain = 1; P.airT = 0; beep('stomp'); } // landed on it
       else if (P.hurt <= 0) { game.health--; P.hurt = 1.3; P.vy = 6; P.ground = false; P.action = 'fall'; P.facing = Math.atan2(-dx, -dz); P.fVel = -5; P.ledge = null; beep('hurt'); if (game.health <= 0) { game.health = 3; spawn(); } }
     }
     poseActor(a);
   }
+  for (const f of group.userData.figs || []) if (f.ent == null) { const dx = p.x - f.x, dz = p.z - f.z, c = Math.cos(f.ry), sn = Math.sin(f.ry); f.inp = { look: on && Math.hypot(dx, dz) < 5 ? new THREE.Vector3(dx * c - dz * sn, p.y + 1.0 - f.y, dx * sn + dz * c) : null }; }
   if (on) {
     $('stat').textContent = `◆ ${game.gems}/${game.total}   ${'♥'.repeat(game.health)}${'♡'.repeat(3 - game.health)}${game.total && game.gems === game.total ? '   All gems found!' : ''}`;
     $('say').style.display = say ? '' : 'none'; if (say) $('say').textContent = say;
@@ -481,12 +553,12 @@ function stepWalk(dt) {
   if (p.y < -25 || Math.abs(p.x) > worldHalf + 5 || Math.abs(p.z) > worldHalf + 5) return spawn();
   const speed = Math.abs(P.fVel), A = P.action, flip = A === 'backflip' || A === 'side' || A === 'triple' || A === 'pound';
   walk.moving += ((P.ground ? Math.min(1, speed / 2) : 1) - walk.moving) * Math.min(1, dt * 10); if (P.ground) walk.phase += speed * dt * 2.2; else walk.phase = 1.3;
-  let lean = P.skid ? -0.35 : P.ground ? Math.min(0.22, speed * 0.03) : 0;
-  if (A === 'long') lean = 0.9; else if (A === 'backflip') lean = -Math.min(1, P.airT / 0.7) * TAU; else if (A === 'side' || A === 'triple') lean = Math.min(1, P.airT / 0.7) * TAU; else if (A === 'pound') lean = Math.min(1, P.airT / 0.28) * TAU;
-  const c = flip ? 0.6 : 0; // flips turn about the middle of the body, leaning turns about the feet
-  avatar.rotation.set(lean, P.facing, 0, 'YXZ'); avatar.scale.y = P.crouch ? 0.7 : 1;
-  avatar.position.set(p.x - Math.sin(P.facing) * c * Math.sin(lean), p.y + c * (1 - Math.cos(lean)) + (P.ground ? Math.abs(Math.sin(walk.phase)) * 0.04 * walk.moving : 0), p.z - Math.cos(P.facing) * c * Math.sin(lean));
-  avatar.visible = walk.third && !(P.hurt > 0 && Math.floor(P.hurt * 14) % 2); animate(avatar, walk.moving, walk.phase);
+  // the body plays the clip that goes with what the movement code is doing; flips, leans and crouches are all in the clips (anim.js)
+  const clip = P.ledge ? (P.climb > 0 ? 'climbup' : 'ledge') : !P.ground ? ({ jump: 'jump', double: 'double', triple: 'triple', backflip: 'backflip', side: 'sideflip', long: 'long', pound: 'pound', wallkick: 'wallkick' })[A] || 'fall'
+    : P.hurt > 0.95 ? 'hurt' : P.skid ? 'skid' : P.crouch ? (speed > 0.4 ? 'crawl' : 'crouch') : P.landT < 0.22 && speed < 1.5 ? 'land' : speed > 3.6 ? 'run' : speed > 0.25 ? 'walk' : 'idle';
+  for (const fig of avatar.userData.figs || []) { const st = fig.st, was = st.clip; play(st, clip); if (st.clip !== was && !P.ground && !P.ledge) st.t = A === 'jump' ? 0.14 : A === 'backflip' ? 0.1 : A === 'fall' ? 0 : 0.06; fig.clip = null; fig.inp = { speed, vy: P.vy }; } // in the air a clip starts past its wind-up: the game has already left the ground
+  avatar.rotation.set(0, P.facing, 0, 'YXZ'); avatar.position.copy(p);
+  avatar.visible = walk.third && !(P.hurt > 0 && Math.floor(P.hurt * 14) % 2); animate(avatar, walk.moving, walk.phase); stepFigures(avatar, dt);
   const g = P.ground ? null : cast(p.x, p.y + 0.4, p.z, DOWN, 40); avatarShadow.position.set(p.x, (g ? g.point.y : p.y) + 0.05, p.z); avatarShadow.visible = walk.third; // the round shadow stays on the ground: how you judge a landing
   if (walk.third) { // the camera trails behind: it eases after you, swings round behind when you run, and pulls in when a wall is in the way
     const F = walk.focus, kxz = Math.min(1, dt * 10); F.x += (p.x - F.x) * kxz; F.z += (p.z - F.z) * kxz; F.y += (p.y - F.y) * Math.min(1, dt * (P.ground || P.ledge ? 6 : 2.2)); F.y = clampN(F.y, p.y - 1.8, p.y + 1.2);
@@ -543,7 +615,9 @@ renderer.setAnimationLoop((now) => {
   if ($('animate').checked) TIME.value += dt;
   if (walk.on) stepWalk(dt); else { avatarShadow.visible = false; if ($('spin').checked) group.rotation.y += 0.004; controls.update(); }
   const playing = $('animate').checked ? 1 : 0; if (ASSETS[state.asset].world && (playing || walk.on)) stepActors(dt);
-  animate(group, LINK.has('phase') ? 1 : playing * (ASSETS[state.asset].character ? 1 : 0.5), LINK.has('phase') ? +LINK.get('phase') : TIME.value * (ASSETS[state.asset].character ? 7 : 3)); // characters on show walk on the spot; in worlds they sway
+  animate(group, LINK.has('phase') ? 1 : playing * (ASSETS[state.asset].character ? 1 : 0.5), LINK.has('phase') ? +LINK.get('phase') : TIME.value * (ASSETS[state.asset].character ? 7 : 3)); // creatures on show move on the spot; in worlds they sway
+  if (!ASSETS[state.asset].world) for (const fig of group.userData.figs || []) { fig.clip = state.clip; fig.loop = true; fig.bind = !playing && !LINK.has('ct'); fig.inp = LINK.has('ct') ? { at: +LINK.get('ct') } : { show: true }; } // a figure on show plays the chosen animation on the spot
+  stepFigures(group, playing ? dt : 0);
   camera.updateMatrixWorld(); LIGHT_SUN.value.copy(SUN_WORLD).transformDirection(camera.matrixWorldInverse);
   renderer.render(scene, camera);
 });
@@ -551,23 +625,73 @@ renderer.setAnimationLoop((now) => {
 state.display = { filter: 'n64', wrap: 'repeat', shade: STYLES.sm64.shade };
 resize(); setAsset('plane');
 // deep link: index.html#asset=hero&yaw=0.5&still opens that object, turned, without spinning
-{ const q = new URLSearchParams(location.hash.slice(1)), n = q.get('asset'); if (n && ASSETS[n]) { for (const kv of (q.get('shape') || '').split(',')) { const [k, val] = kv.split(':'); if (k && val != null) (state.tweaks[n] ||= {})[k] = /color/i.test(k) ? unhex('#' + val) : val !== '' && Number.isFinite(+val) ? +val : val; } $('asset').value = n; setAsset(n); if (q.has('still')) $('spin').checked = false; if (q.has('rest')) $('animate').checked = false; if (q.has('t')) TIME.value = +q.get('t'); group.rotation.y = +(q.get('yaw') || 0);
-    if (q.has('cam')) { const c = q.get('cam').split(',').map(Number); camera.position.set(c[0], c[1], c[2]); controls.target.set(c[3], c[4], c[5]); controls.update(); } } } // cam=x,y,z,tx,ty,tz places the camera; rest stops the walk
-window.__texgen = { state, tex, setAsset, setStyle, refresh, generate, camera, controls, group, walk, setWalk, stepWalk, TIME, BUMP, avatar, ASSETS, game, stepActors, get actors() { return actors; },
-  // Quality audit (open the page with #audit): walks a figure through its stride and looks at it from all round, above and
+{ const q = new URLSearchParams(location.hash.slice(1)), n = q.get('asset'); if (n && ASSETS[n]) { for (const kv of (q.get('shape') || '').split(',')) { const [k, val] = kv.split(':'); if (k && val != null) (state.tweaks[n] ||= {})[k] = /color/i.test(k) ? unhex('#' + val) : val !== '' && Number.isFinite(+val) ? +val : val; } $('asset').value = n; setAsset(n); if (q.has('still')) $('spin').checked = false; if (q.has('rest')) $('animate').checked = false; if (q.has('t')) TIME.value = +q.get('t'); if (CLIPS[q.get('clip')]) { state.clip = q.get('clip'); $('clip').value = state.clip; } group.rotation.y = +(q.get('yaw') || 0);
+    if (q.has('sheet')) setTimeout(() => sheet(+(q.get('sheet') || 3), +(q.get('yaw') || 0.6)), 300); if (q.has('cam')) { const c = q.get('cam').split(',').map(Number); camera.position.set(c[0], c[1], c[2]); controls.target.set(c[3], c[4], c[5]); controls.update(); } } } // cam=x,y,z,tx,ty,tz places the camera; rest stops the walk
+/** Six moments of a clip that between them show all of it. */
+function sampleTimes(clip) { const c = CLIPS[clip], g = c.gait, span = c.dur || (g ? Math.abs(g.stride) / (g.v * g.duty) : 1.5); return [0, 1, 2, 3, 4, 5].map((i) => (c.dur ? 0.06 + (i / 5) * 0.9 : i / 6) * span); }
+/** Show the figure on screen at one moment of a clip, exactly as the clip gives it. */
+function setPose(clip, t) { for (const fig of group.userData.figs || []) { fig.bind = false; fig.st.clip = clip; update(fig.R, fig.st, 0, { at: t }); poseFigure(fig); } }
+/** Every animation of the figure on show, one picture each, on a sheet over the page. which: 0 to 5, the moment of each clip to show. */
+function sheet(which = 3, yaw = 0.6, cell = 170, cols = 9) {
+  const names = Object.keys(CLIPS), rows = Math.ceil(names.length / cols), cv = document.createElement('canvas'), x = cv.getContext('2d'), src = renderer.domElement, box = new THREE.Box3(), c = new THREE.Vector3(), keep = [camera.position.clone(), controls.target.clone(), camera.aspect];
+  cv.width = cols * cell; cv.height = rows * (cell + 16); cv.id = 'sheet'; cv.style.cssText = 'position:fixed;left:0;top:0;z-index:50;max-width:100vw;max-height:100vh;background:#223;cursor:pointer'; cv.onclick = () => cv.remove(); cv.title = 'Click to close';
+  const H = [...(group.userData.figs || [])][0]?.R.H || 1.5; group.rotation.y = 0; camera.aspect = 1; camera.updateProjectionMatrix(); x.font = '11px sans-serif'; x.textAlign = 'center';
+  names.forEach((n, i) => {
+    setPose(n, sampleTimes(n)[which]); group.updateMatrixWorld(true); box.makeEmpty(); for (const m of group.children) if (!m.userData.shadow) box.expandByObject(m); box.expandByPoint(c.set(0, 0, 0)); box.getCenter(c);
+    const r = Math.max(H * 0.75, box.getSize(new THREE.Vector3()).length() / 2) * 2.5; camera.position.set(c.x + Math.sin(yaw) * r, c.y + r * 0.28, c.z + Math.cos(yaw) * r); camera.lookAt(c); camera.updateMatrixWorld();
+    LIGHT_SUN.value.copy(SUN_WORLD).transformDirection(camera.matrixWorldInverse); renderer.render(scene, camera);
+    const q = Math.min(src.width, src.height), cx = (i % cols) * cell, cy = Math.floor(i / cols) * (cell + 16); x.drawImage(src, (src.width - q) / 2, (src.height - q) / 2, q, q, cx, cy, cell, cell); x.fillStyle = '#fff'; x.fillText(CLIPS[n].label.replace(/ \(.*/, ''), cx + cell / 2, cy + cell + 11);
+  });
+  camera.position.copy(keep[0]); controls.target.copy(keep[1]); camera.aspect = keep[2]; camera.updateProjectionMatrix(); document.getElementById('sheet')?.remove(); document.body.append(cv); return cv;
+}
+window.__texgen = { sheet, state, tex, setAsset, setStyle, refresh, generate, camera, controls, group, walk, setWalk, stepWalk, TIME, BUMP, avatar, ASSETS, game, stepActors, get actors() { return actors; },
+  // Quality audit (open the page with #audit): plays a figure's animations and looks at it from all round, above and
   // below, counting the pixels where an inside face shows (painted magenta). Returns the total and the worst views as deep links.
-  audit(name, tweaks) {
-    if (tweaks) state.tweaks[name] = tweaks; setAsset(name);
-    const box = new THREE.Box3(); for (const m of group.children) if (!m.userData.shadow) box.expandByObject(m);
-    const c = box.getCenter(new THREE.Vector3()), r = box.getSize(new THREE.Vector3()).length() / 2, gl = renderer.getContext(), w = gl.drawingBufferWidth, h = gl.drawingBufferHeight, px = new Uint8Array(w * h * 4), views = [];
+  audit(name, tweaks, clips = ['walk']) {
+    if (tweaks) state.tweaks[name] = tweaks; if (state.asset !== name || tweaks) setAsset(name);
+    const box = new THREE.Box3(); setPose('idle', 0); for (const m of group.children) if (!m.userData.shadow) box.expandByObject(m);
+    const c = box.getCenter(new THREE.Vector3()), r = box.getSize(new THREE.Vector3()).length() / 2 * 1.25, gl = renderer.getContext(), w = gl.drawingBufferWidth, h = gl.drawingBufferHeight, px = new Uint8Array(w * h * 4), views = [];
     let total = 0, shown = 0;
-    for (let f = 0; f < 6; f++) for (let yi = 0; yi < 8; yi++) for (const el of [-0.7, 0.1, 0.9]) {
-      const ph = (f / 6) * Math.PI * 2, yaw = (yi / 8) * Math.PI * 2; TIME.value = ph / 7; group.rotation.y = 0; animate(group, 1, ph);
+    for (const clip of clips) for (const t of sampleTimes(clip)) for (let yi = 0; yi < 8; yi++) for (const el of [-0.7, 0.1, 0.9]) {
+      const yaw = (yi / 8) * Math.PI * 2; group.rotation.y = 0; setPose(clip, t);
       camera.position.set(c.x + Math.sin(yaw) * Math.cos(el) * r * 2.6, c.y + Math.sin(el) * r * 2.6, c.z + Math.cos(yaw) * Math.cos(el) * r * 2.6); controls.target.copy(c); camera.lookAt(c); camera.updateMatrixWorld();
       LIGHT_SUN.value.copy(SUN_WORLD).transformDirection(camera.matrixWorldInverse); renderer.render(scene, camera); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
       let n = 0; for (let i = 0; i < px.length; i += 4) if (px[i] > 240 && px[i + 1] < 15 && px[i + 2] > 240) n++;
-      total += n; if (n) shown++; views.push([n, `asset=${name}&audit&still&rest&phase=${ph.toFixed(2)}&cam=${camera.position.toArray().map((v) => v.toFixed(2)).join(',')},${c.toArray().map((v) => v.toFixed(2)).join(',')}`]);
+      total += n; if (n) shown++; views.push([n, `asset=${name}&audit&still&clip=${clip}&ct=${t.toFixed(2)}&cam=${camera.position.toArray().map((v) => v.toFixed(2)).join(',')},${c.toArray().map((v) => v.toFixed(2)).join(',')}`]);
     }
     return { name, total, views: shown, worst: views.sort((a, b) => b[0] - a[0]).slice(0, 3).filter((v) => v[0]) };
   },
+  // Collision check: plays a figure's animations and reports where one piece passes into another (deeper than they already
+  // overlap as modelled), where a thin or open piece cuts through another, and where anything goes under the floor.
+  collide(name, tweaks, clips = Object.keys(CLIPS), tol = 0.012) {
+    if (tweaks) state.tweaks[name] = tweaks; if (state.asset !== name || tweaks) setAsset(name);
+    const fig = [...(group.userData.figs || [])][0]; if (!fig) return null;
+    const meshes = fig.meshes, H = fig.R.H, kin = (a, b) => a === b || PARENT[a] === b || PARENT[b] === a, D = [1, 0.0131, 0.0277];
+    const soup = (m) => { const P = m.geometry.attributes.position, a = new Float32Array(P.count * 3), v = new THREE.Vector3(), lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9]; for (let i = 0; i < P.count; i++) { v.fromBufferAttribute(P, i).applyMatrix4(m.matrixWorld); a[i * 3] = v.x; a[i * 3 + 1] = v.y; a[i * 3 + 2] = v.z; for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], a[i * 3 + k]); hi[k] = Math.max(hi[k], a[i * 3 + k]); } } return { a, lo, hi, open: !!m.userData.double, bone: m.userData.bone }; };
+    // segment o + t d (0 <= t <= far) against triangle i of soup B
+    const hit = (o, d, far, B, i) => { const a = B.a, e1x = a[i + 3] - a[i], e1y = a[i + 4] - a[i + 1], e1z = a[i + 5] - a[i + 2], e2x = a[i + 6] - a[i], e2y = a[i + 7] - a[i + 1], e2z = a[i + 8] - a[i + 2];
+      const px = d[1] * e2z - d[2] * e2y, py = d[2] * e2x - d[0] * e2z, pz = d[0] * e2y - d[1] * e2x, det = e1x * px + e1y * py + e1z * pz; if (Math.abs(det) < 1e-12) return false;
+      const tx = o[0] - a[i], ty = o[1] - a[i + 1], tz = o[2] - a[i + 2], u = (tx * px + ty * py + tz * pz) / det; if (u < 0 || u > 1) return false;
+      const qx = ty * e1z - tz * e1y, qy = tz * e1x - tx * e1z, qz = tx * e1y - ty * e1x, v = (d[0] * qx + d[1] * qy + d[2] * qz) / det; if (v < 0 || u + v > 1) return false;
+      const t = (e2x * qx + e2y * qy + e2z * qz) / det; return t > 1e-7 && t < far; };
+    const depthIn = (A, B) => { let worst = 0; if (B.open) return 0; // how far the deepest vertex of A sits inside closed B
+      for (let i = 0; i < A.a.length; i += 3) { const o = [A.a[i], A.a[i + 1], A.a[i + 2]]; if (o[0] < B.lo[0] || o[0] > B.hi[0] || o[1] < B.lo[1] || o[1] > B.hi[1] || o[2] < B.lo[2] || o[2] > B.hi[2]) continue;
+        let n = 0; for (let j = 0; j < B.a.length; j += 9) if (hit(o, D, 1e9, B, j)) n++; if (!(n & 1)) continue;
+        let near = 1e9; for (let j = 0; j < B.a.length; j += 9) { const a = B.a, e1 = [a[j + 3] - a[j], a[j + 4] - a[j + 1], a[j + 5] - a[j + 2]], e2 = [a[j + 6] - a[j], a[j + 7] - a[j + 1], a[j + 8] - a[j + 2]], nx = e1[1] * e2[2] - e1[2] * e2[1], ny = e1[2] * e2[0] - e1[0] * e2[2], nz = e1[0] * e2[1] - e1[1] * e2[0], l = Math.hypot(nx, ny, nz); if (l < 1e-12) continue; near = Math.min(near, Math.abs((o[0] - a[j]) * nx + (o[1] - a[j + 1]) * ny + (o[2] - a[j + 2]) * nz) / l); }
+        worst = Math.max(worst, near); } return worst; };
+    const cuts = (A, B) => { let n = 0; for (let i = 0; i < A.a.length; i += 9) for (let e = 0; e < 3; e++) { const p = i + e * 3, q = i + ((e + 1) % 3) * 3, o = [A.a[p], A.a[p + 1], A.a[p + 2]], d = [A.a[q] - o[0], A.a[q + 1] - o[1], A.a[q + 2] - o[2]]; for (let j = 0; j < B.a.length; j += 9) if (hit(o, d, 1, B, j)) n++; } return n; }; // edges of A that pass through B
+    const measureAll = () => { group.rotation.y = 0; group.updateMatrixWorld(true); const S = meshes.map(soup), out = {}; let floor = 0, low = '';
+      for (const s of S) if (s.lo[1] < floor) { floor = s.lo[1]; low = s.bone; }
+      for (let i = 0; i < S.length; i++) for (let j = i + 1; j < S.length; j++) { const A = S[i], B = S[j]; if (kin(A.bone, B.bone)) continue; if (A.lo[0] > B.hi[0] || B.lo[0] > A.hi[0] || A.lo[1] > B.hi[1] || B.lo[1] > A.hi[1] || A.lo[2] > B.hi[2] || B.lo[2] > A.hi[2]) continue;
+        const d = Math.max(depthIn(A, B), depthIn(B, A)) / H, c = A.open || B.open ? cuts(A, B) + cuts(B, A) : 0; if (d > 0 || c) { const key = [A.bone, B.bone].sort().join(' / '), o = (out[key] ||= [0, 0]); o[0] = Math.max(o[0], d); o[1] += c; } }
+      return { out, floor: -floor / H, low }; };
+    fig.bind = true; stepFigures(group, 0); fig.bind = false; const base = measureAll().out, report = {};
+    for (const clip of clips) { const bad = {}; let under = 0, what = '';
+      for (const t of sampleTimes(clip)) { setPose(clip, t); const { out, floor, low } = measureAll(); if (floor > under) { under = floor; what = low; }
+        for (const [key, [d, c]] of Object.entries(out)) { const b = base[key] || [0, 0]; if (d > b[0] + tol || c > b[1] + 3) { const o = (bad[key] ||= [0, 0, t]); if (d - b[0] > o[0] || (c - b[1] > o[1] && d - b[0] >= o[0])) o[2] = t; o[0] = Math.max(o[0], +(d - b[0]).toFixed(3)); o[1] = Math.max(o[1], c - b[1]); } } }
+      if (under > 0.02) bad.floor = [+under.toFixed(3), 0, what];
+      if (Object.keys(bad).length) report[clip] = bad; }
+    return report;
+  },
+  setPose, sampleTimes, CLIPS, figs: () => [...(group.userData.figs || [])],
   measure: () => measure(group.children.filter((m) => !m.userData.shadow && !m.userData.sky).map((m) => ({ geometry: m.geometry, size: [tex[m.userData.slot].result.width, tex[m.userData.slot].result.height], alpha: tex[m.userData.slot].result.meta.alpha }))) };

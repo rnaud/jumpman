@@ -139,6 +139,10 @@ const knob = (k) => (n, d = 1) => (k && Number.isFinite(k[n]) ? k[n] : d);
 
 /** Where the elbow ends up for an arm hung with hang(): the point l1 below the shoulder, leaned and brought forward. */
 const elbowAt = (sh, lean, fwd, l1) => { const v = new THREE.Vector3(0, -l1, 0).applyAxisAngle(new THREE.Vector3(0, 0, 1), lean).applyAxisAngle(new THREE.Vector3(1, 0, 0), -fwd); return [sh[0] + v.x, sh[1] + v.y, sh[2] + v.z]; };
+const SD = (s) => (s > 0 ? 'R' : 'L'); // bone names: R is the +x side
+/** A point or direction of an arm hung with hang(), given in the arm's own frame (see anim.js for the skeleton these feed). */
+const hung = (v, sh, lean, fwd, turn = 0) => { const p = new THREE.Vector3(...v).applyAxisAngle(new THREE.Vector3(0, 1, 0), turn).applyAxisAngle(new THREE.Vector3(0, 0, 1), lean).applyAxisAngle(new THREE.Vector3(1, 0, 0), -fwd); return [sh[0] + p.x, sh[1] + p.y, sh[2] + p.z]; };
+const armJoints = (rig, S, sh, lean, fwd, l1, l2, bend, turn = 0) => { rig.sh[S] = sh; rig.el[S] = hung([0, -l1, 0], sh, lean, fwd, turn); rig.wr[S] = hung([0, -l1 - l2 * Math.cos(bend), l2 * Math.sin(bend)], sh, lean, fwd, turn); rig.pole[S] = hung([0, 0, -1], [0, 0, 0], lean, fwd, turn); };
 const ELBOW = { bend: -0.75, lag: Math.PI }, KNEE = { bend: 1.15, lag: -Math.PI / 2 }; // the forearm folds as the arm comes forward, the shin as the leg does
 
 /** Mario 64 recipe: every limb its own rigid lump, 5-sided, closed where it shows, simply pushed into its neighbour.
@@ -147,7 +151,7 @@ function toon(o) {
   return Object.assign((seed, _shade, k) => {
     const t = knob(k), pick = (n, d) => (k && k[n] != null ? k[n] : d), fit = OUTFITS[k && k.outfit], pants = fit ? fit.toon.pants : o.pants, tall = t('height'), v = (i, a = 0.07) => 1 + (hash(i, 9, seed) - 0.5) * 2 * a; // taller keeps the head and the girth, so it is lankier
     const H = o.h * tall * v(1, 0.04), hs = Math.min(H * 0.8, (H / tall) * o.head * t('head') * v(2, 0.04)), hw = hs * (o.headW || 1.08), hd = hs * (o.headD || 0.98), L = Math.min(H - hs - 0.05, H * o.leg * t('legs')), T = H - hs * 0.92 - L, sw = o.w * t('build') * v(4), wide = t('shoulders'), parts = [];
-    const neck = L + T, hc = H - hs / 2, head = { pivot: [0, neck, 0], anim: { axis: 'z', amp: 0.05, phase: 0 } }, chin = o.chin || 1, belly = Math.max(0, (o.belly || 0) + t('belly', 0)), hair = pick('hair', o.hair);
+    const neck = L + T, hc = H - hs / 2, head = { bone: 'head' }, chin = o.chin || 1, belly = Math.max(0, (o.belly || 0) + t('belly', 0)), hair = pick('hair', o.hair);
     parts.push({ slot: S.body, geometry: loft([[L * 0.72, 0.01], [L * 0.82, sw * 0.4, sw * 0.35], [L + T * 0.3, sw * (0.5 + belly * 0.06), sw * (0.45 + belly * 0.1), sw * (0.03 + belly * 0.08)], [L + T * 0.7, sw * 0.44 * wide, sw * 0.37], [L + T * 0.9, sw * 0.36 * wide, sw * 0.3], [L + T * 1.02, sw * 0.2, sw * 0.19], [L + T * 1.1, 0.01]], 8) });
     if (pants) parts.push({ slot: S.legs, geometry: loft([[L * 0.7, 0.01], [L * 0.8, sw * 0.43, sw * 0.38], [L + T * 0.28, sw * (0.53 + belly * 0.06), sw * (0.48 + belly * 0.1), sw * (0.03 + belly * 0.08)], [L + T * 0.42, sw * (0.51 + belly * 0.05), sw * (0.45 + belly * 0.09), sw * (0.02 + belly * 0.07)], [L + T * 0.44, 0.01]], 8) });
     if (o.eye != null) { const [skin, eyes, mouth] = faceParts(hw, hs, hd, chin, false); parts.push({ ...head, slot: S.face, geometry: at(skin, 0, hc, 0) }, { ...head, slot: o.eye + 1, geometry: at(mouth, 0, hc, 0) }); for (const e of eyes) parts.push({ ...head, slot: o.eye, geometry: at(e, 0, hc, 0) }); }
@@ -155,20 +159,22 @@ function toon(o) {
     features(parts, head, { nose: pick('nose', o.nose === false ? 'none' : 'ball'), ears: pick('ears', o.ears === false ? 'none' : 'round'), facial: pick('facial', o.facial || 'none') }, { hw, hs, hd, hc }, true);
     for (const g of hairFor(hair, hw, hs, hd, chin, false, t('hairLen'))) parts.push({ ...head, slot: S.hair, geometry: at(g, 0, hc, 0) });
     const A = { lean: 0.5, bend: 0.75, fwd: 0.15, ...o.arms }, th = ((o.thick || 1) * t('limbs')) / tall, ar = H * 0.05 * th, al = (T * 0.8 + L * 0.1) * t('arms'), lr = H * 0.07 * th, fr = ((H * 0.07 * (o.thick || 1)) / tall) * t('feet'), fist = ((H * 0.09 * (o.fist || 1)) / tall) * t('hands'), st = (o.stance || 1.15) * t('stance'); // Mario's fist is a fifth of his height across, his shoe nearly a quarter long
-    const lean = A.lean + t('spread', 0), bend = Math.max(0, A.bend + t('elbow', 0));
+    const lean = A.lean + t('spread', 0), bend = Math.max(0, A.bend + t('elbow', 0)), fh0 = Math.max(H * 0.085, lr * 1.1);
+    const rig = { H, toon: true, hips: [0, L, 0], chest: [0, L + T * 0.45, 0], head: [0, neck, 0], blend: [L + T * 0.2, L + T * 0.65], sh: {}, el: {}, wr: {}, pole: {}, hip: {}, kn: {}, an: {}, grip: {}, carry: {}, thick: sw * 0.4, seatH: lr * 1.2, heelH: fh0 * 0.62, faceZ: hd * 0.5, handR: fist, foot: fr * 3, stride: 0.72, sole: [fr * 2.5, fr * 1.0], legR: lr, armR: ar,
+      solids: [['chest', [0, L + T * 0.5, 0], [sw * (0.5 + belly * 0.06), T * 0.62, sw * (0.45 + belly * 0.1)]], ['head', [0, hc, 0], [hw * 0.52, hs * 0.52, hd * 0.52]]] };
     for (const s of [-1, 1]) {
-      const sh = [s * Math.max(sw * (0.31 * wide + 0.04) - ar * 0.1, ar * 0.6), L + T * 0.8, 0], arm = { pivot: sh, anim: swing(s > 0 ? 0 : Math.PI, 0.8) }, l1 = al * 0.5;
+      const sh = [s * Math.max(sw * (0.31 * wide + 0.04) - ar * 0.1, ar * 0.6), L + T * 0.8, 0], arm = { bone: 'arm' + SD(s) }, l1 = al * 0.5; armJoints(rig, SD(s), sh, s * lean, A.fwd, l1, l1, bend);
       parts.push({ ...arm, slot: S.body, geometry: hang(loft([[-l1 - ar * 0.5, 0.01], [-l1, ar * 0.95], [-l1 * 0.5, ar * 1.05], [0, ar * 1.3], [ar * 0.9, ar * 0.8], [ar * 1.3, 0.01]], 5), sh, s * lean, A.fwd) }); // upper arm: a round shoulder sunk into the body, a rounded end inside the forearm
-      const fore = { ...arm, ...ELBOW, joint: elbowAt(sh, s * lean, A.fwd, l1) };
+      const fore = { bone: 'fore' + SD(s) }, hand = { bone: 'hand' + SD(s) };
       parts.push({ ...fore, slot: S.body, geometry: hang(loft([[-l1, 0.01], [-l1 * 0.96, ar * 0.85], [0, ar * 1.0], [ar * 0.5, 0.01]], 5), sh, s * lean, A.fwd, l1, bend) });
-      parts.push({ ...fore, slot: S.hands, geometry: hang(at(ball(fist, fist * 0.95, fist * 1.05, 6, 4), 0, -l1 - fist * 0.6, 0), sh, s * lean, A.fwd, l1, bend) });
-      parts.push({ ...fore, slot: S.hands, geometry: hang(loft([[-l1 * 1.02, 0.01], [-l1 * 1.0, ar * 1.45], [-l1 * 0.72, ar * 1.3], [-l1 * 0.7, 0.01]], 6), sh, s * lean, A.fwd, l1, bend) }); // glove cuff
-      const lx = s * sw * 0.26 * st, leg = { pivot: [lx, L, 0], anim: swing(s > 0 ? Math.PI : 0, 0.7) }, fh = Math.max(H * 0.085, lr * 1.1);
+      parts.push({ ...hand, slot: S.hands, geometry: hang(at(ball(fist, fist * 0.95, fist * 1.05, 6, 4), 0, -l1 - fist * 0.6, 0), sh, s * lean, A.fwd, l1, bend) });
+      parts.push({ ...hand, slot: S.hands, geometry: hang(loft([[-l1 * 1.02, 0.01], [-l1 * 1.0, ar * 1.45], [-l1 * 0.72, ar * 1.3], [-l1 * 0.7, 0.01]], 6), sh, s * lean, A.fwd, l1, bend) }); // glove cuff
+      const lx = s * sw * 0.26 * st, leg = { bone: 'thigh' + SD(s) }, fh = fh0; rig.hip[SD(s)] = [lx, L, 0]; rig.kn[SD(s)] = rig.an[SD(s)] = [lx, fh * 0.62, 0];
       parts.push({ ...leg, slot: S.legs, geometry: at(loft([[-L + fh, 0.01], [-L + fh * 1.05, lr * 0.85], [-L * 0.3, lr], [0.02, lr * 1.1], [0.05, 0.01]], 5), lx, L, 0) }); // leg: closed at both ends
-      parts.push({ ...leg, slot: S.feet, geometry: at(loft([[-fh * 0.62, 0.01], [-fh * 0.6, fr * 1.25, fr * 1.65], [-fh * 0.1, fr * 1.4, fr * 1.8], [fh * 0.55, fr * 1.1, fr * 1.25, -fr * 0.4], [fh * 0.95, 0.01, 0.01, -fr * 0.5]], 6).rotateY(s * 0.3), lx, fh * 0.62, fr * 0.75) });
+      parts.push({ bone: 'foot' + SD(s), slot: S.feet, geometry: at(loft([[-fh * 0.62, 0.01], [-fh * 0.6, fr * 1.25, fr * 1.65], [-fh * 0.1, fr * 1.4, fr * 1.8], [fh * 0.55, fr * 1.1, fr * 1.25, -fr * 0.4], [fh * 0.95, 0.01, 0.01, -fr * 0.5]], 6).rotateY(s * 0.3), lx, fh * 0.62, fr * 0.75) });
     }
-    if (o.extras) o.extras(parts, { H, hs, hw, hd, hc, L, T, sw, neck, ar, al, head, fist }, seed);
-    return parts;
+    if (o.extras) o.extras(parts, { H, hs, hw, hd, hc, L, T, sw, neck, ar, al, head, fist, rig }, seed);
+    parts.rig = rig; return parts;
   }, { o });
 }
 
@@ -197,14 +203,21 @@ function folk(o0) {
     const [cw, cd] = o.chest.map(F), [ww, wd] = o.waist.map(F), [pw, pd] = o.hips.map(F);
     const hs = H - neckY + F(0.01), hw = F(o.headW), hd = F(o.headD), sl = o.slouch, belly = o.belly * F(0.05), bust = (o.bust || 0) * F(0.02), chin = o.chin || 0.72;
     const T = shY - hipY, y = (f) => hipY + T * f, lz = (yy) => { const f = Math.max(0, (yy - hipY) / T); return sl * F(0.07) * f * f; }, sz = lz(shY), hz = sz + sl * F(0.05) + F(0.012), hc = neckY + hs * 0.5 - F(0.012) - sl * F(0.012);
-    const head = { pivot: [0, neckY, hz], anim: { axis: 'z', amp: 0.04, phase: 0 } }, ua0 = F(o.arm[0]) / 2;
+    const head = { bone: 'head', blend: [neckY - F(0.06), neckY - F(0.005)] }, ua0 = F(o.arm[0]) / 2; // hair and beard that hang below the neck stay with the chest when the head turns
+    const rig = { H, hips: [0, hipY, 0], chest: [0, y(0.45), lz(y(0.45))], head: [0, neckY, hz], blend: [y(0.28), y(0.62)], sh: {}, el: {}, wr: {}, pole: {}, hip: {}, kn: {}, an: {}, grip: {}, carry: {}, thick: cd / 2, seatH: F(o.thigh) * 0.55 + F(0.02), heelH: F(o.shin) / 2, faceZ: hz + hd * 0.5, handR: F(o.hand[0]) * 0.5, foot: F(o.foot[0]), sole: [F(o.foot[0]) * 0.72, F(o.foot[0]) * 0.28], legR: F(o.shin) / 2, thighR: F(o.thigh) / 2, armR: F(o.arm[1]) / 2, propLow: {},
+      solids: [['chest', [0, (hipY + shY) / 2, lz(y(0.5)) + belly * 0.4], [Math.max(cw, ww, pw) / 2, (shY - hipY) * 0.62, Math.max(cd, wd, pd) / 2 + bust + belly * 0.5]], ['head', [0, hc, hz], [hw * 0.55, hs * 0.55, hd * 0.55]]] };
     // trunk: hips, waist, ribcage, shoulders, as deep as it is wide; 6 sides
     parts.push({ slot: S.body, geometry: loft([[hipY - F(0.03), 0.01, 0.01, 0], [hipY, pw / 2, pd / 2, 0], [y(0.38), ww / 2 + belly * 0.4, wd / 2 + belly * 0.5, lz(y(0.38)) + belly * 0.7], [y(0.74), Math.max(cw / 2, shX + ua0 * 0.2), cd / 2 + bust, lz(y(0.74)) + cd * 0.06 + bust], [y(0.94), shX + ua0 * 0.75, Math.max(cd * 0.38, ua0 * 1.2), sz], [y(1) + ua0 * 0.55, shX * 0.6 + F(0.01), Math.max(cd * 0.3, ua0), sz], [y(1) + ua0 * 0.55 + F(0.03), F(0.042), F(0.042), sz], [y(1) + ua0 * 0.55 + F(0.045), 0.01, 0.01, sz]], 6) }); // the shoulder ring reaches over both arm joints, so the arms grow out of the trunk
     parts.push({ slot: S.skin, geometry: loft([[shY + ua0 * 0.3, 0.01, 0.01, sz], [shY + ua0 * 0.4, F(0.033), F(0.036), sz], [neckY + F(0.035), F(0.03), F(0.033), hz - F(0.01)], [neckY + F(0.05), 0.01, 0.01, hz - F(0.01)]], 5) }); // neck, closed at both ends
     parts.push({ slot: 7, geometry: open(loft([[shY + ua0 * 0.5, F(0.06), F(0.058), sz + F(0.004)], [shY + ua0 * 0.55 + F(0.04), F(0.04), F(0.045), sz]], 5)) }); // collar
     if (o.belt) parts.push({ slot: 7, geometry: open(loft([[y(0.33), ww * 0.58 + belly * 0.4, wd * 0.59 + belly * 0.5, lz(y(0.38)) + belly * 0.7], [y(0.43), ww * 0.58 + belly * 0.4, wd * 0.59 + belly * 0.5, lz(y(0.38)) + belly * 0.7]], 6)) }); // belt: its own ring of 12 triangles, not paint
-    if (o.skirt != null) { const hem = F(o.skirt), [hx, hdp] = o.hem.map(F); parts.push({ slot: S.legs, double: true, geometry: loft([[hem, hx / 2, hdp / 2, -F(0.01), 0, 0.07], [hem + (hipY - hem) * 0.45, hx * 0.43, hdp * 0.43, 0, 0, 0.05], [hipY, pw * 0.55, pd * 0.57, 0, 0, 0.015], [y(0.36), ww * 0.53 + belly * 0.4, wd * 0.54 + belly * 0.5, lz(y(0.36)) + belly * 0.7], [y(0.4), 0.01, 0.01, lz(y(0.4))]], 8) }); }
-    else parts.push({ slot: S.legs, geometry: loft([[hipY - F(0.06), 0.01], [hipY - F(0.04), pw * 0.5, pd * 0.5], [y(0.1), pw * 0.53, pd * 0.54], [y(0.3), ww * 0.54 + belly * 0.4, wd * 0.56 + belly * 0.5, belly * 0.7], [y(0.33), 0.01, 0.01, belly * 0.7]], 6) });
+    if (o.fit != null) { // a buckle and buttons are their own small pieces with their own texture (left half the buckle, right half a button), as on the originals
+      const trunk = parts[parts.length - (o.belt ? 4 : 3)].geometry, card = (w, h, yy, z, u0) => { const g = new THREE.PlaneGeometry(w, h).toNonIndexed(), uv = g.attributes.uv; for (let i = 0; i < uv.count; i++) uv.setX(i, u0 + uv.getX(i) * 0.5); return at(g, 0, yy, z); };
+      if (o.belt) parts.push({ slot: o.fit, double: true, geometry: card(F(0.062), F(0.05), y(0.38), (frontZ(parts[parts.length - 1].geometry, y(0.38)) ?? 0) + F(0.004), 0) });
+      for (let i = 0; i < (o.buttons || 0); i++) { const yy = y(0.5 + (0.36 * i) / Math.max(1, o.buttons - 1)), z = frontZ(trunk, yy); if (z != null) parts.push({ slot: o.fit, double: true, geometry: card(F(0.03), F(0.03), yy, z + F(0.004), 0.5) }); }
+    }
+    if (o.skirt != null) { const hem = F(o.skirt), [hx, hdp] = o.hem.map(F); rig.skirt = { y: hem, top: [pw * 0.55, pd * 0.57], hem: [hx / 2, hdp / 2] }; parts.push({ slot: S.legs, bone: 'skirt', blend: [hipY, hem + (hipY - hem) * 0.6], double: true, geometry: loft([[hem, hx / 2, hdp / 2, -F(0.01), 0, 0.07], [hem + (hipY - hem) * 0.45, hx * 0.43, hdp * 0.43, 0, 0, 0.05], [hipY, pw * 0.55, pd * 0.57, 0, 0, 0.015], [y(0.36), ww * 0.53 + belly * 0.4, wd * 0.54 + belly * 0.5, lz(y(0.36)) + belly * 0.7], [y(0.4), 0.01, 0.01, lz(y(0.4))]], 8) }); }
+    else parts.push({ slot: S.legs, geometry: loft([[hipY - F(0.062), 0.01], [hipY - F(0.055), Math.max(pw * 0.5, F(o.legX) + F(o.thigh) * 0.74), Math.max(pd * 0.5, F(o.thigh) * 0.76)], [hipY - F(0.01), Math.max(pw * 0.5, F(o.legX) + F(o.thigh) * 0.74), Math.max(pd * 0.5, F(o.thigh) * 0.76)], [y(0.1), pw * 0.53 + belly * 0.14, pd * 0.54 + belly * 0.2, belly * 0.2], [y(0.3), ww * 0.54 + belly * 0.4, wd * 0.56 + belly * 0.5, belly * 0.7], [y(0.33), 0.01, 0.01, belly * 0.7]], 6) });
     if (o.eye != null) { const [skin, eyes, mouth] = faceParts(hw, hs, hd, chin, true); parts.push({ ...head, slot: S.face, geometry: at(skin, 0, hc, hz) }, { ...head, slot: o.eye + 1, geometry: at(mouth, 0, hc, hz) }); for (const e of eyes) parts.push({ ...head, slot: o.eye, geometry: at(e, 0, hc, hz) }); }
     else parts.push({ ...head, slot: S.face, geometry: at(faceUV(skull(hw, hs, hd, chin, 8, true), hw, hs), 0, hc, hz) });
     features(parts, head, o, { hw, hs, hd, hc, hz }, false);
@@ -213,26 +226,27 @@ function folk(o0) {
     const thR = F(o.thigh) / 2, knR = F(o.knee) / 2, shR = F(o.shin) / 2, [fl, fw] = o.foot.map(F), fh = F(0.032), arms = [];
     for (const s of [-1, 1]) {
       const A = { lean: 0.14, bend: 0.3, fwd: sl * 0.2, ...o.arms, ...(s > 0 ? o.armR : o.armL) }, lean = A.lean + o.pose[0], bend = Math.min(2.1, Math.max(0, A.bend + o.pose[1])); // past about 120 degrees the shared elbow ring would fold through itself
-      const sh = [s * shX, shY - ua * 0.45, sz], arm = { pivot: sh, anim: swing(s > 0 ? 0 : Math.PI, 0.55) }, hg = (g, lower) => hang(g, sh, s * lean, A.fwd, lower ? l1 : 0, bend, -s * (A.turn || 0)); // turn: the whole arm twisted about its own length, so a bent forearm crosses the body
-      arms[s] = { ...arm, hg, l1, l2 };
+      const sh = [s * shX, shY - ua * 0.45, sz], arm = { bone: 'arm' + SD(s) }, hg = (g, lower) => hang(g, sh, s * lean, A.fwd, lower ? l1 : 0, bend, -s * (A.turn || 0)); // turn: the whole arm twisted about its own length, so a bent forearm crosses the body
+      arms[s] = { ...arm, hg, l1, l2 }; armJoints(rig, SD(s), sh, s * lean, A.fwd, l1, l2, bend, -s * (A.turn || 0));
       // arm: two 4-sided tubes sharing the elbow ring; shoulder closed, wrist open under the cuff
       const [upper, fore, ring] = bent([[-l1 * 0.2, ua * (o.puff ? 1.6 : 1.2)], [ua * 0.3, ua * 1.0], [ua * 0.9, 0.01]], [[-l2 * 1.03, 0.01], [-l2, fa * 0.7], [-l2 * 0.4, fa * 1.12]], (ua + fa) * 0.47, 4, l1, bend); // closed at the wrist too, inside the hand
-      parts.push({ ...arm, slot: S.body, geometry: hg(upper) });
-      const low = { ...arm, ...ELBOW, joint: elbowAt(sh, s * lean, A.fwd, l1) };
+      parts.push({ ...arm, slot: S.body, double: true, geometry: hg(upper) }); // open at the elbow: drawn from both sides, so an arm folded right up never shows an inside
+      const low = { bone: 'fore' + SD(s) }, hand = { bone: 'hand' + SD(s) };
       parts.push({ ...low, fixed: ring, slot: o.sleeves === false ? S.skin : S.body, geometry: hg(fore) });
       parts.push({ ...low, slot: 7, geometry: hg(open(loft([[-l2 * 1.02, fa * 0.84], [-l2 * 0.84, fa * 0.93]], 4)), true) }); // cuff
-      const [palm, thumb] = handOf(hb, hl, fa, s, o.curl ?? 0.5);
-      parts.push({ ...low, slot: S.hands, geometry: hg(at(palm, 0, -l2, 0), true) }, { ...low, slot: S.hands, geometry: hg(at(thumb, 0, -l2, 0), true) });
+      const [palm, thumb] = handOf(hb, hl, fa, s, (s > 0 ? o.curlR : o.curlL) ?? o.curl ?? 0.5);
+      parts.push({ ...hand, slot: S.hands, geometry: hg(at(palm, 0, -l2, 0), true) }, { ...hand, slot: S.hands, geometry: hg(at(thumb, 0, -l2, 0), true) });
+      rig.grip[SD(s)] = hung([0, -l1 - (l2 + hl * 0.42) * Math.cos(bend), (l2 + hl * 0.42) * Math.sin(bend)], sh, s * lean, A.fwd, -s * (A.turn || 0)); // the middle of the palm: where a held thing sits
       const stride = o.skirt != null ? Math.min(1, Math.atan2(F(o.hem[1]) * 0.36 - F(o.shin), Math.max(0.01, hipY - Math.max(F(o.skirt), ankY))) / 0.5) : 1; // under a skirt the legs take steps short enough to stay inside the hem
-      const lx = s * (o.skirt != null ? Math.min(F(o.legX), F(o.hem[0]) * 0.3 - F(o.shin) * 0.5) : F(o.legX)), leg = { pivot: [lx, hipY, 0], anim: swing(s > 0 ? Math.PI : 0, 0.5 * stride) }, kn = kneeY - hipY, an = ankY - hipY;
-      parts.push({ ...leg, slot: o.skirt != null ? S.skin : S.legs, geometry: at(loft([[kn, knR], [kn * 0.45, thR], [-F(0.02), thR * 1.1], [F(0.01), 0.01]], 4), lx, hipY, 0) }); // thigh, down to the shared knee ring, down to the shared knee ring
-      const shinG = loft([[an - F(0.012), 0.01], [an, shR * 0.72], [kn - (kn - an) * 0.35, shR * 1.15, shR * 1.2, -shR * 0.25], [kn, knR], [kn + knR * 0.6, 0.01]], 4), calf = { ...leg, ...KNEE, bend: KNEE.bend * stride, joint: [lx, kneeY, 0] };
+      const lx = s * (o.skirt != null ? Math.min(F(o.legX), F(o.hem[0]) * 0.3 - F(o.shin) * 0.5) : F(o.legX)), leg = { bone: 'thigh' + SD(s) }, kn = kneeY - hipY, an = ankY - hipY; rig.hip[SD(s)] = [lx, hipY, 0]; rig.kn[SD(s)] = [lx, kneeY, 0]; rig.an[SD(s)] = [lx, ankY, 0]; rig.stride = stride;
+      parts.push({ ...leg, slot: o.skirt != null ? S.skin : S.legs, geometry: at(loft([[kn - knR * 0.7, 0.01], [kn, knR], [kn * 0.45, thR], [-F(0.02), thR * 1.1], [F(0.01), 0.01]], 4), lx, hipY, 0) }); // thigh, down to the shared knee ring and closed below it: the cap is the kneecap when the leg folds
+      const shinG = loft([[an - F(0.012), 0.01], [an, shR * 0.72], [kn - (kn - an) * 0.35, shR * 1.15, shR * 1.2, -shR * 0.25], [kn, knR], [kn + knR * 0.6, 0.01]], 4), calf = { bone: 'shin' + SD(s) };
       parts.push({ ...calf, fixed: ringOf(shinG, (x, yy) => yy > kn - 1e-5), slot: o.skirt != null || o.socks ? S.skin : S.legs, geometry: at(shinG, lx, hipY, 0) }); // shin with a calf
       parts.push({ ...calf, slot: 7, geometry: at(open(loft([[an - F(0.005), shR * 0.97], [an + F(0.035), shR * 0.9]], 4)), lx, hipY, 0) }); // boot top
-      parts.push({ ...calf, slot: S.feet, geometry: at(loft([[0, 0.01, 0.01, fl * 0.22], [0.004, fw * 0.5, fl * 0.5, fl * 0.22], [fh * 1.1, fw * 0.46, fl * 0.42, fl * 0.16], [ankY * 1.05, shR * 0.85, shR * 0.9, 0], [ankY * 1.12, 0.01, 0.01, 0]], 5).rotateY(s * 0.2), lx, 0, 0) }); // shoe: a 5-sided wedge, blunt toe
+      parts.push({ bone: 'foot' + SD(s), slot: S.feet, geometry: at(loft([[0, 0.01, 0.01, fl * 0.22], [0.004, fw * 0.5, fl * 0.5, fl * 0.22], [fh * 1.1, fw * 0.46, fl * 0.42, fl * 0.16], [ankY * 1.05, shR * 0.85, shR * 0.9, 0], [ankY * 1.12, 0.01, 0.01, 0]], 5).rotateY(s * 0.2), lx, 0, 0) }); // shoe: a 5-sided wedge, blunt toe
     }
-    if (o.extras) o.extras(parts, { H, F, hs, hw, hd, hc, hz, sz, shX, shY, hipY, neckY, head, arms, cw, cd, pw, pd, y }, seed);
-    return parts;
+    if (o.extras) o.extras(parts, { H, F, hs, hw, hd, hc, hz, sz, shX, shY, hipY, neckY, head, arms, cw, cd, pw, pd, y, rig }, seed);
+    parts.rig = rig; return parts;
   }, { o: o0 });
 }
 
@@ -256,6 +270,15 @@ export const FEATURES = [
   ['nose', 'Nose', [...own, ['none', 'None'], ['ball', 'Round'], ['wedge', 'Wedge'], ['long', 'Long']]], ['ears', 'Ears', [...own, ['none', 'None'], ['round', 'Round'], ['point', 'Pointed']]],
   ['outfit', 'Outfit', [...own, ...Object.entries(OUTFITS).map(([k, v]) => [k, v.label])]],
 ];
+/** How far forward a shape reaches on its centre line at a height: where a buckle or a button sits. */
+function frontZ(g, yy) {
+  const P = g.attributes.position; let best = null;
+  for (let i = 0; i < P.count; i += 3) { const a = [P.getX(i), P.getY(i), P.getZ(i)], b = [P.getX(i + 1), P.getY(i + 1), P.getZ(i + 1)], c = [P.getX(i + 2), P.getY(i + 2), P.getZ(i + 2)];
+    const d = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]); if (Math.abs(d) < 1e-12) continue;
+    const u = ((0 - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (yy - a[1])) / d, v = ((b[0] - a[0]) * (yy - a[1]) - (0 - a[0]) * (b[1] - a[1])) / d; if (u < 0 || v < 0 || u + v > 1) continue;
+    const z = a[2] + u * (b[2] - a[2]) + v * (c[2] - a[2]); if (best == null || z > best) best = z; }
+  return best;
+}
 /** Colours to swap: [key, label]. */
 export const COLOURS = [['skinColor', 'Skin'], ['hairColor', 'Hair'], ['eyeColor', 'Eyes'], ['mainColor', 'Outfit'], ['secondColor', 'Outfit, second'], ['trimColor', 'Trim']];
 export const PALETTES = { skinColor: [[0.98, 0.78, 0.6], [0.93, 0.78, 0.5], [0.8, 0.58, 0.4], [0.55, 0.36, 0.24], [0.36, 0.24, 0.17], [0.7, 0.72, 0.62], [0.55, 0.75, 0.5]], hairColor: [[0.45, 0.25, 0.1], [0.2, 0.12, 0.06], [0.08, 0.07, 0.07], [0.85, 0.7, 0.3], [0.72, 0.28, 0.1], [0.88, 0.88, 0.85], [0.3, 0.4, 0.75], [0.8, 0.3, 0.55]], eyeColor: [[0.2, 0.35, 0.75], [0.3, 0.3, 0.2], [0.2, 0.5, 0.3], [0.35, 0.22, 0.12], [0.5, 0.2, 0.6]] };
@@ -289,7 +312,7 @@ export const CHARACTERS = {
     build: toon({ h: 1.2, head: 0.47, leg: 0.19, w: 0.38, hair: 'tuft', pants: true, stance: 1.25, arms: { lean: 0.55, bend: 0.9, fwd: 0.2 },
       extras(parts, d) { // scarf: a ring at the neck with a tail behind, and thick eyebrows as real geometry
         parts.push({ slot: 7, geometry: open(loft([[d.neck - d.T * 0.12, d.sw * 0.3, d.sw * 0.27], [d.neck + d.T * 0.02, d.sw * 0.34, d.sw * 0.31], [d.neck + d.T * 0.16, d.sw * 0.27, d.sw * 0.25]], 7)) });
-        parts.push({ slot: 7, pivot: [0, d.neck, -d.sw * 0.25], anim: { axis: 'x', amp: 0.25, phase: 1 }, geometry: place(open(loft([[-d.T * 0.9, 0.01], [-d.T * 0.85, d.sw * 0.13, 0.012], [0, d.sw * 0.1, 0.012]], 4)), 0, d.neck, -d.sw * 0.27, 0, -0.5) });
+        d.rig.tail = [0, d.neck, -d.sw * 0.25]; parts.push({ slot: 7, bone: 'tail', geometry: place(open(loft([[-d.T * 0.9, 0.01], [-d.T * 0.85, d.sw * 0.13, 0.012], [0, d.sw * 0.1, 0.012]], 4)), 0, d.neck, -d.sw * 0.27, 0, -0.5) });
       } }) },
   sprout: { label: 'Sprout villager (Mario 64 recipe)', character: true, slots: [flat([0.9, 0.22, 0.12]), flat([1, 1, 1]), tint('skin', SKIN), face(0), flat([0.25, 0.68, 0.2]), flat([0.42, 0.2, 0.08]), tint('skin', SKIN)],
     build: toon({ h: 0.95, head: 0.5, leg: 0.12, w: 0.42, hair: false, nose: false, headW: 1.12, belly: 1, arms: { lean: 1.0, bend: 0.5, fwd: 0.1 },
@@ -297,36 +320,36 @@ export const CHARACTERS = {
         parts.push({ ...d.head, slot: S.hair, geometry: at(open(loft([[d.hs * 0.12, d.hw * 0.66, d.hd * 0.66], [d.hs * 0.2, d.hw * 0.7, d.hd * 0.7], [d.hs * 0.45, d.hw * 0.5, d.hd * 0.5], [d.hs * 0.6, d.hw * 0.2, d.hd * 0.2], [d.hs * 0.64, 0.01]], 8)), 0, d.hc, 0) });
         parts.push({ ...d.head, slot: S.hair, geometry: place(spike(d.hs * 0.07, d.hs * 0.34, 4), 0, d.hc + d.hs * 0.58, 0, 0.5) });
       } }) },
-  villager: { label: 'Carpenter (Ocarina recipe)', character: true, slots: [wear([0.95, 0.8, 0.45]), plain([0.86, 0.84, 0.8]), tint('skin', [0.93, 0.78, 0.5]), face(1, [0.93, 0.78, 0.5], [0.3, 0.3, 0.2]), tint('hair', [0.2, 0.12, 0.06]), flat([0.15, 0.25, 0.62]), tint('hand', [0.93, 0.78, 0.5]), flat([0.2, 0.32, 0.7])],
+  villager: { label: 'Carpenter (Ocarina recipe)', character: true, slots: [wear([0.95, 0.8, 0.45]), plain([0.86, 0.84, 0.8]), tint('skin', [0.93, 0.78, 0.5]), face(1, [0.93, 0.78, 0.5], [0.3, 0.3, 0.2]), tint('hair', [0.2, 0.12, 0.06]), flat([0.15, 0.25, 0.62]), tint('hand', [0.93, 0.78, 0.5]), flat([0.2, 0.32, 0.7]), { material: 'fitting', colorA: [0.85, 0.7, 0.25] }],
     // measured from the game's carpenter: a chest deeper than it is wide, arms as thick as the neck is long, hands two thirds of a head, baggy thighs over thin shins, long flat shoes
-    build: folk({ h: 1.45, neck: 0.775, shoulderY: 0.69, shoulderX: 0.15, hipY: 0.44, kneeY: 0.23, chest: [0.29, 0.3], waist: [0.29, 0.3], hips: [0.31, 0.31], belly: 0.8, slouch: 1, headW: 0.19, headD: 0.2, chin: 1,
+    build: folk({ fit: 8,  h: 1.45, neck: 0.775, shoulderY: 0.69, shoulderX: 0.15, hipY: 0.44, kneeY: 0.23, chest: [0.29, 0.3], waist: [0.29, 0.3], hips: [0.31, 0.31], belly: 0.8, slouch: 1, headW: 0.19, headD: 0.2, chin: 1,
       arm: [0.11, 0.095], armLen: [0.19, 0.14], hand: [0.13, 0.12], thigh: 0.17, knee: 0.1, shin: 0.07, legX: 0.1, foot: [0.24, 0.12], hair: 'short', sleeves: false, socks: true, arms: { lean: 0.3, bend: 0.55, fwd: 0.15 },
-      facial: 'moustache', extras(parts, d) {
+      facial: 'moustache', curl: 1.35, buttons: 3, extras(parts, d) {
         parts.push({ slot: 7, geometry: open(loft([[d.y(0.3), d.pw * 0.5, d.pd * 0.55, d.F(0.03)], [d.y(1.0), d.shX * 0.9, d.cd * 0.42, d.sz + d.F(0.01)], [d.y(1.02), 0.01, 0.01, d.sz]], 8).scale(0.5, 1, 1.04).translate(d.shX * 0.45, 0, 0)) }); } }) }, // sash over one shoulder
-  woman: { label: 'Townswoman (Ocarina recipe)', character: true, slots: [wear([0.55, 0.25, 0.2]), wear([0.2, 0.42, 0.36], 2, [0.85, 0.8, 0.6], 1), tint('skin', SKIN), face(4, SKIN, [0.2, 0.35, 0.75]), tint('hair', [0.72, 0.28, 0.1]), plain([0.35, 0.18, 0.1]), tint('hand', SKIN), flat([0.92, 0.88, 0.75])],
+  woman: { label: 'Townswoman (Ocarina recipe)', character: true, slots: [wear([0.55, 0.25, 0.2]), wear([0.2, 0.42, 0.36], 2, [0.85, 0.8, 0.6], 1), tint('skin', SKIN), face(4, SKIN, [0.2, 0.35, 0.75]), tint('hair', [0.72, 0.28, 0.1]), plain([0.35, 0.18, 0.1]), tint('hand', SKIN), flat([0.92, 0.88, 0.75]), { material: 'fitting', colorA: [0.85, 0.7, 0.25] }],
     // measured from the game's townswoman: head a fifth of the height and wider than the ribcage, legs over half, a bell of a skirt, arms folded
-    build: folk({ h: 1.42, neck: 0.8, shoulderY: 0.715, shoulderX: 0.08, hipY: 0.55, kneeY: 0.31, chest: [0.14, 0.14], waist: [0.105, 0.1], hips: [0.17, 0.15], bust: 1, headW: 0.16, headD: 0.18,
+    build: folk({ fit: 8,  h: 1.42, neck: 0.8, shoulderY: 0.715, shoulderX: 0.08, hipY: 0.55, kneeY: 0.31, chest: [0.14, 0.14], waist: [0.105, 0.1], hips: [0.17, 0.15], bust: 1, headW: 0.16, headD: 0.18,
       arm: [0.048, 0.04], armLen: [0.15, 0.12], hand: [0.055, 0.075], thigh: 0.05, shin: 0.045, foot: [0.15, 0.048], skirt: 0.17, hem: [0.26, 0.27], hair: 'long', ears: 'point', puff: true, arms: { lean: 0.1, bend: 1.4, fwd: -0.05, turn: 1.0 } }) },
-  elder: { label: 'Elder (Ocarina recipe)', character: true, slots: [wear([0.42, 0.3, 0.52]), wear([0.42, 0.3, 0.52], 2, [0.85, 0.75, 0.4], 3), tint('skin', [0.9, 0.72, 0.58]), face(7, [0.9, 0.72, 0.58], [0.3, 0.3, 0.35]), tint('hair', [0.88, 0.88, 0.85]), plain([0.3, 0.2, 0.12]), tint('hand', [0.9, 0.72, 0.58]), flat([0.85, 0.75, 0.4]), tint('woodgrain', [0.5, 0.33, 0.16])],
+  elder: { label: 'Elder (Ocarina recipe)', character: true, slots: [wear([0.42, 0.3, 0.52]), wear([0.42, 0.3, 0.52], 2, [0.85, 0.75, 0.4], 3), tint('skin', [0.9, 0.72, 0.58]), face(7, [0.9, 0.72, 0.58], [0.3, 0.3, 0.35]), tint('hair', [0.88, 0.88, 0.85]), plain([0.3, 0.2, 0.12]), tint('hand', [0.9, 0.72, 0.58]), flat([0.85, 0.75, 0.4]), tint('woodgrain', [0.5, 0.33, 0.16]), { material: 'fitting', colorA: [0.85, 0.7, 0.25] }],
     // small, big-headed, bent over a staff, robe to the floor
-    build: folk({ h: 1.15, neck: 0.74, shoulderY: 0.66, shoulderX: 0.1, hipY: 0.42, kneeY: 0.24, chest: [0.2, 0.2], waist: [0.19, 0.19], hips: [0.22, 0.2], slouch: 1.6, headW: 0.2, headD: 0.22, arm: [0.06, 0.055], armLen: [0.16, 0.13], hand: [0.075, 0.09],
-      skirt: 0.03, hem: [0.36, 0.34], foot: [0.17, 0.07], hair: 'bun', beard: 0.8, armR: { lean: 0.3, bend: 1.3, fwd: 0.45 }, armL: { lean: 0.15, bend: 0.8, fwd: -0.35 },
-      extras(parts, d) { const x = d.shX + d.F(0.1), z = d.sz + d.F(0.22); parts.push({ slot: 8, geometry: at(open(cyl(0.02, 0.026, d.H * 1.05, 4, 1, 1)), x, d.H * 0.525, z) }); parts.push({ slot: 8, geometry: at(ball(0.055, 0.055, 0.055, 5, 3), x, d.H * 1.07, z) }); } }) },
-  knight: { label: 'Guard (Ocarina recipe)', character: true, slots: [flat([0.62, 0.66, 0.72]), flat([0.42, 0.45, 0.52]), tint('skin', SKIN), face(10, SKIN, [0.3, 0.25, 0.2]), flat([0.72, 0.75, 0.8]), flat([0.2, 0.2, 0.24]), tint('hand', [0.4, 0.3, 0.2], { glove: true }), flat([0.85, 0.7, 0.2]), wear([0.72, 0.1, 0.1], 3, [0.9, 0.75, 0.2]), 'diamonds', tint('woodgrain', [0.5, 0.33, 0.16])],
+    build: folk({ fit: 9,  h: 1.15, neck: 0.74, shoulderY: 0.66, shoulderX: 0.1, hipY: 0.42, kneeY: 0.24, chest: [0.2, 0.2], waist: [0.19, 0.19], hips: [0.22, 0.2], slouch: 1.6, headW: 0.2, headD: 0.22, arm: [0.06, 0.055], armLen: [0.16, 0.13], hand: [0.075, 0.09],
+      skirt: 0.03, hem: [0.36, 0.34], foot: [0.17, 0.07], hair: 'bun', beard: 0.8, curlR: 1.5, armR: { lean: 0.3, bend: 1.3, fwd: 0.45 }, armL: { lean: 0.15, bend: 0.8, fwd: -0.35 },
+      extras(parts, d) { const [x, , z] = d.rig.grip.R, P = { bone: 'propR', slot: 8 }; d.rig.carry.R = true; parts.push({ ...P, geometry: at(open(cyl(0.02, 0.026, d.H * 1.05, 4, 1, 1)), x, d.H * 0.525, z) }); parts.push({ ...P, geometry: at(ball(0.055, 0.055, 0.055, 5, 3), x, d.H * 1.07, z) }); } }) }, // the staff stands in the hand that holds it
+  knight: { label: 'Guard (Ocarina recipe)', character: true, slots: [flat([0.62, 0.66, 0.72]), flat([0.42, 0.45, 0.52]), tint('skin', SKIN), face(10, SKIN, [0.3, 0.25, 0.2]), flat([0.72, 0.75, 0.8]), flat([0.2, 0.2, 0.24]), tint('hand', [0.4, 0.3, 0.2], { glove: true }), flat([0.85, 0.7, 0.2]), wear([0.72, 0.1, 0.1], 3, [0.9, 0.75, 0.2]), 'diamonds', tint('woodgrain', [0.5, 0.33, 0.16]), { material: 'fitting', colorA: [0.85, 0.7, 0.25] }],
     // broad, planted, chest out, spear arm bent
-    build: folk({ h: 1.6, neck: 0.815, shoulderY: 0.73, shoulderX: 0.13, hipY: 0.5, kneeY: 0.28, chest: [0.26, 0.21], waist: [0.19, 0.16], hips: [0.2, 0.17], headW: 0.15, headD: 0.17, chin: 0.9, arm: [0.085, 0.075], armLen: [0.18, 0.14], hand: [0.085, 0.09],
-      thigh: 0.1, shin: 0.085, legX: 0.065, foot: [0.19, 0.085], hair: 'helmet', armR: { lean: 0.3, bend: 1.15, fwd: 0.1 }, armL: { lean: 0.35, bend: 0.95, fwd: 0.2 },
+    build: folk({ fit: 11,  h: 1.6, neck: 0.815, shoulderY: 0.73, shoulderX: 0.13, hipY: 0.5, kneeY: 0.28, chest: [0.26, 0.21], waist: [0.19, 0.16], hips: [0.2, 0.17], headW: 0.15, headD: 0.17, chin: 0.9, arm: [0.085, 0.075], armLen: [0.18, 0.14], hand: [0.085, 0.09],
+      thigh: 0.1, shin: 0.085, legX: 0.065, foot: [0.19, 0.085], hair: 'helmet', curlR: 1.5, curlL: 1.2, armR: { lean: 0.3, bend: 1.15, fwd: 0.1 }, armL: { lean: 0.35, bend: 0.95, fwd: 0.2 },
       extras(parts, d) {
-        for (const s of [-1, 1]) parts.push({ pivot: d.arms[s].pivot, anim: d.arms[s].anim, slot: 4, geometry: at(ball(d.F(0.062), d.F(0.04), d.F(0.06), 6, 3), s * (d.shX + d.F(0.015)), d.shY + d.F(0.012), d.sz) }); // shoulder plates
+        for (const s of [-1, 1]) parts.push({ bone: 'arm' + SD(s), slot: 4, geometry: at(ball(d.F(0.062), d.F(0.04), d.F(0.06), 6, 3), s * (d.shX + d.F(0.015)), d.shY + d.F(0.012), d.sz) }); // shoulder plates
         parts.push({ slot: 4, geometry: open(loft([[d.y(0.45), d.cw * 0.47, d.cd * 0.5, d.F(0.012)], [d.y(0.72), d.cw * 0.53, d.cd * 0.6, d.F(0.03)], [d.y(0.97), d.shX + d.F(0.018), d.cd * 0.42, d.F(0.005)]], 8)) }); // breastplate
-        parts.push({ slot: 8, geometry: open(loft([[d.hipY - d.F(0.17), d.pw * 0.62, d.pd * 0.62, 0, 0, 0.05], [d.y(0.2), d.pw * 0.53, d.pd * 0.54], [d.y(0.24), 0.01]], 8)) }); // tabard skirt
-        const x = d.shX + d.F(0.1), z = d.F(0.17);
-        parts.push({ slot: 10, geometry: at(open(cyl(0.016, 0.016, d.H * 1.2, 4, 1, 1)), x, d.H * 0.6, z) }); parts.push({ slot: 4, geometry: at(spike(0.045, 0.2, 4), x, d.H * 1.2, z) }); // spear, planted
-        parts.push({ slot: 9, geometry: place(open(cyl(d.F(0.13), d.F(0.13), 0.04, 8, 1, 1)), -d.shX - d.F(0.1), d.hipY + d.F(0.1), d.F(0.1), Math.PI / 2, 0).rotateY(0.5) }); // round shield
+        d.rig.skirt = { y: d.hipY - d.F(0.17), top: [d.pw * 0.55, d.pd * 0.56], hem: [d.pw * 0.62, d.pd * 0.62] }; parts.push({ slot: 8, bone: 'skirt', blend: [d.hipY, d.hipY - d.F(0.09)], geometry: open(loft([[d.hipY - d.F(0.17), d.pw * 0.62, d.pd * 0.62, 0, 0, 0.05], [d.y(0.2), d.pw * 0.53, d.pd * 0.54], [d.y(0.24), 0.01]], 8)) }); // tabard skirt
+        const [x, , z] = d.rig.grip.R, e = d.rig.el.L, w = d.rig.wr.L; d.rig.carry.R = d.rig.carry.L = true;
+        parts.push({ bone: 'propR', slot: 10, geometry: at(open(cyl(0.016, 0.016, d.H * 1.2, 4, 1, 1)), x, d.H * 0.6, z) }); parts.push({ bone: 'propR', slot: 4, geometry: at(spike(0.045, 0.2, 4), x, d.H * 1.2, z) }); // spear, in the fist
+        d.rig.grip.L = [(e[0] + w[0]) / 2 - d.F(0.05), (e[1] + w[1]) / 2, (e[2] + w[2]) / 2 + d.F(0.025)]; parts.push({ bone: 'propL', slot: 9, geometry: place(open(cyl(d.F(0.13), d.F(0.13), 0.04, 8, 1, 1)), 0, 0, 0, Math.PI / 2, 0).rotateY(-1.1).translate(...d.rig.grip.L) }); // round shield, strapped to the forearm
       } }) },
-  ghoul: { label: 'Ghoul enemy (Ocarina recipe)', character: true, enemy: true, slots: [tint('skin', [0.7, 0.72, 0.62]), wear([0.3, 0.26, 0.2]), tint('skin', [0.7, 0.72, 0.62]), face(2, [0.7, 0.72, 0.62]), tint('hair', [0.2, 0.2, 0.2]), tint('skin', [0.62, 0.64, 0.55]), tint('hand', [0.62, 0.64, 0.55]), tint('skin', [0.6, 0.62, 0.53])],
+  ghoul: { label: 'Ghoul enemy (Ocarina recipe)', character: true, enemy: true, slots: [tint('skin', [0.7, 0.72, 0.62]), wear([0.3, 0.26, 0.2]), tint('skin', [0.7, 0.72, 0.62]), face(2, [0.7, 0.72, 0.62]), tint('hair', [0.2, 0.2, 0.2]), tint('skin', [0.62, 0.64, 0.55]), tint('hand', [0.62, 0.64, 0.55]), tint('skin', [0.6, 0.62, 0.53]), { material: 'fitting', colorA: [0.85, 0.7, 0.25] }],
     // measured from the game's undead: wide flat ribcage on a pinched waist, head hung forward of the chest, stick limbs, long hands
-    build: folk({ h: 1.5, neck: 0.78, shoulderY: 0.74, shoulderX: 0.135, hipY: 0.52, kneeY: 0.27, chest: [0.27, 0.15], waist: [0.14, 0.11], hips: [0.17, 0.13], slouch: 2.6, headW: 0.16, headD: 0.2, chin: 0.5,
+    build: folk({ fit: 8,  h: 1.5, neck: 0.78, shoulderY: 0.74, shoulderX: 0.135, hipY: 0.52, kneeY: 0.27, chest: [0.27, 0.15], waist: [0.14, 0.11], hips: [0.17, 0.13], slouch: 2.6, headW: 0.16, headD: 0.2, chin: 0.5,
       arm: [0.06, 0.05], armLen: [0.19, 0.19], hand: [0.07, 0.13], thigh: 0.085, shin: 0.05, legX: 0.05, foot: [0.17, 0.075], skirt: 0.4, hem: [0.2, 0.17], hair: false, sleeves: false, arms: { lean: 0.15, bend: 0.5, fwd: 0.55 } }) },
   robot: { label: 'Robot (Mario 64 recipe)', character: true, slots: [flat([0.85, 0.55, 0.1]), flat([0.35, 0.37, 0.42]), flat([0.5, 0.52, 0.56]), flat([0.78, 0.8, 0.84]), 'hazard', flat([0.25, 0.26, 0.3]), flat([0.35, 0.37, 0.42]), 'lantern', { material: 'face', seed: 4, colorA: [0.1, 0.9, 0.9] }, flat([0.05, 0.07, 0.1])],
     build: toon({ h: 1.3, head: 0.3, leg: 0.22, w: 0.6, thick: 0.9, headW: 1.25, hair: false, nose: false, ears: false, arms: { lean: 0.6, bend: 0.9, fwd: 0.1 },

@@ -1,0 +1,72 @@
+# Animation
+
+The figures with a skeleton (hero, sprout, robot, carpenter, townswoman, elder, guard, ghoul) are animated without
+keyframes. `anim.js` holds everything; `app.js` places the meshes.
+
+Pick an animation under **Animation** in the Shape panel, or press **Show all animations** for a sheet of every one.
+Deep links: `#asset=woman&clip=dance` plays one, `&ct=0.4` freezes it at that second, `&sheet=3` opens the sheet.
+
+## What the games have, and what we had
+
+Counted from the models' own animation lists (the models themselves are not in this repository):
+
+| | Clips | Families |
+|---|---|---|
+| Mario | 209 | idle and fidgets, walk, run, tiptoe, turn and skid, single/double/triple jump, backflip, side flip, long jump, dive and slide, punches and kick, ground pound, landings, ledge hang and climb, wall kick, crawl, swim, fly, carry and throw, hurt and die |
+| Ocarina townsfolk (32 figures) | 1 each | a standing idle (talking and gestures are played by the game on top) |
+| Ocarina enemies (39 figures) | 100 | idle, walk, run, jump, land, attack (slash, bite, grab, shoot, throw), block, hit, damaged, death, burrow |
+
+We had one walk swing for every figure. The gap was everything else.
+
+## How it works
+
+After a study of procedural motion (a gait clock, foot placement, two-bone IK, springs, squash and stretch):
+
+- **Skeleton.** root, hips, chest, head, upper arm / forearm / hand / held thing, thigh / shin / foot, plus a skirt and
+  a tail (the hero's scarf). The builder reports the joints (`parts.rig`); every piece names its bone. Rings shared
+  across a joint are weighted between the two bones, so elbows, knees, waist and neck bend without opening.
+- **A clip is a function of time** that fills a pose: where each hand and foot should be, how hips, chest and head
+  turn, squash, and flags (on the ground or in the air, held things aimed or put away). Hands are given in arm
+  lengths and feet in leg lengths, so one clip fits a lanky guard and a round sprout.
+- **The solver** places hips, chest and head, then each leg and arm by two-bone IK. Feet do not cross, soles stay on
+  the floor, hands and forearms are pushed out of the trunk, head, legs and skirt, a one-piece toon leg only lifts as
+  far as the belly allows, and a figure lying, sitting or rolling rests on its real lowest point.
+- **Gait.** Walks and runs come from a gait clock driven by ground speed, so feet do not slide: a foot stands for
+  part of the cycle and moves back with the ground, then swings forward on an arc.
+- **Skirts** hang: each ring is pushed out by the leg above it, cloth is only so long, and the hem lies on the floor.
+  In a long skirt a figure kneels to sit.
+- **Overlap.** Hands, head, chest twist and squash follow through springs; clips cross-fade over 0.16 s; the head
+  and chest turn to look at a point (the player, in the worlds).
+- **Held things** stay upright in a hand that carries them, and that hand gestures less; a one-handed gesture is
+  mirrored to the free hand.
+
+## The clips (58)
+
+- **Moving:** idle, walk, run, tiptoe, walk backwards, sidestep, lurch, chase, push, carry overhead, crouch, crawl, skid.
+- **Jumping:** jump, double jump, triple jump, backflip, side flip, long jump, fall, land, ground pound, wall kick, ledge hang, climb up.
+- **Fighting:** punch, kick, slash, overhead chop, thrust, block, roll, throw, pick up, hurt, fall down.
+- **People:** talk, wave, nod, shake head, bow, cheer, hold up a find, point, think, clap, laugh, look around, cower, stamp, shiver, dance, play a flute, sit, sleep.
+- **Swimming, climbing:** tread water, swim, climb a ladder.
+
+In the worlds the avatar picks its clip from the movement state (run, the three jumps, backflip, side flip, long
+jump, ground pound, wall kick, ledge and climb, land, skid, crouch, hurt). Townsfolk idle, talk and look at you;
+ghouls lurch, chase and slash.
+
+## Checking
+
+- `__texgen.collide(name)` in the console: for every clip at six moments, how deep any piece sits inside another
+  beyond the modelled overlap, how many edges of an open piece cut another, and how far anything is under the floor.
+- `__texgen.audit(name, tweaks, clips)` with `#audit`: inside faces showing, from 24 directions.
+- `__texgen.sheet(which, yaw)`: the contact sheet.
+
+## Not done
+
+- Still missing against Mario's list: dive and belly slide, flying, carrying and throwing a real object, pole and
+  tree climbing, the idle fidgets (yawn, look at feet), separate turn animations.
+- The crawl exists but the movement code never crawls. Swim and ladder have no water or ladders in the worlds.
+- The burr enemy and the eight monsters still use the old swing and bob; none of them has a skeleton.
+- Fingers do not move: a hand is open, curled or a fist as built. Mouths do not move in talk.
+- A spear or staff aimed in a thrust or chop runs along the forearm and cuts it; long hair and a scarf can touch
+  a head tipped far back; a short tabard splays stiffly in a deep crouch.
+- In a full tuck (roll, somersault) the townsfolk still show slivers of inside face at wrists and ankles.
+- The glTF export saves the modelled pose with each piece named after its bone; no skeleton or animation tracks.

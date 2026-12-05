@@ -25,7 +25,7 @@ const tiles = (spec) => { const s = typeof spec === 'string' ? { material: spec 
 
 function world(def) {
   const run = (seed, shade) => {
-    const parts = [], specs = [], keys = [], ents = []; let half = 35;
+    const parts = [], specs = [], keys = [], ents = [], chars = []; let half = 35;
     const tex = (spec) => { const s = typeof spec === 'string' ? { material: spec } : spec, k = JSON.stringify(s); let i = keys.indexOf(k); if (i < 0) { keys.push(k); specs.push(s); i = keys.length - 1; } return i; };
     let n = 0;
     const api = {
@@ -40,10 +40,12 @@ function world(def) {
         const id = ent ? ents.push({ name, x, y, z, ry, s, ...ent }) - 1 : null; // ent: this placement moves or reacts at run time (see app.js), so its pieces stay separate
         const a = ASSETS[name] || CHARACTERS[name] || MONSTERS[name], ps = a.build(seed + n++ * 13), bb = new THREE.Box3();
         for (const p of ps) { p.geometry.computeBoundingBox(); bb.union(p.geometry.boundingBox); }
+        const ci = ps.rig ? chars.push({ rig: ps.rig, s, x, y, z, ry, ent: id }) - 1 : null; // a figure with a skeleton is posed bone by bone at run time (anim.js)
         for (const p of ps) {
           const g = p.geometry, spec = over[p.slot] ?? a.slots[p.slot], part = { geometry: g, slot: tex(spec), double: !!(p.double || g.userData.double), baked: true };
           g.scale(s, s, s);
           if (ent) part.ent = id;
+          if (ci != null) { bake(g, shade, bb.min.y * s, bb.max.y * s); parts.push(Object.assign(part, { char: ci, bone: p.bone, fixed: p.fixed, blend: p.blend && p.blend.map((v) => v * s), lit: true, nonsolid: true })); continue; }
           if (p.pivot || ent) { // turning parts (sprites, limbs) keep their own position and are not rotated into the mesh
             const c = Math.cos(ry), sn = Math.sin(ry), [px, py, pz] = (p.pivot || [0, 0, 0]).map((v) => v * s); part.piv = [px, py, pz];
             const [jx, jy, jz] = p.joint ? p.joint.map((v) => v * s) : [px, py, pz]; // a forearm or shin is kept relative to its elbow or knee
@@ -183,7 +185,7 @@ function world(def) {
         const m = Math.min(1, shade * 2); c.setXYZ(i, 1 + (col[0] - 1) * m, 1 + (col[1] - 1) * m, 1 + (col[2] - 1) * m);
       }
     }
-    parts.ents = ents; parts.half = half;
+    parts.ents = ents; parts.chars = chars; parts.half = half;
     return { parts, specs };
   };
   return { label: def.label, world: true, style: def.style, sky: def.sky, fog: def.fog, view: def.view, spawn: def.spawn, lighting: def.lighting, light: def.light, get slots() { return this._slots || (this._slots = run(1, 0.5).specs); }, build: (seed, shade) => run(seed, shade).parts };

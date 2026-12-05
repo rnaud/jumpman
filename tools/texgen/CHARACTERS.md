@@ -282,12 +282,30 @@ Our hand was a four-sided mitten ending in a point with a cone for a thumb. The 
   notch between it and the fingers.
 - A working fist (the carpenter) is the same pieces with the finger block folded right under.
 
-`handOf` now builds that: one slab of 24 triangles for palm and fingers, bent at the knuckle line (`curl`, 0.5 radians
-unless the figure says otherwise), and a closed three-sided thumb, 33 triangles in all. The new `hand` texture is
+`handOf` now builds that: one slab of 28 triangles for palm and fingers, bent at the knuckle line (`curl`, 0.5 radians
+unless the figure says otherwise), and a closed three-sided thumb, 36 triangles in all. The new `hand` texture is
 plain skin in its top half and the finger lines in its bottom half, so the hand needs no extra texture slot. The
 Mario-recipe figures keep their ball fists.
 
-Not done: hands that change shape (open, pointing, gripping the staff or spear), and a separate finger texture.
+Not done: a separate finger texture.
+
+## Tenth pass: a skeleton, animations, and the leftovers
+
+The hero, sprout, robot, carpenter, townswoman, elder, guard and ghoul now have a skeleton and 58 procedural
+animations; see [ANIMATION.md](ANIMATION.md). With that:
+
+- **Hands that hold.** The elder's staff and the guard's spear and shield sit in the palm and move with the hand
+  (`curlR`/`curlL` fold the finger block round the shaft; the carpenter's fist is `curl: 1.35`). A slash, chop or
+  thrust aims the held thing; clips that need both hands put it away.
+- **Buckle and buttons** are their own small pieces with their own texture (`fitting`: left half a buckle, right half
+  a button), placed on the surface of the belt and the chest. The carpenter has three buttons; any outfit with a belt
+  gets the buckle.
+- **The carpenter's trouser top** ends in a rim that covers the tops of the thighs, instead of a narrower one that
+  the thighs cut through, and its waistband follows the belly.
+- **The striped shirt outfit stays**: with the buckle on its belt it reads as a shirt and trousers.
+- **Collision check.** `__texgen.collide('villager')` plays every animation and reports where a piece passes into
+  another (deeper than as modelled), where an open piece such as a skirt cuts through one, and what goes under the
+  floor. `__texgen.audit(name, tweaks, clips)` runs the inside-face check over any animations.
 
 ## Monsters
 
