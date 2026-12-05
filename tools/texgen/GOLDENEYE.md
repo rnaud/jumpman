@@ -229,11 +229,48 @@ posted people did not move in 8 s with the player beside them, a sentry turned a
 patrolling soldier walked; the vault puzzle still works; 60 s of each of the five worlds with no errors.
 
 Limits: a person is 20 to 40 separate pieces, so the depot now makes about 1,360 draw calls and 21,800 triangles
-(1.5 ms a frame on this Mac; not measured on a phone). Realistic people use the storybook face texture, which is
-large-eyed for the body. Hats and held things can only be chosen by seed or by deep link, not from the viewer's
+(1.5 ms a frame on this Mac; not measured on a phone). Realistic people used the storybook face texture, which was
+large-eyed for the body (replaced in the third pass, below). Hats and held things can only be chosen by seed or by deep link, not from the viewer's
 menus. The seated pose suits adult proportions; the cartoon villager on the bench sits with his hips sunk a little
 into the seat. The fight between a soldier and an enemy was not watched closely: the enemy was beaten, the strike
 clips were not sampled. The hero is still the cartoon body, two thirds the height of the staff.
+
+### Third pass: faces
+
+**Measured** (`analysis/goldeneye_heads.py`, which draws each head model from the front and prints numbers only):
+
+| | |
+|---|---|
+| Heads | 37, of 49 to 213 triangles (median 59), about 159 wide, 243 tall, 210 deep |
+| Textures per head | 1 to 6, median 4: typically three of 32x64 and one of 32x32, 256 colours each |
+| The face | one 32x64 picture in 35 of 37, laid flat on the front, covering 69% of the front view |
+| Eyes | 0.48 of the head's height from the top; centres at 0.32 and 0.68 of its width; about half as bright as the forehead |
+| Mouth | 0.78 from the top; the shadow under the nose at 0.71; the cheeks are the brightest part, at 0.58 |
+| Tone | cheek skin about RGB 160, 120, 99; face brightness 115 of 255 with a spread of 33 (20 bare faces; the 17 with glasses, masks or helmets left out) |
+
+A face there is a shaded picture with no outlines and no whites to the eyes: sockets, a lash line, the two nostrils
+and the line between the lips are the only dark marks, and the lips are a shift of colour.
+
+**Built**: a `realface` material (32x64) that paints a face from those numbers. The seed moves and resizes every
+feature (eye height, spacing, size and slant, brow weight and tilt, nose width, mouth width and curve, jaw width,
+which side the light comes from, age lines); `kind` adds stubble, a moustache, a beard or a goatee as paint; skin
+and hair colour are the texture's two colours. The soldier, technician and clerk use it in place of the separate
+eye and mouth cards, on the whole front of the skull, with a three-triangle nose that carries on the same picture so
+the painted ridge and nostrils sit on real geometry. `vary` gives each person their own face seed and facial hair.
+Nothing is taken from the game's own face pictures, which are photographs of real people: only the positions and
+tones above.
+
+Checked: ten generated faces side by side as flat pictures; eight varied people close up from the front, three
+quarters and the side; the depot walked to the gate sentries and the control room; 30 s each of depot, castle and
+village stepped with no errors.
+
+Limits: the generated faces are brighter than the measured ones (brightness 139 against 115, spread 23 against 33),
+on purpose: the game's figure includes its own baked shading, and here the viewer's light is applied on top. A
+painted face cannot blink or move its mouth, so these three people talk with a still face, as in the game. The
+outer columns of the picture are plain skin and also paint the back of the head, so a bald head is one flat tone
+behind the ears. The viewer's eye, mouth and facial-hair menus do not apply to these three; face and beard are
+chosen by seed or by deep link (`#asset=guard&shape=face:412,beard:3`). Heads were measured only from the front:
+ears, the side and back textures, and how the 17 covered heads are built were not studied.
 
 ## Not done
 

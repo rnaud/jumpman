@@ -128,6 +128,49 @@ const NEW = {
     make(c) { const s = c.seed; return (u, v, o) => { const e = edge(u, v, 0.08, 0.08, 0.78, 0.92), d = Math.min(u, 1 - u, v, 1 - v); o.m = 0; o.k = 0; o.h = d < 0.04 ? 0.2 : 0.6; o.t = 0.45 - (d < 0.04 ? 0.2 : 0); if (e > 0) { o.h = e < 0.03 ? 0.1 : 0.4; o.m = 1; o.t = e < 0.03 ? 0.1 : 0.25 + hash(Math.floor(u * 48), Math.floor(v * 48), s) * 0.6; } else if (u > 0.82 && (Math.hypot(u - 0.89, v - 0.25) < 0.045 || Math.hypot(u - 0.89, v - 0.45) < 0.045)) { o.h = 1; o.t = 0.7; } else if (u > 0.83 && u < 0.95 && v > 0.6 && v < 0.88 && fract(v * 18) < 0.5) { o.k = 1; o.t = 0.3; } }; } },
   lamp: { label: 'Signal lamp', cat: 'Parts (do not tile)', A: RED, B: [0, 0, 1], tile: false, bevel: 0.2, grain: 0.2, lum: 1,
     make() { return (u, v, o) => { const r = Math.hypot(u - 0.5, v - 0.5) * 2; o.h = 1 - r; o.t = 0.62 - r * 0.38; o.m = 0.45 * clamp(1 - Math.hypot(u - 0.36, v - 0.34) * 7); }; } },
+  // A face the way GoldenEye paints one (analysis/goldeneye_heads.py): a 32 x 64 picture laid flat on the front of the head, shaded, with no outlines.
+  // Measured over the 20 bare faces, from the top of the head: hairline 0.22, eyes 0.48, cheeks brightest at 0.58, shadow under the nose 0.71,
+  // mouth 0.78; eye centres 0.37 of the head width apart and about half as bright as the forehead; everything below the nose three quarters as
+  // bright as the cheeks. The sides are shaded only a little (the viewer's light does the rest) and the outer columns are plain skin. Every feature's place, size and strength comes from the seed, so no two are alike.
+  // A skin, B lips, C hair (brows, lashes, beard). kind: 0 clean, 1 stubble, 2 moustache, 3 beard, 4 goatee.
+  realface: { label: 'Realistic face (seed: the person; kind: clean, stubble, moustache, beard, goatee)', cat: 'Characters', A: [17, 0.56, 0.86], B: [4, 0.6, 0.6], C: [28, 0.5, 0.3], tile: false, bevel: 0, grain: 0.3, lum: 1,
+    make(c) {
+      const s = c.seed, r = (i) => hash(i, 7, s), j = (i, a) => (r(i) - 0.5) * 2 * a, g = (x, w) => Math.exp(-(x * x) / (w * w)), kind = (((c.kind ?? 0) % 5) + 5) % 5;
+      const eyeY = 0.48 + j(1, 0.014), eyeX = 0.183 + j(2, 0.014), eyeW = 0.07 + j(3, 0.016), eyeH = 0.013 + r(4) * 0.012, slant = j(20, 0.05), browY = eyeY - 0.05 - r(5) * 0.018, browT = 0.007 + r(6) * 0.016, browTilt = j(7, 0.07), browIn = 0.07 + r(21) * 0.03;
+      const noseY = 0.705 + j(8, 0.018), noseW = 0.07 + r(9) * 0.045, mouthY = 0.785 + j(10, 0.016), mouthW = 0.125 + r(11) * 0.05, lip = 0.011 + r(12) * 0.01, smile = j(13, 0.5), jaw = 0.36 + r(14) * 0.13, light = j(15, 0.35), age = r(16), socket = 0.36 + r(17) * 0.2, low = 0.2 + r(18) * 0.12, cheek = r(19);
+      const K = [[0, 0.8], [0.2, 0.86], [0.24, 0.98], [0.36, 1], [0.44, 0.93], [0.56, 1.05], [0.64, 1.0], [0.7, 0.86], [0.74, 1 - low * 0.75], [0.93, 1 - low], [1, 0.62]];
+      const down = (v) => { for (let i = 1; i < K.length; i++) if (v <= K[i][0]) { const a = K[i - 1], b = K[i], f = (v - a[0]) / (b[0] - a[0]); return a[1] + (b[1] - a[1]) * f * f * (3 - 2 * f); } return K[K.length - 1][1]; };
+      return (u, v, o) => {
+        const x = u - 0.5, ax = Math.abs(x), sd = x < 0 ? -1 : 1, n = fbm(u, v, 5, 9, 3, s) - 0.5; o.h = 0.5; o.m = 0; o.k = 0;
+        let t = 0.57 * down(v) * (1 - sstep(0.2, 0.5, ax) * 0.3) * (1 + light * x * 2.2) + n * 0.1;
+        t += 0.07 * g(ax - 0.17, 0.07) * g(v - 0.59, 0.05) * (0.5 + cheek) + 0.04 * g(x, 0.09) * g(v - 0.32, 0.06) + 0.035 * g(x, 0.06) * g(v - 0.9, 0.03) - 0.05 * g(ax - 0.2, 0.06) * g(v - 0.73, 0.05); o.m = 0.16 * g(ax - 0.2, 0.09) * g(v - 0.62, 0.07) * cheek;
+        t *= 1 - 0.3 * sstep(-0.03, 0.03, ax - jaw + Math.max(0, v - 0.66) * 0.75);
+        // nose: a lit ridge, a shaded flank on the side away from the light, wings, two nostrils and the shadow under the tip
+        t += 0.07 * g(x, 0.024) * sstep(0.44, 0.52, v) * (1 - sstep(0.66, 0.7, v)); t -= 0.07 * g(x - (light < 0 ? 1 : -1) * 0.06, 0.04) * sstep(0.5, 0.56, v) * (1 - sstep(0.68, 0.72, v));
+        t -= 0.1 * g(ax - noseW * 0.66, 0.018) * g(v - noseY + 0.012, 0.022); t += 0.05 * g(x, 0.03) * g(v - noseY + 0.03, 0.018); t -= 0.2 * g(ax - noseW * 0.33, 0.016) * g(v - noseY, 0.009); t -= 0.13 * g(x, noseW * 1.1) * g(v - noseY - 0.016, 0.012); t -= 0.04 * g(x, 0.02) * g(v - (noseY + mouthY) / 2, 0.02);
+        // eyes: a shaded socket, a dark lash line over a dark iris, a paler speck either side; no outline, no white
+        const ex = ax - eyeX, ey = v - eyeY - sd * x * slant - 0, el = (ex / eyeW) * (ex / eyeW) + (ey / eyeH) * (ey / eyeH);
+        t *= 1 - socket * g(ex, eyeW * 1.7) * g(v - eyeY + 0.012, 0.042) - 0.2 * g(ax - 0.07, 0.03) * g(v - eyeY + 0.005, 0.03);
+        if (el < 1) { t = 0.34 + 0.1 * (ex < 0 ? 0.5 : 1); if (Math.abs(ex + eyeW * 0.08) < eyeW * 0.4) { o.k = 0.8; t = 0.1; } if (ey < -eyeH * 0.3) { o.k = 0.7; t = 0.1; } }
+        else if (el < 2.6 && ey < 0) { o.k = 0.35; t *= 0.62; } else if (el < 2.2) t *= 0.88;
+        t -= 0.05 * age * g(ex, eyeW) * g(v - eyeY - 0.035, 0.012);
+        // brows, in the hair's colour
+        const by = browY + (ax - 0.18) * browTilt - Math.max(0, ax - 0.22) * -0.35 * 0.2, bw = browT * (1 - sstep(0.2, 0.31, ax) * 0.6);
+        const bd = Math.abs(v - by) / bw, bx = sstep(browIn - 0.02, browIn + 0.02, ax) * (1 - sstep(0.27, 0.33, ax)), bk = bx * (1 - sstep(0.6, 1.9, bd)) * (0.7 + n * 0.8); if (bk > 0.03) { o.k = Math.max(o.k, bk * 0.85); t = t * (1 - bk) + 0.16 * bk; }
+        // mouth: a dark line between two lips that are a shift of colour, not a shape; a shadow under the lower lip; lines from the nose with age
+        const my = mouthY + smile * 0.25 * ax * ax / mouthW - 0, md = v - my, mx = ax / mouthW;
+        if (mx < 1) { const taper = 1 - mx * mx; if (Math.abs(md) < 0.0055) { t *= 0.42; o.m = 0.5; } else if (md < 0 && md > -lip * taper) { o.m = 0.6; t *= 0.84; } else if (md > 0 && md < lip * 1.3 * taper) { o.m = 0.55; t *= 0.98; } }
+        t -= 0.06 * g(x, mouthW * 0.6) * g(v - my - lip * 1.3 - 0.016, 0.01); t -= 0.05 * age * g(ax - noseW * 0.7 - (v - noseY) * 0.55, 0.012) * sstep(noseY - 0.01, noseY + 0.02, v) * (1 - sstep(my - 0.01, my + 0.02, v));
+        t -= 0.04 * age * g(v - 0.31, 0.006) * (1 - sstep(0.1, 0.25, ax));
+        // hair on the face
+        const lips = mx < 1 && md > -lip * (1 - mx * mx) && md < lip * 1.3 * (1 - mx * mx), tash = g(v - (noseY + my) / 2 - 0.004, 0.017) * (1 - sstep(mouthW * 0.9, mouthW * 1.25, ax)), chin = sstep(my + 0.012, my + 0.04, v) * (1 - sstep(0.16, 0.28, ax)), full = Math.max(sstep(0.6, 0.74, v + ax * 0.42 + n * 0.1) * sstep(0.1, 0.24, ax + (v - 0.7) * 0.8 + n * 0.08), chin, tash) * (0.8 + n * 0.5);
+        const hair = clamp(kind === 1 ? 0.3 * Math.max(full, sstep(0.7, 0.78, v) * 0.8) : kind === 2 ? tash * 0.9 : kind === 3 ? full * 0.9 : kind === 4 ? Math.max(tash, chin * (1 - sstep(0.1, 0.17, ax))) * 0.9 : 0);
+        if (hair > 0.05 && !(lips && kind !== 1)) { o.k = Math.max(o.k, hair); t = t * (1 - hair) + (0.17 + n * 0.25) * hair * (1 - sstep(0.2, 0.5, ax) * 0.4); }
+        if (v < 0.2) { const hl = sstep(0.2, 0.14, v + n * 0.08) * 0.35; t *= 1 - hl; }
+        const edge = sstep(0.4, 0.47, ax); if (edge > 0) { t += (0.4 - t) * edge; o.k *= 1 - edge; o.m *= 1 - edge; } /* the outer columns are plain skin: the back of the head is painted with them */
+        o.t = clamp(t);
+      };
+    } },
   lightpanel: { label: 'Ceiling light panel', cat: 'Parts (do not tile)', A: [48, 0.1, 1], B: DARK, tile: false, bevel: 0.2, grain: 0.1, lum: 1.25,
     make() { return (u, v, o) => { const e = Math.min(u, v, 1 - u, 1 - v), bar = Math.abs(u - 0.5) < 0.02; o.h = e < 0.08 ? 0.3 : 0.8; o.m = e < 0.07 || bar ? 1 : 0; o.t = e < 0.07 || bar ? 0.4 : 0.82 + 0.12 * Math.cos((v - 0.5) * 6); }; } },
 };

@@ -140,6 +140,9 @@ function features(parts, head, f, { hw, hs, hd, hc, hz = 0 }, big) {
   const put = (slot, g, x, y, z) => parts.push({ ...head, slot, geometry: at(g, x, hc + y, hz + z) }), k = big ? 1 : 0.72;
   if (f.nose === 'ball') put(S.face, pin(ball(hs * 0.13 * k, hs * 0.11 * k, hs * 0.14 * k, 6, 3)), 0, -hs * (big ? 0.13 : 0.07), hd * 0.52); // a real lump, as big as an eye
   else if (f.nose === 'wedge') put(S.face, pin(place(spike(hs * 0.075, hs * 0.13, 3), 0, 0, 0, 0, 1.75)), 0, -hs * 0.05, hd * 0.47); // a small pyramid, not a carrot
+  else if (f.nose === 'real') { // three triangles that carry on the face's own picture, so the painted ridge, nostrils and shadow land on a real nose
+    const B = [0, -hs * 0.02, hd * 0.485], T = [0, -hs * 0.18, hd * 0.5 + hs * 0.06], L = [-hw * 0.15, -hs * 0.215, hd * 0.45], Rr = [hw * 0.15, -hs * 0.215, hd * 0.45], P = [B, L, T, B, T, Rr, L, Rr, T].flat(), g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute([B, L, T, B, T, Rr, L, Rr, T].flatMap((q) => [q[0] / hw + 0.5, q[1] / hs + 0.5]), 2)); g.computeVertexNormals(); const N = g.attributes.normal; for (let i = 0; i < 9; i++) { const x = N.getX(i) * 0.2, y = N.getY(i) * 0.2, z = N.getZ(i) * 0.2 + 0.8, l = Math.hypot(x, y, z); N.setXYZ(i, x / l, y / l, z / l); } /* lit nearly like the face it sits on */ put(S.face, g, 0, 0, 0); }
   else if (f.nose === 'long') put(S.face, pin(place(spike(hs * 0.075, hs * 0.42, 4), 0, 0, 0, 0, 1.75)), 0, -hs * 0.05, hd * 0.48);
   for (const s of [-1, 1]) {
     if (f.ears === 'round') put(S.face, pin(big ? ball(hs * 0.05, hs * 0.11, hs * 0.09, 5, 3) : ball(hs * 0.035, hs * 0.1, hs * 0.07, 4, 2)), s * hw * (big ? 0.5 : 0.47), -hs * 0.07, -hd * 0.03);
@@ -213,7 +216,7 @@ function reshape(o0, k) {
     chest: sc(o.chest || [0.15, 0.14], g), waist: sc(o.waist || [0.11, 0.1], g), hips: sc(o.hips || [0.16, 0.13], g), hem: sc(o.hem || [0.25, 0.26], g), skirt: o.skirt != null ? o.skirt * f : null,
     headW: ((o.headW ?? 0.155) * t('head')) / tall, headD: ((o.headD ?? 0.175) * t('head')) / tall, arm: sc(o.arm || [0.05, 0.042], lim), armLen: sc(o.armLen || [0.17, 0.13], t('arms') * f), hand: sc(o.hand || [0.055, 0.075], t('hands') / tall),
     thigh, knee: (o.knee ?? (o.thigh ?? 0.065) * 0.8) * lim, shin: (o.shin ?? 0.05) * lim, legX: ((o.legX ?? 0.045) * t('stance') * Math.sqrt(t('build'))) / tall, foot: sc(o.foot || [0.16, 0.05], t('feet') / tall),
-    belly: Math.max(0, (o.belly || 0) + t('belly', 0)), slouch: Math.min(3, (o.slouch || 0) + t('slouch', 0)), pose: [t('spread', 0), t('elbow', 0)], hair: pick('hair', o.hair), hairLen: t('hairLen'), nose: pick('nose', 'wedge'), ears: pick('ears', o.ears === 'point' ? 'point' : 'round'), facial: pick('facial', o.facial || (o.beard ? 'long' : 'none')) };
+    belly: Math.max(0, (o.belly || 0) + t('belly', 0)), slouch: Math.min(3, (o.slouch || 0) + t('slouch', 0)), pose: [t('spread', 0), t('elbow', 0)], hair: pick('hair', o.hair), hairLen: t('hairLen'), nose: pick('nose', o.real ? 'real' : 'wedge'), ears: pick('ears', o.ears === 'point' ? 'point' : 'round'), facial: pick('facial', o.facial || (o.beard ? 'long' : 'none')) };
 }
 
 /** Ocarina recipe: one skin of few-sided tubes that share a ring at each joint. Sizes are fractions of the height, taken bone by
@@ -332,6 +335,7 @@ export function vary(a, seed) {
     t.skinColor = any(PALETTES.skinColor.slice(0, 5)); t.hairColor = any(PALETTES.hairColor.slice(0, 6)); t.eyeColor = any(PALETTES.eyeColor.slice(0, 4));
     const [m, s2, tr, hc] = any(R.palette); t.mainColor = m; t.secondColor = s2; t.trimColor = tr; t.hatColor = hc || m.map((x) => x * 0.8);
     t.hat = any(R.hats || ['none']); t.held = any(R.helds || ['none']);
+    t.facial = 'none'; t.nose = 'real'; t.face = 1 + Math.floor(r() * 9000); t.beard = any([0, 0, 0, 0, 1, 1, 2, 3, 4]); // the face is a picture of its own, and hair on it is painted, not modelled
     return t;
   }
   if (a.swaps && !a.enemy) {
@@ -341,17 +345,19 @@ export function vary(a, seed) {
   } else { t.hue = a.swaps ? (r() - 0.5) * 0.3 : r(); t.tone = 0.8 + r() * 0.35; if (Math.abs(t.hue) < 0.02) t.hue = 0.02; }
   return t;
 }
-const SKINNED = new Set(['skin', 'faceskin', 'eye', 'mouth', 'hand']);
+const SKINNED = new Set(['skin', 'faceskin', 'eye', 'mouth', 'hand', 'realface']);
 /** The texture slots of a figure after swapping features: skin tone, hair and eye colour, eye and mouth style, outfit and its colours. */
 export function restyle(c, k) {
   const slots = c.slots.map((sp) => (typeof sp === 'string' ? { material: sp } : { ...sp })), e = c.build.o && c.build.o.eye; if (!k) return slots;
   if (k.hue) for (const sp of slots) for (const f of ['colorA', 'colorB', 'colorC']) if (sp[f] && !(sp.material === 'eye' && f === 'colorC')) sp[f] = turnHue(sp[f], k.hue, k.tone); // a whole creature in another colour
-  if (e == null) return slots;
+  const real = !!(c.build.o && c.build.o.real); // a realistic person has one painted face (materials4.js realface) in place of a separate eye and mouth
+  if (e == null && !real) return slots;
+  if (real) { const f = slots[S.face]; if (k.face != null) f.seed = +k.face; if (k.beard != null) f.kind = +k.beard; if (k.hairColor) f.colorC = k.hairColor.map((x) => x * 0.8); }
   if (k.skinColor) for (const sp of slots) if (SKINNED.has(sp.material) && !sp.glove) sp.colorA = k.skinColor;
   if (k.hairColor) slots[S.hair].colorA = k.hairColor;
-  if (k.eyeColor) slots[e].colorC = k.eyeColor;
-  if (k.eyes != null) slots[e].kind = +k.eyes;
-  if (k.mouth != null) slots[e + 1].kind = +k.mouth;
+  if (k.eyeColor && e != null) slots[e].colorC = k.eyeColor;
+  if (k.eyes != null && e != null) slots[e].kind = +k.eyes;
+  if (k.mouth != null && e != null) slots[e + 1].kind = +k.mouth;
   const fit = OUTFITS[k.outfit];
   if (fit) { const [a, b, t] = fit.c, toon = c.label.includes('Mario'), seed = slots[S.legs].seed || 1;
     slots[S.body] = toon || fit.plain ? flat(a) : wear(a, fit.bars ? 1 : 0, t); slots[S.legs] = toon || fit.plain ? flat(b) : fit.hem ? wear(b, fit.hem, t, seed) : wear(b);
@@ -374,7 +380,7 @@ const armOf = (d, s) => ({ pivot: [s * (d.sw * 0.47 + d.ar * 0.4), d.L + d.T * 0
 const REAL = { real: true, fit: 8, hatSlot: 9, heldSlot: 10, h: 1.78, neck: 0.869, shoulderY: 0.815, shoulderX: 0.106, hipY: 0.52, kneeY: 0.285, chest: [0.2, 0.12], waist: [0.165, 0.105], hips: [0.185, 0.115], headW: 0.094, headD: 0.112, chin: 0.8,
   arm: [0.056, 0.046], armLen: [0.165, 0.145], hand: [0.064, 0.092], thigh: 0.092, knee: 0.064, shin: 0.058, legX: 0.051, foot: [0.15, 0.056], hair: 'short', curl: 0.45, curlR: 1.3, arms: { lean: 0.1, bend: 0.22, fwd: 0.02 } };
 /** The 12 texture slots of a realistic person: body, legs, skin, face, hair, shoes, hands, trim, fitting, hat, held thing (dark), held thing (light). */
-const person = (main, second, boots, skin = [0.9, 0.72, 0.56]) => ({ slots: [wear(main), wear(second), tint('skin', skin), face(1, skin, [0.3, 0.3, 0.2]), tint('hair', [0.2, 0.12, 0.06]), flat(boots), tint('hand', skin), flat(boots), { material: 'fitting', colorA: [0.75, 0.7, 0.5] }, flat(main.map((x) => x * 0.8)), flat([0.13, 0.13, 0.15]), flat([0.8, 0.8, 0.76])] });
+const person = (main, second, boots, skin = [0.9, 0.72, 0.56]) => ({ slots: [wear(main), wear(second), tint('skin', skin), { material: 'realface', seed: 1, w: 32, h: 64, colorA: skin, colorC: [0.16, 0.1, 0.05] }, tint('hair', [0.2, 0.12, 0.06]), flat(boots), tint('hand', skin), flat(boots), { material: 'fitting', colorA: [0.75, 0.7, 0.5] }, flat(main.map((x) => x * 0.8)), flat([0.13, 0.13, 0.15]), flat([0.8, 0.8, 0.76])] });
 export const CHARACTERS = {
   hero: { label: 'Hero (Mario 64 recipe)', character: true, slots: [flat([0.05, 0.55, 0.75]), flat([0.16, 0.18, 0.62]), tint('skin', SKIN), face(3), tint('hair', [0.45, 0.25, 0.1]), flat([0.45, 0.2, 0.08]), flat([1, 1, 1]), flat([1, 0.78, 0.05])],
     build: toon({ h: 1.2, head: 0.47, leg: 0.19, w: 0.38, hair: 'tuft', pants: true, stance: 1.25, arms: { lean: 0.55, bend: 0.9, fwd: 0.2 },
@@ -423,7 +429,7 @@ export const CHARACTERS = {
     build: folk({ ...REAL, h: 1.72, chest: [0.19, 0.13], waist: [0.17, 0.125], belly: 0.3, buttons: 3, hat: 'hardhat', held: 'wrench', hats: ['hardhat', 'hardhat', 'none', 'none', 'forage'], helds: ['wrench', 'clipboard', 'case', 'mug', 'torch', 'none', 'none'],
       palette: [[[0.25, 0.36, 0.55], [0.25, 0.36, 0.55], [0.2, 0.16, 0.12], [0.9, 0.7, 0.1]], [[0.8, 0.45, 0.12], [0.3, 0.3, 0.32], [0.14, 0.14, 0.16], [0.9, 0.9, 0.9]], [[0.4, 0.42, 0.4], [0.4, 0.42, 0.4], [0.2, 0.16, 0.12], [0.85, 0.3, 0.1]], [[0.5, 0.2, 0.16], [0.24, 0.24, 0.3], [0.14, 0.12, 0.1], [0.9, 0.7, 0.1]]] }) },
   clerk: { label: 'Clerk in a white coat (realistic, Ocarina recipe)', character: true, ...person([0.86, 0.86, 0.82], [0.26, 0.26, 0.3], [0.12, 0.1, 0.1]),
-    build: folk({ ...REAL, h: 1.7, shoulderX: 0.098, chest: [0.18, 0.115], thigh: 0.08, buttons: 4, hat: 'none', held: 'clipboard', hats: ['none'], helds: ['clipboard', 'clipboard', 'mug', 'case', 'none'], hairs: ['short', 'short', 'bun', 'long', '', 'tuft'],
+    build: folk({ ...REAL, h: 1.7, shoulderX: 0.098, chest: [0.18, 0.115], thigh: 0.08, buttons: 4, hat: 'none', held: 'clipboard', hats: ['none'], helds: ['clipboard', 'clipboard', 'mug', 'case', 'none'], hairs: ['short', 'short', 'bun', 'long', '', 'short'],
       palette: [[[0.86, 0.86, 0.82], [0.26, 0.26, 0.3], [0.12, 0.1, 0.1]], [[0.8, 0.84, 0.86], [0.34, 0.3, 0.24], [0.2, 0.14, 0.1]], [[0.62, 0.66, 0.6], [0.2, 0.22, 0.26], [0.12, 0.1, 0.1]]] }) },
   ghoul: { label: 'Ghoul enemy (Ocarina recipe)', character: true, enemy: true, ai: 'stalker', slots: [tint('skin', [0.7, 0.72, 0.62]), wear([0.3, 0.26, 0.2]), tint('skin', [0.7, 0.72, 0.62]), face(2, [0.7, 0.72, 0.62]), tint('hair', [0.2, 0.2, 0.2]), tint('skin', [0.62, 0.64, 0.55]), tint('hand', [0.62, 0.64, 0.55]), tint('skin', [0.6, 0.62, 0.53]), { material: 'fitting', colorA: [0.85, 0.7, 0.25] }],
     // measured from the game's undead: wide flat ribcage on a pinched waist, head hung forward of the chest, stick limbs, long hands
@@ -482,6 +488,6 @@ export const CHARACTERS = {
     } },
 };
 // faces: slot 3 becomes plain head skin, and an eye and a mouth texture are added as the last two slots
-for (const [name, kind] of [['hero', 0], ['sprout', 0], ['villager', 1], ['woman', 1], ['elder', 1], ['knight', 1], ['ghoul', 2], ['bones', 2], ['ogre', 1], ['guard', 1], ['worker', 1], ['clerk', 1]]) { const c = CHARACTERS[name], f = c.slots[3], [skin, eye, mouth] = faces(f.seed, kind, f.colorA, f.colorC); c.build.o.eye = c.slots.length; c.slots[3] = skin; c.slots.push(eye, mouth); }
+for (const [name, kind] of [['hero', 0], ['sprout', 0], ['villager', 1], ['woman', 1], ['elder', 1], ['knight', 1], ['ghoul', 2], ['bones', 2], ['ogre', 1]]) { const c = CHARACTERS[name], f = c.slots[3], [skin, eye, mouth] = faces(f.seed, kind, f.colorA, f.colorC); c.build.o.eye = c.slots.length; c.slots[3] = skin; c.slots.push(eye, mouth); }
 for (const c of Object.values(CHARACTERS)) { c.view = [[1.35, 1.15, 3.0], [0, 0.8, 0]]; c.tweaks = c === CHARACTERS.critter ? TWEAKS.slice(0, 1) : TWEAKS.filter((t) => t[0] !== 'slouch' || c.label.includes('Ocarina')); c.swaps = !!(c.build.o && c.build.o.eye != null); }
 export { loft, ball, place, spike, pin, shell };

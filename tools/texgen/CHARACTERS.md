@@ -350,6 +350,9 @@ from the head, a near-still idle and a walk whose arm swing depends on what is c
 chooses for them, the four post clips (sit, sit and type, work at a console, stand guard) and the limits are in
 GOLDENEYE.md under "Second pass". Deep links: `#asset=guard&shape=hat:peaked,held:radio`, `#asset=clerk&clip=desk`.
 
+Their faces are one painted 32x64 picture each (`realface`), generated from positions and tones measured on
+GoldenEye's heads: see GOLDENEYE.md, "Third pass: faces". `#asset=guard&shape=face:412,beard:3`.
+
 ## Monsters
 
 35 monsters from the two games were measured. They are far smaller than people:
