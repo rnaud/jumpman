@@ -107,6 +107,8 @@ frame). Enemies have hit points (`hp`), and beaten ones play their `die` clip be
 - Still missing against Mario's list: flying, pole and tree climbing, swimming under water (you float; there is no
   diving down), hanging from a ceiling, separate start and stop steps.
 - Enemies do not use the new moves, and nobody but the player swims, climbs or carries.
+- Creatures fight each other and townsfolk run away (see CHARACTERS.md, twelfth pass), but nobody dodges, calls for
+  help or fights in a group.
 - Fingers do not move: a hand is open, curled or a fist as built. The ghoul's and skeleton's fanged mouths have no
   open drawing, so they do not move.
 - An elder's staff aimed in a thrust still touches the robe; long hair and a scarf can touch a head tipped far

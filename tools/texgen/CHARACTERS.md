@@ -315,6 +315,34 @@ and belly slide, slide kick, punch, crawl, carrying and throwing, swimming, ladd
 [ANIMATION.md](ANIMATION.md)). Mouths move in talk. A spear in a thrust is tucked under the arm, where it used to
 run through the forearm. The forearm is drawn from both sides, as the upper arm is.
 
+## Twelfth pass: many of each, and a world that fights itself
+
+**One number makes an individual.** `vary(asset, seed)` picks every measurement from the asset's own sliders. A
+person also gets a hair style, beard, hat, palette and clothing colours from the swap lists. A creature gets its
+whole colour turned to any hue; a humanoid enemy only shifts a little, so a ghoul still reads as a ghoul. The same
+seed gives a different look to each kind. In the viewer the Random button does this, and `#asset=slime&vary=27`
+links to one. In a world, `put(..., { vary: seed })` places one, the scatter lists pass a seed for every enemy, and
+`w.crowd(names, count, layer, options)` drops a crowd of different people on a terrain layer in one line.
+
+**Sides.** Each kind has a side: undead (ghoul, skeleton, ghost), ogre, town (guards), plant (snapper, spitter),
+beast (everything else). Lava embers and stone blocks take no side. A creature goes for the nearest thing of
+another side within 8 m, and for the player unless a rival is clearly closer. The same rules apply as against the
+player: armour, a shield and a shell stop a blow, a spitter's shot hits whatever it was aimed at, and a creature has
+the same hit points.
+
+**Townsfolk and guards.** People with no weapon run from any enemy within 4.5 m and walk home afterwards. A guard
+placed with `fights: true` talks like anyone else until an enemy comes near, then fights it.
+
+**Coming back.** Anything beaten returns to where it was placed after 30 s, once the player is more than 14 m
+away, so a world never empties.
+
+Checked by leaving each world alone for a minute with the player parked: no errors, creatures of different sides
+beat each other, a guard beat a caterpillar in about 4 s, a villager ran from a critter and walked back, the
+caterpillar returned after 30 s.
+
+Limits: fights are not balanced (a village guard can lose to three beasts); a hurt guard does not heal until it is
+beaten and returns; creatures of one side never quarrel; there is no sound.
+
 ## Monsters
 
 35 monsters from the two games were measured. They are far smaller than people:

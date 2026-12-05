@@ -282,10 +282,31 @@ function frontZ(g, yy) {
 /** Colours to swap: [key, label]. */
 export const COLOURS = [['skinColor', 'Skin'], ['hairColor', 'Hair'], ['eyeColor', 'Eyes'], ['mainColor', 'Outfit'], ['secondColor', 'Outfit, second'], ['trimColor', 'Trim']];
 export const PALETTES = { skinColor: [[0.98, 0.78, 0.6], [0.93, 0.78, 0.5], [0.8, 0.58, 0.4], [0.55, 0.36, 0.24], [0.36, 0.24, 0.17], [0.7, 0.72, 0.62], [0.55, 0.75, 0.5]], hairColor: [[0.45, 0.25, 0.1], [0.2, 0.12, 0.06], [0.08, 0.07, 0.07], [0.85, 0.7, 0.3], [0.72, 0.28, 0.1], [0.88, 0.88, 0.85], [0.3, 0.4, 0.75], [0.8, 0.3, 0.55]], eyeColor: [[0.2, 0.35, 0.75], [0.3, 0.3, 0.2], [0.2, 0.5, 0.3], [0.35, 0.22, 0.12], [0.5, 0.2, 0.6]] };
+/** A colour with its hue turned (h: turns, 0 to 1) and its lightness scaled. */
+function turnHue([r, g, b], h, tone = 1) {
+  const a = h * Math.PI * 2, cs = Math.cos(a), sn = Math.sin(a), q = (1 - cs) / 3, w = sn / Math.sqrt(3), m = [cs + q, q - w, q + w];
+  return [r * m[0] + g * m[1] + b * m[2], r * m[2] + g * m[0] + b * m[1], r * m[1] + g * m[2] + b * m[0]].map((v) => Math.max(0, Math.min(1, v * tone)));
+}
+/** One call makes a new individual: the measurements, features and colours of a character or monster, picked from its own sliders by a seed.
+ *  The result is a `tweaks` object: pass it to build() for the shape and to restyle() for the textures. Townsfolk draw on the feature lists and
+ *  palettes; creatures keep their plan and change proportions, size and colour. */
+export function vary(a, seed) {
+  let st = 0; const salt = [...(a.label || '')].reduce((s, ch) => (s * 31 + ch.charCodeAt(0)) % 9973, 7), r = () => { let v = (st = (st + 0x6d2b79f5) | 0); v = Math.imul(v ^ (v >>> 15), v | 1); v ^= v + Math.imul(v ^ (v >>> 7), v | 61); return ((v ^ (v >>> 14)) >>> 0) / 4294967296; }, // the kind is mixed in, so one number gives a different look to each kind
+    any = (l) => l[Math.floor(r() * l.length) % l.length], t = {}; st = (Math.imul(seed | 0, 2654435761) ^ Math.imul(salt, 40503)) | 0; r(); r();
+  for (const [k, , min, max, step, neutral] of a.tweaks || []) { const u = (r() + r() + r()) / 3, lo = neutral - (neutral - min) * 0.7, hi = neutral + (max - neutral) * 0.6; t[k] = Math.round((lo + (hi - lo) * u) / step) * step; }
+  if (a.swaps && !a.enemy) {
+    for (const [k, , choices] of FEATURES) { const v = any(choices)[0]; if (v !== '-') t[k] = v; }
+    for (const k in PALETTES) t[k] = any(PALETTES[k]);
+    if (r() < 0.7) { const h = r(), col = (hh, s, v) => [0, 1, 2].map((i) => v * (1 - s + s * Math.min(1, Math.max(0, Math.abs(((hh + i / 3) % 1) * 6 - 3) - 1)))); t.mainColor = col(h, 0.65, 0.8); t.secondColor = col(h + 0.4, 0.5, 0.6); }
+  } else { t.hue = a.swaps ? (r() - 0.5) * 0.3 : r(); t.tone = 0.8 + r() * 0.35; if (Math.abs(t.hue) < 0.02) t.hue = 0.02; }
+  return t;
+}
 const SKINNED = new Set(['skin', 'faceskin', 'eye', 'mouth', 'hand']);
 /** The texture slots of a figure after swapping features: skin tone, hair and eye colour, eye and mouth style, outfit and its colours. */
 export function restyle(c, k) {
-  const slots = c.slots.map((sp) => (typeof sp === 'string' ? { material: sp } : { ...sp })), e = c.build.o && c.build.o.eye; if (!k || e == null) return slots;
+  const slots = c.slots.map((sp) => (typeof sp === 'string' ? { material: sp } : { ...sp })), e = c.build.o && c.build.o.eye; if (!k) return slots;
+  if (k.hue) for (const sp of slots) for (const f of ['colorA', 'colorB', 'colorC']) if (sp[f] && !(sp.material === 'eye' && f === 'colorC')) sp[f] = turnHue(sp[f], k.hue, k.tone); // a whole creature in another colour
+  if (e == null) return slots;
   if (k.skinColor) for (const sp of slots) if (SKINNED.has(sp.material) && !sp.glove) sp.colorA = k.skinColor;
   if (k.hairColor) slots[S.hair].colorA = k.hairColor;
   if (k.eyeColor) slots[e].colorC = k.eyeColor;
@@ -335,7 +356,7 @@ export const CHARACTERS = {
     build: folk({ fit: 9,  h: 1.15, neck: 0.74, shoulderY: 0.66, shoulderX: 0.1, hipY: 0.42, kneeY: 0.24, chest: [0.2, 0.2], waist: [0.19, 0.19], hips: [0.22, 0.2], slouch: 1.6, headW: 0.2, headD: 0.22, arm: [0.06, 0.055], armLen: [0.16, 0.13], hand: [0.075, 0.09],
       skirt: 0.03, hem: [0.36, 0.34], foot: [0.17, 0.07], hair: 'bun', beard: 0.8, curlR: 1.5, armR: { lean: 0.3, bend: 1.3, fwd: 0.45 }, armL: { lean: 0.15, bend: 0.8, fwd: -0.35 },
       extras(parts, d) { const [x, , z] = d.rig.grip.R, P = { bone: 'propR', slot: 8 }; d.rig.carry.R = true; parts.push({ ...P, geometry: at(open(cyl(0.02, 0.026, d.H * 1.05, 4, 1, 1)), x, d.H * 0.525, z) }); parts.push({ ...P, geometry: at(ball(0.055, 0.055, 0.055, 5, 3), x, d.H * 1.07, z) }); } }) }, // the staff stands in the hand that holds it
-  knight: { label: 'Guard (Ocarina recipe)', character: true, slots: [flat([0.62, 0.66, 0.72]), flat([0.42, 0.45, 0.52]), tint('skin', SKIN), face(10, SKIN, [0.3, 0.25, 0.2]), flat([0.72, 0.75, 0.8]), flat([0.2, 0.2, 0.24]), tint('hand', [0.4, 0.3, 0.2], { glove: true }), flat([0.85, 0.7, 0.2]), wear([0.72, 0.1, 0.1], 3, [0.9, 0.75, 0.2]), 'diamonds', tint('woodgrain', [0.5, 0.33, 0.16]), { material: 'fitting', colorA: [0.85, 0.7, 0.25] }],
+  knight: { label: 'Guard (Ocarina recipe)', character: true, ai: 'fighter', hp: 3, slots: [flat([0.62, 0.66, 0.72]), flat([0.42, 0.45, 0.52]), tint('skin', SKIN), face(10, SKIN, [0.3, 0.25, 0.2]), flat([0.72, 0.75, 0.8]), flat([0.2, 0.2, 0.24]), tint('hand', [0.4, 0.3, 0.2], { glove: true }), flat([0.85, 0.7, 0.2]), wear([0.72, 0.1, 0.1], 3, [0.9, 0.75, 0.2]), 'diamonds', tint('woodgrain', [0.5, 0.33, 0.16]), { material: 'fitting', colorA: [0.85, 0.7, 0.25] }],
     // broad, planted, chest out, spear arm bent
     build: folk({ fit: 11,  h: 1.6, neck: 0.815, shoulderY: 0.73, shoulderX: 0.13, hipY: 0.5, kneeY: 0.28, chest: [0.26, 0.21], waist: [0.19, 0.16], hips: [0.2, 0.17], headW: 0.15, headD: 0.17, chin: 0.9, arm: [0.085, 0.075], armLen: [0.18, 0.14], hand: [0.085, 0.09],
       thigh: 0.1, shin: 0.085, legX: 0.065, foot: [0.19, 0.085], hair: 'helmet', curlR: 1.5, curlL: 1.2, armR: { lean: 0.3, bend: 1.15, fwd: 0.1 }, armL: { lean: 0.35, bend: 0.95, fwd: 0.2 },

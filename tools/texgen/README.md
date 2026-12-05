@@ -74,4 +74,5 @@ polygons, stretched textures, dark tinted vertex colours, bowls with a landmark)
 - Test worlds are about 100 player heights across. The authored middle is surrounded by generated shelves and ramps (`grow` in `terraces`).
 - Worlds declare things that live: `w.gem`, `w.npc`, `w.enemy`, `w.sign`, `w.mover` (lifts and doors). `app.js` runs them.
 - `player.js` is the movement: turning arc, jump chain, long jump, backflip, side flip, wall kick, ledge grab, ground slam, crawl, punch, dive and belly slide, slide kick, swimming and ladders, with the numbers of the original in its own units. Carrying and throwing is in `app.js`.
+- **Cheap variety:** `vary(asset, seed)` in `characters.js` makes a new individual of any character or monster from one number (size, proportions, features, colours); `{ vary: seed }` on a placed thing and `w.crowd(...)` use it in worlds; `#asset=slime&vary=27` shows one. Creatures have sides and fight each other, townsfolk run, guards defend, and beaten creatures come back after 30 s (CHARACTERS.md, twelfth pass).
 - Worlds also declare `w.water` (deep enough to swim), `w.ladder` and `w.carry` (crates and barrels to pick up and throw).

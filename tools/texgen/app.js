@@ -5,7 +5,7 @@ import { generate, resolve, MATERIALS, STYLES, FORMATS, OVERLAYS, CATEGORIES, tm
 import { ASSETS as PROPS, bake } from './assets.js';
 import { WORLDS, blobShadow } from './worlds.js';
 import { MONSTERS } from './monsters.js';
-import { CHARACTERS, FEATURES, COLOURS, PALETTES, restyle } from './characters.js';
+import { CHARACTERS, FEATURES, COLOURS, PALETTES, restyle, vary } from './characters.js';
 import { makePlayer, stepPlayer } from './player.js';
 import { measure } from './measure.js';
 import { makeRig, makeState, play, update, parentRel, CLIPS, CLIP_GROUPS, PARENT } from './anim.js';
@@ -343,8 +343,7 @@ function shapeUI() {
   }
 }
 $('shapeReset').onclick = () => { delete state.tweaks[state.asset]; shapeUI(); relook(); };
-$('shapeRandom').onclick = () => { const t = (state.tweaks[state.asset] = {}); for (const [k, , min, max, step, neutral] of ASSETS[state.asset].tweaks) { const r = (Math.random() + Math.random() + Math.random()) / 3, lo = neutral - (neutral - min) * 0.7, hi = neutral + (max - neutral) * 0.6; t[k] = Math.round((lo + (hi - lo) * r) / step) * step; }
-  if (ASSETS[state.asset].swaps) { const any = (l) => l[Math.floor(Math.random() * l.length)]; for (const [k, , choices] of FEATURES) { const v = any(choices)[0]; if (v !== '-') t[k] = v; } for (const k in PALETTES) t[k] = any(PALETTES[k]); if (Math.random() < 0.6) { const h = Math.random(), col = (hh, s, v) => [0, 1, 2].map((i) => v * (1 - s + s * Math.min(1, Math.max(0, Math.abs(((hh + i / 3) % 1) * 6 - 3) - 1)))); t.mainColor = col(h, 0.65, 0.8); t.secondColor = col(h + 0.4, 0.5, 0.6); } }
+$('shapeRandom').onclick = () => { state.tweaks[state.asset] = vary(ASSETS[state.asset], Math.floor(Math.random() * 1e6)); // a new individual from one number
   shapeUI(); relook(); };
 
 function syncUI() {
@@ -375,7 +374,7 @@ function setAsset(name) {
   if (a.world) { state.style = a.style; const st = STYLES[a.style]; state.display = { filter: st.filter, wrap: st.wrap, shade: st.shade }; $('spin').checked = false; }
   group.rotation.y = 0; renderer.setClearColor(a.sky ?? SKY);
   const [pos, target] = a.view || [[5, 3.6, 6.5], [0, 1.1, 0]]; camera.position.set(...pos); controls.target.set(...target);
-  state.slots = (a.swaps ? restyle(a, state.tweaks[name]) : a.slots).map((sp) => ({ seed: state.slots[0]?.seed || 1, ...(typeof sp === 'string' ? { material: sp } : sp) }));
+  state.slots = (a.slots ? restyle(a, state.tweaks[name]) : []).map((sp) => ({ seed: state.slots[0]?.seed || 1, ...(typeof sp === 'string' ? { material: sp } : sp) }));
   refresh('all'); syncUI(); shapeUI();
 }
 function setStyle(name) {
@@ -506,7 +505,18 @@ const vanish = (a) => { a.gone = true; for (const m of a.meshes) m.visible = fal
 /** The player is hurt and thrown back from (dx, dz). */
 function hurt(P, dx, dz) { if (P.hurt > 0) return; game.health--; P.hurt = 1.3; P.vy = 6; P.ground = false; P.action = 'fall'; P.facing = Math.atan2(-dx, -dz); P.fVel = -5; P.ledge = null; beep('hurt'); if (game.health <= 0) { game.health = 3; spawn(); } }
 /** An enemy is landed on or pounded: beaten, or with more than one life knocked back (a slime shrinks). */
-function beat(a, P) { a.hp = (a.hp ?? 1) - 1; beep('stomp'); if (a.hp <= 0) { const c = a.fig?.R.clips.die; if (c) { a.st = 'die'; a.tm = 0; a.dieT = Math.min(c.dur || 1, 1.3); } else a.squashT = 0.35; return; } a.st = 'hit'; a.tm = 0; if (ASSETS[a.def.name].ai === 'hopper') a.size = (a.size || 1) * 0.7; }
+function beat(a, quiet) { a.hp = (a.hp ?? 1) - 1; if (!quiet) beep('stomp'); if (a.hp <= 0) { const c = a.fig?.R.clips.die; if (c) { a.st = 'die'; a.tm = 0; a.dieT = Math.min(c.dur || 1, 1.3); } else a.squashT = 0.35; return; } a.st = 'hit'; a.tm = 0; if (ASSETS[a.def.name].ai === 'hopper') a.size = (a.size || 1) * 0.7; }
+// Who fights whom. Everything that fights belongs to a side; sides that differ attack each other on sight, and every side but the town's attacks the player.
+const SIDES = { ghoul: 'undead', bones: 'undead', ghost: 'undead', ogre: 'ogre', knight: 'town', plant: 'plant', spitter: 'plant', ember: 'none', block: 'none' };
+const sideOf = (a) => a.def.side || ASSETS[a.def.name]?.side || SIDES[a.def.name] || 'beast', fights = (a) => a.def.kind === 'enemy' || !!a.def.fights;
+const hostile = (a, e) => { const x = sideOf(a), y = sideOf(e); return x !== y && x !== 'none' && y !== 'none'; };
+/** One creature hurts another: nothing if the other is armoured, hidden or just hit; spikes hurt whoever touches them. */
+function harm(a, t, blow) {
+  if (t.gone || t.st === 'die' || t.safe > 0 || (t.B && (t.B.gone || t.B.armour))) return;
+  if (t.B && t.B.spiky && !blow && !(a.safe > 0)) { a.safe = 0.9; return beat(a, true); }
+  t.safe = 0.9; beat(t, true);
+}
+function revive(a) { const d = a.def; Object.assign(a, { gone: false, x: d.x, y: d.y, z: d.z, hp: ASSETS[d.name]?.hp ?? 1, st: 'idle', tm: 0, size: 1, lift: 0, squash: 1, squashT: 0, shot: null, respawn: null, safe: 0 }); for (const m of a.meshes) m.visible = true; poseActor(a); }
 /** Wander about its home spot: returns [way to face, speed]. */
 function wander(a, d, dt, v) {
   a.t -= dt; if (a.t <= 0) { a.t = 2 + Math.random() * 3; const r = Math.random() * d.roam, an = Math.random() * TAU; a.tx = d.x + Math.sin(an) * r; a.tz = d.z + Math.cos(an) * r; a.walk = Math.random() < 0.75; }
@@ -515,7 +525,8 @@ function wander(a, d, dt, v) {
 /** A spitter's shot flies on its own once fired. */
 function flyShot(a, dt, on, P, p) {
   const s = a.shot; s.t += dt; s.x += s.vx * dt; s.y += s.vy * dt; s.z += s.vz * dt; s.vy -= 4 * dt;
-  if (on && Math.hypot(s.x - p.x, s.z - p.z) < 0.5 && s.y > p.y - 0.2 && s.y < p.y + 1.5) { hurt(P, p.x - s.x, p.z - s.z); a.shot = null; }
+  const e = s.at; if (e && !e.gone && Math.hypot(s.x - e.x, s.z - e.z) < 0.6 && s.y > e.y - 0.2 && s.y < e.y + e.tall + 0.3) { harm(a, e, true); a.shot = null; }
+  else if (on && Math.hypot(s.x - p.x, s.z - p.z) < 0.5 && s.y > p.y - 0.2 && s.y < p.y + 1.5) { hurt(P, p.x - s.x, p.z - s.z); a.shot = null; }
   else if (s.t > 2.4 || cast(s.x, s.y + 0.3, s.z, DOWN, 0.3)) a.shot = null;
 }
 /** What an enemy does this frame. Each kind has its own way (`ai` in monsters.js and characters.js); what it does is what makes it that enemy.
@@ -569,7 +580,7 @@ function brain(a, d, s) {
       const high = 2.9; o.fixed = true; o.armour = true; o.hot = false; a.lift ??= high;
       if (a.st === 'idle') { a.lift = high; if (s.on && s.dist < 1.5 && s.dy < 1) go('watch'); }
       else if (a.st === 'watch') { o.clip = 'watch'; if (a.tm > 0.4) go('slam'); }
-      else if (a.st === 'slam') { o.clip = 'slam'; const was = a.lift; a.lift = Math.max(0, a.lift - 22 * s.dt); if (was > 0.1 && s.dist < 1.0 && s.p.y < a.y + was && s.p.y + 1.4 > a.y + a.lift) hurt(s.P, s.dx, s.dz); if (a.tm > 0.6) go('rest'); }
+      else if (a.st === 'slam') { o.clip = 'slam'; const was = a.lift; a.lift = Math.max(0, a.lift - 22 * s.dt); if (was > 0.1 && s.dist < 1.0 && s.p.y < a.y + was && s.p.y + 1.4 > a.y + a.lift) { if (s.actor) harm(a, s.actor, true); else hurt(s.P, s.dx, s.dz); } if (a.tm > 0.6) go('rest'); }
       else if (a.st === 'rest') { o.clip = 'rest'; a.lift = 0; if (a.tm > 1.1) go('rise'); }
       else if (a.st === 'rise') { o.clip = 'rise'; a.lift = Math.min(high, a.lift + 1.9 * s.dt); if (a.lift >= high) go('idle'); }
       o.gone = true; // it is never touched as other enemies are: only being under it when it falls hurts
@@ -585,7 +596,7 @@ function brain(a, d, s) {
       if (a.st === 'hidden') { o.clip = 'hidden'; o.hot = false; o.armour = true; if (s.near && !scared && s.dist < 11 && a.tm > 0.6) go('rise'); }
       else if (a.st === 'rise') { o.clip = 'rise'; o.yaw = to; if (a.tm > 0.3) go('up'); }
       else if (a.st === 'up') { o.yaw = to; o.turn = 6; if (scared || !s.near) go('hide'); else if (a.tm > 1.5 && !a.shot) go('shoot'); }
-      else if (a.st === 'shoot') { o.clip = 'shoot'; o.yaw = to; o.turn = 6; if (a.tm > 0.2 && !a.fired) { a.fired = true; const R = a.fig.R, t0 = R.o.shot, c = Math.cos(a.yaw), sn = Math.sin(a.yaw), v = 7.5, T = Math.max(0.3, s.dist / v); a.shot = { o: [t0.x, t0.y, t0.z], x: a.x + t0.x * c + t0.z * sn, y: a.y + t0.y, z: a.z - t0.x * sn + t0.z * c, vx: sn * v, vz: c * v, vy: (s.p.y + 0.6 - a.y - t0.y) / T + 2 * T, t: 0 }; beep('skid'); } if (a.tm > 0.5) { a.fired = false; go('up'); } }
+      else if (a.st === 'shoot') { o.clip = 'shoot'; o.yaw = to; o.turn = 6; if (a.tm > 0.2 && !a.fired) { a.fired = true; const R = a.fig.R, t0 = R.o.shot, c = Math.cos(a.yaw), sn = Math.sin(a.yaw), v = 7.5, T = Math.max(0.3, s.dist / v); a.shot = { o: [t0.x, t0.y, t0.z], x: a.x + t0.x * c + t0.z * sn, y: a.y + t0.y, z: a.z - t0.x * sn + t0.z * c, vx: sn * v, vz: c * v, vy: (s.p.y + 0.6 - a.y - t0.y) / T + 2 * T, t: 0, at: s.actor }; beep('skid'); } if (a.tm > 0.5) { a.fired = false; go('up'); } }
       else if (a.st === 'hide') { o.clip = 'hide'; o.armour = true; if (a.tm > 0.25) go('hidden'); }
       break; }
     case 'burrower': // digger: tunnels to you as a moving mound, bursts out and snaps, stays up a moment, dives again
@@ -621,7 +632,8 @@ function brain(a, d, s) {
 function stepActors(dt) {
   const p = walk.feet, on = walk.on, P = walk.P; let say = '';
   for (const a of actors) {
-    if (a.gone) continue;
+    if (a.gone) { if (a.respawn != null && (a.respawn -= dt) <= 0 && (!on || Math.hypot(p.x - a.def.x, p.z - a.def.z) > 14)) revive(a); continue; } // what was beaten comes back once you are well away
+    a.safe = Math.max(0, (a.safe || 0) - dt);
     const d = a.def, dx = p.x - a.x, dz = p.z - a.z, dist = Math.hypot(dx, dz), dy = p.y - a.y;
     if (d.kind === 'gem') { if (on && dist < 0.85 && dy > -1.4 && dy < 1.2) { vanish(a); game.gems++; beep(game.gems === game.total ? 'win' : 'gem'); } continue; }
     if (d.kind === 'sign') { if (on && dist < 2.4 && Math.abs(dy) < 1.5) say = d.say; continue; }
@@ -633,7 +645,7 @@ function stepActors(dt) {
       a.x = nx; a.y = ny; a.z = nz; poseActor(a); for (const m of a.meshes) m.updateMatrixWorld();
       continue;
     }
-    if (a.st === 'die') { a.tm += dt; a.fig.clip = 'die'; a.fig.inp = { speed: 0 }; if (a.tm > a.dieT + 0.25) vanish(a); else { if (a.tm > a.dieT) a.size = (a.size || 1) * Math.max(0, 1 - dt * 8); poseActor(a); } continue; } // beaten: it plays its own end, then is gone
+    if (a.st === 'die') { a.tm += dt; a.fig.clip = 'die'; a.fig.inp = { speed: 0 }; if (a.tm > a.dieT + 0.25) { vanish(a); a.respawn = 30; } else { if (a.tm > a.dieT) a.size = (a.size || 1) * Math.max(0, 1 - dt * 8); poseActor(a); } continue; } // beaten: it plays its own end, then is gone
     if (d.kind === 'carry') { // a thing to pick up: at rest, held over the head, or flying
       if (a.held) { const H = [...(avatar.userData.figs || [])][0]?.R.H || 1.3, e = clampN(((a.heldT += dt) - 0.12) / 0.3, 0, 1), u = e * e * (3 - 2 * e), fx = Math.sin(P.facing), fz = Math.cos(P.facing); a.x = p.x + fx * 0.5 * (1 - u); a.z = p.z + fz * 0.5 * (1 - u); a.y = p.y + H * 1.16 * u + 0.02; a.yaw = P.facing; }
       else if (a.vx != null) {
@@ -647,12 +659,23 @@ function stepActors(dt) {
       poseActor(a); for (const m of a.meshes) if (m.userData.shadow) m.visible = !a.held && a.vx == null && !a.gone;
       continue;
     }
-    if (a.squashT > 0) { a.squashT -= dt; a.squash = Math.max(0.12, a.squashT / 0.35); if (a.squashT <= 0) vanish(a); else poseActor(a); continue; }
-    const enemy = d.kind === 'enemy', near = on && dist < (enemy ? 9 : 3.4) && Math.abs(dy) < (enemy ? 4 : 2.5); let speed = 0, wantYaw = a.yaw, B = null;
-    if (!enemy) {
-      if (near) { wantYaw = Math.atan2(dx, dz); if (dist < 2.7 && d.say) say = d.say; } // people stop and turn to you
+    if (a.squashT > 0) { a.squashT -= dt; a.squash = Math.max(0.12, a.squashT / 0.35); if (a.squashT <= 0) { vanish(a); a.respawn = 30; } else poseActor(a); continue; }
+    const enemy = fights(a), foe = enemy && sideOf(a) !== 'town', near = on && dist < (enemy ? 9 : 3.4) && Math.abs(dy) < (enemy ? 4 : 2.5); let speed = 0, wantYaw = a.yaw, B = null, T = null, td = foe && near ? dist : 1e9;
+    if (enemy) for (const e of actors) if (e !== a && !e.gone && e.st !== 'die' && fights(e) && hostile(a, e) && !(e.B && e.B.gone)) { const dd = Math.hypot(e.x - a.x, e.z - a.z); if (dd < 8 && dd < td - 1.5 && Math.abs(e.y + (e.lift || 0) - a.y) < 3) { td = dd; T = e; } } // it goes for whichever enemy of its side is nearest: you, or another creature
+    a.fear = false;
+    if (enemy && (foe || T)) {
+      const ty = T ? T.y + (T.lift || 0) : 0;
+      B = brain(a, d, T ? { dist: td, dx: T.x - a.x, dz: T.z - a.z, dy: ty - a.y, near: true, dt, on: true, P: { ground: !(T.lift > 0.3), facing: T.yaw, vy: 0, action: 'walk', hurt: 0 }, p: { x: T.x, y: ty, z: T.z }, actor: T } : { dist, dx, dz, dy, near, dt, on, P, p });
+      speed = B.speed; wantYaw = B.yaw;
+      if (T) { const blow = B.strike && td < B.strike && Math.cos(wrapA(Math.atan2(T.x - a.x, T.z - a.z) - a.yaw)) > 0.5, touch = B.hot && !B.gone && td < (B.rad ?? 0.55) + 0.5 && Math.abs(ty - a.y - (a.lift || 0)) < 1.3; if (blow || touch) harm(a, T, blow); }
+    } else {
+      if (enemy) a.st = 'idle'; // a guard with nobody to fight is one of the townsfolk
+      let scare = null, sd = 4.5; if (!enemy) for (const e of actors) if (!e.gone && e.def.kind === 'enemy' && e.st !== 'die' && !(e.B && e.B.gone) && sideOf(e) !== 'none') { const dd = Math.hypot(e.x - a.x, e.z - a.z); if (dd < sd && Math.abs(e.y - a.y) < 2) { sd = dd; scare = e; } }
+      if (scare && Math.hypot(a.x - d.x, a.z - d.z) < (d.roam || 0) + 9) { wantYaw = Math.atan2(a.x - scare.x, a.z - scare.z); speed = 3; a.fear = true; a.t = 0; } // townsfolk run from anything that bites
+      else if (near) { wantYaw = Math.atan2(dx, dz); if (dist < 2.7 && d.say) say = d.say; } // people stop and turn to you
       else if (d.roam) [wantYaw, speed] = wander(a, d, dt, 1.1);
-    } else { B = brain(a, d, { dist, dx, dz, dy, near, dt, on, P, p }); speed = B.speed; wantYaw = B.yaw; }
+    }
+    a.B = B;
     if (ASSETS[d.name]?.still) speed = 0; // rooted things turn to face you but stay put
     if (!B || !B.fixed) a.yaw += clampN(wrapA(wantYaw - a.yaw), -(B?.turn ?? 4) * dt, (B?.turn ?? 4) * dt);
     if (speed) { // walk only where there is level ground ahead and no lava
@@ -662,19 +685,19 @@ function stepActors(dt) {
     a.moving += ((speed ? 1 : 0) - a.moving) * Math.min(1, dt * 8); a.phase += speed * dt * 4;
     if (a.fig) { // people talk and watch you; each enemy plays what its behaviour says
       const f = a.fig, c = Math.cos(a.yaw), sn = Math.sin(a.yaw), close = near && dist < 2.7;
-      f.clip = B ? B.clip : speed ? 'walk' : close && d.say ? 'talk' : 'idle';
+      f.clip = B ? B.clip : a.fear ? (speed ? 'run' : 'scared') : speed ? 'walk' : close && d.say ? 'talk' : 'idle';
       f.inp = { speed, look: near ? new THREE.Vector3(dx * c - dz * sn, dy + 1.0, dx * sn + dz * c) : null, shot: a.shot ? [(a.shot.x - a.x) * c - (a.shot.z - a.z) * sn - a.shot.o[0], a.shot.y - a.y - a.shot.o[1], (a.shot.x - a.x) * sn + (a.shot.z - a.z) * c - a.shot.o[2]] : null };
     }
-    if (B && on && !B.gone) { // touching: land on it from above to beat it, unless it is armoured or spiked; anything else hurts
+    if (B && on && !B.gone && foe) { // touching: land on it from above to beat it, unless it is armoured or spiked; anything else hurts
       const top = a.y + (a.lift || 0), ey = p.y - top, rad = (B.rad ?? 0.55) * (d.s || 1) * (a.size || 1) + 0.3, tall = a.tall * (a.size || 1);
       const atk = P.attack, reach = atk === 'punch' ? 1.3 : rad + 0.2;
-      if (a.pounded) { if (a.pounded === 2 && !B.armour) beat(a, P, false); a.pounded = 0; }
+      if (a.pounded) { if (a.pounded === 2 && !B.armour) beat(a); a.pounded = 0; }
       else if (atk && a.st !== 'hit' && dist < reach && ey > -1.3 && ey < tall + 0.4 && (dist < 0.3 || (-dx * Math.sin(P.facing) - dz * Math.cos(P.facing)) / dist > 0.3)) { // a punch, a dive or a slide kick reaches it first
-        if (B.spiky) hurt(P, dx, dz); else if (B.armour) { P.fVel = -3; P.punchT = 0; beep('land'); } else { beat(a, P, false); P.fVel *= 0.4; }
+        if (B.spiky) hurt(P, dx, dz); else if (B.armour) { P.fVel = -3; P.punchT = 0; beep('land'); } else { beat(a); P.fVel *= 0.4; }
       }
       else if (dist < rad && ey > -1.3 && ey < tall + 0.3) { // the player's body, feet to head, meets it
         const above = (P.vy < -0.5 && ey > tall * 0.4) || P.action === 'pound';
-        if (above && !B.spiky) { P.vy = walk.keys.has('Space') ? 12 : 8.5; P.ground = false; P.action = 'jump'; P.chain = 1; P.airT = 0; if (B.armour) beep('land'); else beat(a, P, true); }
+        if (above && !B.spiky) { P.vy = walk.keys.has('Space') ? 12 : 8.5; P.ground = false; P.action = 'jump'; P.chain = 1; P.airT = 0; if (B.armour) beep('land'); else beat(a); }
         else if (B.hot || (above && B.spiky)) hurt(P, dx, dz);
       }
       if (B.strike && dist < B.strike && Math.abs(ey) < 1.6 && Math.cos(wrapA(Math.atan2(dx, dz) - a.yaw)) > 0.5) hurt(P, dx, dz); // a blow that reaches further than its body
@@ -799,7 +822,7 @@ renderer.setAnimationLoop((now) => {
 state.display = { filter: 'n64', wrap: 'repeat', shade: STYLES.sm64.shade };
 resize(); setAsset('plane');
 // deep link: index.html#asset=hero&yaw=0.5&still opens that object, turned, without spinning
-{ const q = new URLSearchParams(location.hash.slice(1)), n = q.get('asset'); if (n && ASSETS[n]) { for (const kv of (q.get('shape') || '').split(',')) { const [k, val] = kv.split(':'); if (k && val != null) (state.tweaks[n] ||= {})[k] = /color/i.test(k) ? unhex('#' + val) : val !== '' && Number.isFinite(+val) ? +val : val; } $('asset').value = n; setAsset(n); if (q.has('still')) $('spin').checked = false; if (q.has('rest')) $('animate').checked = false; if (q.has('t')) TIME.value = +q.get('t'); if (clipsOnShow()[q.get('clip')]) { state.clip = q.get('clip'); $('clip').value = state.clip; } group.rotation.y = +(q.get('yaw') || 0);
+{ const q = new URLSearchParams(location.hash.slice(1)), n = q.get('asset'); if (n && ASSETS[n]) { if (q.has('vary')) state.tweaks[n] = vary(ASSETS[n], +q.get('vary')); for (const kv of (q.get('shape') || '').split(',')) { const [k, val] = kv.split(':'); if (k && val != null) (state.tweaks[n] ||= {})[k] = /color/i.test(k) ? unhex('#' + val) : val !== '' && Number.isFinite(+val) ? +val : val; } $('asset').value = n; setAsset(n); if (q.has('still')) $('spin').checked = false; if (q.has('rest')) $('animate').checked = false; if (q.has('t')) TIME.value = +q.get('t'); if (clipsOnShow()[q.get('clip')]) { state.clip = q.get('clip'); $('clip').value = state.clip; } group.rotation.y = +(q.get('yaw') || 0);
     if (q.has('sheet')) setTimeout(() => sheet(+(q.get('sheet') || 3), +(q.get('yaw') || 0.6)), 300); if (q.has('cam')) { const c = q.get('cam').split(',').map(Number); camera.position.set(c[0], c[1], c[2]); controls.target.set(c[3], c[4], c[5]); controls.update(); } } } // cam=x,y,z,tx,ty,tz places the camera; rest stops the walk
 /** Six moments of a clip that between them show all of it. */
 function sampleTimes(clip) { const c = clipsOnShow()[clip], g = c.gait, span = c.dur || (g ? Math.abs(g.stride) / (g.v * g.duty) : 1.5); return [0, 1, 2, 3, 4, 5].map((i) => (c.dur ? 0.06 + (i / 5) * 0.9 : i / 6) * span); }
