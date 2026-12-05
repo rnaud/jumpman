@@ -4,7 +4,7 @@ import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import { generate, resolve, MATERIALS, STYLES, FORMATS, OVERLAYS, CATEGORIES, tmemBytes } from './texgen.js';
 import { ASSETS as PROPS, bake } from './assets.js';
 import { WORLDS, blobShadow } from './worlds.js';
-import { CHARACTERS } from './characters.js';
+import { CHARACTERS, HAIR } from './characters.js';
 import { makePlayer, stepPlayer } from './player.js';
 import { measure } from './measure.js';
 
@@ -19,7 +19,7 @@ const SLIDERS = [
 ];
 
 // ---- state: one parameter set per texture slot of the current object
-const state = { style: 'sm64', asset: 'plane', slot: 0, slots: [], display: {} };
+const state = { style: 'sm64', asset: 'plane', slot: 0, slots: [], display: {}, tweaks: {} }; // tweaks: shape slider values per character
 const tex = []; // per slot: { result, canvas, texture }
 
 // ---- three.js scene with an N64-like material: texture x vertex colour, three-point filtering
@@ -176,7 +176,8 @@ function animate(target, walkK, phase) {
 
 function rebuildScene() {
   clearGroup(group);
-  const built = ASSETS[state.asset].build(state.slots[0].seed, state.display.shade);
+  const built = ASSETS[state.asset].build(state.slots[0].seed, state.display.shade, state.tweaks[state.asset]);
+  if (ASSETS[state.asset].tweaks) $('shapeInfo').textContent = `${built.reduce((n, p) => n + p.geometry.attributes.position.count / 3, 0)} triangles in ${built.length} pieces. Ocarina's townsfolk have about 400, Mario about 750.`;
   addMeshes(built, group, (i) => tex[i], state.display.shade, !!ASSETS[state.asset].character);
   if (ASSETS[state.asset].character) addMeshes([{ shadow: true, geometry: blobShadow(0, 0.01, 0, 0.45) }], group);
   walk.solids = group.children.filter((m) => !m.userData.nonsolid && m.material.uniforms.cut.value < 0); // sprites, shadows and see-through cards do not block walking
@@ -219,6 +220,22 @@ for (const [k, label, min, max, step] of SLIDERS) {
 const hex = (c) => '#' + c.map((v) => Math.round(v * 255).toString(16).padStart(2, '0')).join('');
 const unhex = (s) => [1, 3, 5].map((i) => parseInt(s.slice(i, i + 2), 16) / 255);
 
+// ---- character shape sliders: built for whichever character is showing
+fill($('t_hair'), [['-', "The character's own"], ...HAIR]);
+$('t_hair').onchange = (e) => { const t = (state.tweaks[state.asset] ||= {}); if (e.target.value === '-') delete t.hair; else t.hair = e.target.value; rebuildScene(); };
+function shapeUI() {
+  const a = ASSETS[state.asset], box = $('shapeSliders'), t = state.tweaks[state.asset] || {};
+  $('shape').style.display = a.tweaks ? '' : 'none'; box.innerHTML = ''; if (!a.tweaks) return;
+  $('hairRow').style.display = a.hairs ? '' : 'none'; $('t_hair').value = t.hair ?? '-';
+  for (const [k, label, min, max, step, neutral] of a.tweaks) {
+    const l = document.createElement('label'), val = t[k] ?? neutral;
+    l.innerHTML = `${label} <input type="range" min="${min}" max="${max}" step="${step}" value="${val}"><output>${+(+val).toFixed(2)}</output>`; box.append(l);
+    l.querySelector('input').addEventListener('input', (e) => { (state.tweaks[state.asset] ||= {})[k] = +e.target.value; l.querySelector('output').textContent = e.target.value; rebuildScene(); });
+  }
+}
+$('shapeReset').onclick = () => { delete state.tweaks[state.asset]; shapeUI(); rebuildScene(); };
+$('shapeRandom').onclick = () => { const t = (state.tweaks[state.asset] = {}); for (const [k, , min, max, step, neutral] of ASSETS[state.asset].tweaks) { const r = (Math.random() + Math.random() + Math.random()) / 3, lo = neutral - (neutral - min) * 0.7, hi = neutral + (max - neutral) * 0.6; t[k] = Math.round((lo + (hi - lo) * r) / step) * step; } shapeUI(); rebuildScene(); };
+
 function syncUI() {
   const p = resolve({ ...state.slots[state.slot], style: state.style });
   $('style').value = state.style; $('asset').value = state.asset; $('material').value = p.material; $('seed').value = p.seed;
@@ -248,7 +265,7 @@ function setAsset(name) {
   group.rotation.y = 0; renderer.setClearColor(a.sky ?? SKY);
   const [pos, target] = a.view || [[5, 3.6, 6.5], [0, 1.1, 0]]; camera.position.set(...pos); controls.target.set(...target);
   state.slots = a.slots.map((sp) => ({ seed: state.slots[0]?.seed || 1, ...(typeof sp === 'string' ? { material: sp } : sp) }));
-  refresh('all'); syncUI();
+  refresh('all'); syncUI(); shapeUI();
 }
 function setStyle(name) {
   state.style = name; const st = STYLES[name];
@@ -332,7 +349,7 @@ const avatar = new THREE.Group(), avatarShadow = new THREE.Group(); scene.add(av
 function buildAvatar() {
   clearGroup(avatar);
   const c = CHARACTERS.hero, t = c.slots.map((sp) => makeTex(typeof sp === 'string' ? { material: sp } : sp));
-  addMeshes(c.build(state.slots[0].seed), avatar, (i) => t[i], state.display.shade, true);
+  addMeshes(c.build(state.slots[0].seed, 0, state.tweaks.hero), avatar, (i) => t[i], state.display.shade, true);
   clearGroup(avatarShadow); addMeshes([{ shadow: true, geometry: blobShadow(0, 0, 0, 0.42) }], avatarShadow);
 }
 const ray = new THREE.Raycaster(), DOWN = new THREE.Vector3(0, -1, 0), tmp = new THREE.Vector3(), dir = new THREE.Vector3();
@@ -495,6 +512,6 @@ renderer.setAnimationLoop((now) => {
 state.display = { filter: 'n64', wrap: 'repeat', shade: STYLES.sm64.shade };
 resize(); setAsset('plane');
 // deep link: index.html#asset=hero&yaw=0.5&still opens that object, turned, without spinning
-{ const q = new URLSearchParams(location.hash.slice(1)), n = q.get('asset'); if (n && ASSETS[n]) { $('asset').value = n; setAsset(n); if (q.has('still')) $('spin').checked = false; group.rotation.y = +(q.get('yaw') || 0); } }
+{ const q = new URLSearchParams(location.hash.slice(1)), n = q.get('asset'); if (n && ASSETS[n]) { for (const kv of (q.get('shape') || '').split(',')) { const [k, val] = kv.split(':'); if (k && val != null) (state.tweaks[n] ||= {})[k] = k === 'hair' ? val : +val; } $('asset').value = n; setAsset(n); if (q.has('still')) $('spin').checked = false; group.rotation.y = +(q.get('yaw') || 0); } }
 window.__texgen = { state, tex, setAsset, setStyle, refresh, generate, camera, controls, group, walk, setWalk, stepWalk, TIME, BUMP, avatar, ASSETS, game, stepActors, get actors() { return actors; },
   measure: () => measure(group.children.filter((m) => !m.userData.shadow && !m.userData.sky).map((m) => ({ geometry: m.geometry, size: [tex[m.userData.slot].result.width, tex[m.userData.slot].result.height], alpha: tex[m.userData.slot].result.meta.alpha }))) };

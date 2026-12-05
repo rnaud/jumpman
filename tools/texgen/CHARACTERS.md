@@ -100,11 +100,66 @@ The Ocarina builder now takes these measurements directly, and shapes gained wha
 ribcage as separate sections, a calf and a gathered knee, cuffs, boot tops, collars, pleated skirts, hair built from
 a fringe, side locks and a back mass, mitten hands with a thumb, long flat shoes.
 
+## Fourth pass: limb by limb
+
+Each bone's lump of mesh was measured on its own: triangles, sides of a cross-section, rings along its length, taper,
+whether its ends are closed, textures. Medians over 18 Ocarina townsfolk that share the standard 16-bone skeleton:
+
+| Limb | Triangles | Share of model | Sides | Notes |
+|---|---|---|---|---|
+| Head | 71 | 17% | 8 | 5 to 6 textures (face, eyes, mouth, hair, ear); the richest part by far |
+| Torso | 57 | 13% | 7 | 3 textures; as deep as wide (0.85) |
+| Hips or skirt | 38 | 9% | 6 | a skirt is the hip bone's lump, not a separate object |
+| Upper arm (each) | 18 | 8% the pair | 4 | |
+| Forearm (each) | 16 | 8% the pair | 4 | |
+| Hand (each) | 28 | 13% the pair | 4 | flat (0.64); costs more than the whole arm above it |
+| Thigh (each) | 16 | 7% the pair | 3 | a triangular prism |
+| Shin (each) | 20 | 9% the pair | 4 | |
+| Foot (each) | 13 | 7% the pair | 3 | a wedge |
+
+- **The skin bridges the joints.** A quarter to 40% of a limb's triangles have corners on two bones. There are no
+  blended weights: every vertex belongs rigidly to one bone, and the triangles between two bones stretch as the joint
+  turns. So limbs are open tubes sharing a ring at the elbow or knee, never capped lumps.
+- **Triangles go where the eye goes:** head and hands take 30%, the four limb tubes of an arm and a leg under 20 each.
+- Limbs carry 2 textures each, usually cloth above and skin or a cuff below.
+
+Mario (about 750 triangles showing; the file holds 8 alternate heads for blinking and cap states):
+
+| Piece | Triangles | Build |
+|---|---|---|
+| Head | 190 | one lump with cap, hair, nose, moustache and ears modelled; 4 textures, the only ones on him besides buttons |
+| Torso / hips | 118 / 72 | round, 18 to 29 vertices in the widest ring |
+| Upper arm | 36 | 5-sided, 4 rings, both ends open |
+| Forearm | 28 | 5-sided, far end closed |
+| Fist | 46 | the most detailed limb piece |
+| Thigh / shin | 30 / 20 | 5-sided, both ends closed |
+| Shoe | 26 | |
+
+Mario's limbs are separate rigid pieces pushed into each other with no shared vertices; Toad (316) and Koopa (360)
+are built the same way, with the head again taking a third of the budget.
+
+Applied to the builders:
+
+- Ocarina recipe: arms are two 4-sided tubes that share the elbow ring, tilted half way round the bend, so a bent
+  arm has no gap and no caps. Thigh and shin share the knee ring. Head 64 triangles (8 sides, 5 bands), trunk 60,
+  hips 36, upper arm 20, forearm 16, hand 26, thigh 20, shin 16, shoe 25.
+- Closed ends are now fans, not rings of zero-area triangles.
+- Totals fell from 840-1,130 to 520-740 for Ocarina-style figures (hair, props and trim account for what remains
+  above 400), and the Mario-style hero is 745 against Mario's 750.
+
+## Shape sliders
+
+The viewer shows a "Character shape" panel for every character: height (taller is lankier: head and girth stay),
+head size, build, shoulders, belly, leg length, arm length, limb thickness, hands, feet, slouch (Ocarina recipe),
+arms out, elbow bend, stance, and a hair style. They change the recipe's measurements, so the figure is rebuilt, not
+stretched. `build(seed, shade, tweaks)` takes the same values in code, and a link can carry them:
+`#asset=villager&shape=height:1.4,belly:2,hair:cap`.
+
 ## What still differs
 
 - Poses are fixed per character. The originals move between authored idle, walk, talk and attack cycles.
-- Ours are rigid pieces even in the Ocarina recipe; there is no skinning, so elbows and knees do not bend.
-- Triangle counts run higher than the originals (480 to 820 against roughly 400), because closed ends are cheap to
-  generate and nothing is hand-trimmed.
+- Joints share a ring but nothing is skinned: the elbow's bend is fixed when the figure is built, and knees stay straight.
+- Ocarina-style figures still run 520 to 740 triangles against roughly 400.
+- Thighs and feet keep 4 and 5 sides where the originals get away with 3.
 - One face texture per character at 32x32; the games swap eye textures to blink and change expression.
 - Animation is a swing of each limb. The originals have authored walk, idle, talk and attack cycles.
