@@ -334,7 +334,7 @@ export const MATERIALS = {
 
 
 // ---------------------------------------------------------------------------------------------
-// Overlays: a second layer on top of any material (11% of the games' world textures are a base material
+// Overlays: a second layer on top of any material (about 8% of the games' textures are a base material
 // plus growth, a grass or snow cap, or dirt). make(c) returns (u, v, q) writing q.k (coverage), q.t (tone),
 // q.h (height) and q.s (shadow cast on the base). q.base is the base height. D is the overlay colour.
 // ---------------------------------------------------------------------------------------------
