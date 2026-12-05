@@ -9,7 +9,7 @@ import { hash } from './texgen.js';
 const UNIT = 1;
 
 /** Box with tiling UVs. ru / rv: world units per repeat along each face's U and V. */
-function box(w, h, d, ru = UNIT, rv = ru) {
+export function box(w, h, d, ru = UNIT, rv = ru) {
   const g = new THREE.BoxGeometry(w, h, d).toNonIndexed(), uv = g.attributes.uv, n = g.attributes.normal;
   for (let i = 0; i < uv.count; i++) {
     const ax = Math.abs(n.getX(i)), ay = Math.abs(n.getY(i));
@@ -19,7 +19,7 @@ function box(w, h, d, ru = UNIT, rv = ru) {
   return g;
 }
 /** Cylinder / cone. ur, vr: repeats around and along the side. Caps tile at UNIT like everything else. */
-function cyl(rt, rb, h, seg, ur, vr, open = false) {
+export function cyl(rt, rb, h, seg, ur, vr, open = false) {
   const g = new THREE.CylinderGeometry(rt, rb, h, seg, 1, open).toNonIndexed(), uv = g.attributes.uv, n = g.attributes.normal, p = g.attributes.position;
   for (let i = 0; i < uv.count; i++) {
     if (Math.abs(n.getY(i)) < 0.9) uv.setXY(i, uv.getX(i) * ur, uv.getY(i) * vr);
@@ -28,8 +28,8 @@ function cyl(rt, rb, h, seg, ur, vr, open = false) {
   return g;
 }
 /** Flat card showing the whole texture once (doors, windows, cutout sprites). */
-const card = (w, h, ur = 1, vr = 1) => { const g = new THREE.PlaneGeometry(w, h).toNonIndexed(), uv = g.attributes.uv; for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * ur, uv.getY(i) * vr); return g; };
-const at = (g, x, y, z, ry = 0, rx = 0) => { if (rx) g.rotateX(rx); if (ry) g.rotateY(ry); g.translate(x, y, z); return g; };
+export const card = (w, h, ur = 1, vr = 1) => { const g = new THREE.PlaneGeometry(w, h).toNonIndexed(), uv = g.attributes.uv; for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * ur, uv.getY(i) * vr); return g; };
+export const at = (g, x, y, z, ry = 0, rx = 0) => { if (rx) g.rotateX(rx); if (ry) g.rotateY(ry); g.translate(x, y, z); return g; };
 
 /** Lumpy sphere with wrap-around UVs (no seams between faces). */
 function blob(r, seed, detail = 1, squash = 0.75, rough = 0.28) {

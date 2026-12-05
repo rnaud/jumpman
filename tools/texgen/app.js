@@ -2,7 +2,10 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import { generate, resolve, MATERIALS, STYLES, FORMATS, OVERLAYS, CATEGORIES, tmemBytes } from './texgen.js';
-import { ASSETS, bake } from './assets.js';
+import { ASSETS as PROPS, bake } from './assets.js';
+import { WORLDS } from './worlds.js';
+
+const ASSETS = { ...PROPS, ...WORLDS };
 
 const $ = (id) => document.getElementById(id);
 const SLIDERS = [
@@ -18,16 +21,17 @@ const tex = []; // per slot: { result, canvas, texture }
 
 // ---- three.js scene with an N64-like material: texture x vertex colour, three-point filtering
 const renderer = new THREE.WebGLRenderer({ canvas: $('view'), antialias: false, preserveDrawingBuffer: true });
-renderer.setClearColor(0x6fa8dc);
-const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(45, 1, 0.1, 100);
+const SKY = 0x6fa8dc;
+renderer.setClearColor(SKY);
+const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(45, 1, 0.1, 400);
 camera.position.set(5, 3.6, 6.5);
 const controls = new OrbitControls(camera, renderer.domElement); controls.target.set(0, 1.1, 0); controls.enableDamping = true;
 const group = new THREE.Group(); scene.add(group);
 
-const VERT = `attribute vec3 color; varying vec2 vUv; varying vec3 vCol;
-void main(){ vUv = uv; vCol = color; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
-const FRAG = `uniform sampler2D map; uniform vec2 size; uniform int mode; uniform vec3 tint; uniform float cut;
-varying vec2 vUv; varying vec3 vCol;
+const VERT = `attribute vec3 color; varying vec2 vUv; varying vec3 vCol; varying float vDepth;
+void main(){ vUv = uv; vCol = color; vec4 mv = modelViewMatrix * vec4(position, 1.0); vDepth = -mv.z; gl_Position = projectionMatrix * mv; }`;
+const FRAG = `uniform sampler2D map; uniform vec2 size; uniform int mode; uniform vec3 tint; uniform float cut; uniform vec3 fogColor; uniform vec2 fogRange;
+varying vec2 vUv; varying vec3 vCol; varying float vDepth;
 vec4 threePoint(vec2 uv){ // the N64's cheap bilinear: blends 3 texels instead of 4, which gives the diamond look
   vec2 o = fract(uv * size - 0.5); o -= step(1.0, o.x + o.y);
   vec4 c0 = texture2D(map, uv - o / size);
@@ -36,7 +40,9 @@ vec4 threePoint(vec2 uv){ // the N64's cheap bilinear: blends 3 texels instead o
   return c0 + abs(o.x) * (c1 - c0) + abs(o.y) * (c2 - c0);
 }
 void main(){ vec4 c = mode == 0 ? threePoint(vUv) : texture2D(map, vUv);
-  if (c.a < cut) discard; gl_FragColor = vec4(c.rgb * tint * vCol, 1.0); }`;
+  if (c.a < cut) discard;
+  float f = clamp((vDepth - fogRange.x) / (fogRange.y - fogRange.x), 0.0, 1.0); // N64-style distance fog
+  gl_FragColor = vec4(mix(c.rgb * tint * vCol, fogColor, f), 1.0); }`;
 
 // textures that do not tile (doors, windows, capped edges) are clamped, as the games do
 function setWrap(texture, meta) {
@@ -50,7 +56,7 @@ function makeMaterial(i, double) {
   t.texture.needsUpdate = true;
   return new THREE.ShaderMaterial({
     vertexShader: VERT, fragmentShader: FRAG, side: double ? THREE.DoubleSide : THREE.FrontSide,
-    uniforms: { map: { value: t.texture }, size: { value: new THREE.Vector2(t.result.width, t.result.height) }, mode: { value: d.filter === 'n64' ? 0 : 1 },
+    uniforms: { fogColor: { value: new THREE.Color(ASSETS[state.asset].sky ?? SKY) }, fogRange: { value: new THREE.Vector2(...(ASSETS[state.asset].fog || [1e5, 2e5])) }, map: { value: t.texture }, size: { value: new THREE.Vector2(t.result.width, t.result.height) }, mode: { value: d.filter === 'n64' ? 0 : 1 },
       tint: { value: new THREE.Vector3(...t.result.meta.tint) }, cut: { value: t.result.meta.alpha ? 0.5 : -1 } },
   });
 }
@@ -66,13 +72,12 @@ function regen(i) {
 
 function rebuildScene() {
   for (const m of group.children) { m.geometry.dispose(); m.material.dispose(); }
-  controls.target.set(0, 1.1, 0);
   group.clear();
-  const parts = ASSETS[state.asset].build(state.slots[0].seed);
+  const parts = ASSETS[state.asset].build(state.slots[0].seed, state.display.shade);
   const bb = new THREE.Box3(); for (const p of parts) { p.geometry.computeBoundingBox(); bb.union(p.geometry.boundingBox); }
   const mats = {};
   for (const p of parts) {
-    const key = p.slot + (p.double ? 'd' : ''), mesh = new THREE.Mesh(bake(p.geometry, state.display.shade, bb.min.y, bb.max.y), mats[key] || (mats[key] = makeMaterial(p.slot, !!p.double)));
+    const key = p.slot + (p.double ? 'd' : ''), mesh = new THREE.Mesh(p.baked ? p.geometry : bake(p.geometry, state.display.shade, bb.min.y, bb.max.y), mats[key] || (mats[key] = makeMaterial(p.slot, !!p.double)));
     mesh.userData = { slot: p.slot, double: !!p.double }; group.add(mesh);
   }
 }
@@ -97,7 +102,7 @@ function refresh(what = 'slot') {
 // ---- UI
 const fill = (sel, entries) => { sel.innerHTML = ''; for (const [v, l] of entries) sel.add(new Option(l, v)); };
 fill($('style'), Object.entries(STYLES).map(([k, v]) => [k, v.label]));
-fill($('asset'), Object.entries(ASSETS).map(([k, v]) => [k, v.label]));
+for (const [label, set] of [['Objects', PROPS], ['Test worlds', WORLDS]]) { const g = document.createElement('optgroup'); g.label = label; for (const [k, v] of Object.entries(set)) g.append(new Option(v.label, k)); $('asset').append(g); }
 for (const cat of CATEGORIES) { const g = document.createElement('optgroup'); g.label = cat; for (const [k, v] of Object.entries(MATERIALS)) if (v.cat === cat) g.append(new Option(v.label, k)); $('material').append(g); }
 fill($('overlay'), Object.entries(OVERLAYS).map(([k, v]) => [k, v.label]));
 fill($('format'), Object.entries(FORMATS));
@@ -123,12 +128,20 @@ function syncUI() {
   }
   $('filter').value = state.display.filter; $('wrap').value = state.display.wrap; $('shade').value = state.display.shade; $('shade').nextElementSibling.textContent = state.display.shade;
   $('slots').innerHTML = '';
+  if (state.slots.length > 4) { // worlds use many textures: a list instead of tabs
+    const sel = document.createElement('select'); sel.style.flex = '1';
+    state.slots.forEach((s, i) => sel.add(new Option(`Texture ${i + 1} of ${state.slots.length}: ${MATERIALS[s.material].label}${s.overlay && s.overlay !== 'none' ? ' + ' + OVERLAYS[s.overlay].label.toLowerCase() : ''}`, i)));
+    sel.value = state.slot; sel.onchange = () => { state.slot = +sel.value; syncUI(); drawSwatches(); }; $('slots').append(sel);
+  } else
   state.slots.forEach((s, i) => { const b = document.createElement('button'); b.textContent = `Texture ${i + 1}: ${MATERIALS[s.material].label}`; b.className = i === state.slot ? 'on' : ''; b.onclick = () => { state.slot = i; syncUI(); drawSwatches(); }; $('slots').append(b); });
 }
 
 function setAsset(name) {
   state.asset = name; state.slot = 0;
   const a = ASSETS[name];
+  if (a.world) { state.style = a.style; const st = STYLES[a.style]; state.display = { filter: st.filter, wrap: st.wrap, shade: st.shade }; $('spin').checked = false; }
+  group.rotation.y = 0; renderer.setClearColor(a.sky ?? SKY);
+  const [pos, target] = a.view || [[5, 3.6, 6.5], [0, 1.1, 0]]; camera.position.set(...pos); controls.target.set(...target);
   state.slots = a.slots.map((sp) => ({ seed: state.slots[0]?.seed || 1, ...(typeof sp === 'string' ? { material: sp } : sp) }));
   refresh('all'); syncUI();
 }

@@ -179,7 +179,7 @@ export const MATERIALS = {
       const f = cnt(2, c.sx), g = cnt(2, c.sy), s = c.seed;
       return (u, v, o) => {
         const a = fbm(u, v, f, g, 4, s);
-        o.h = a; o.t = 0.6 + (a - 0.5) * 0.6; o.m = sstep(0.45, 0.3, a) * 0.6;
+        o.h = a; o.t = 0.6 + (a - 0.5) * 0.6; o.m = sstep(0.5, 0.2, a) * 0.3 * c.vary;
       };
     },
   },

@@ -27,6 +27,7 @@ formats, the tint to multiply in.
 - `texgen.js`: entry point (core plus all materials).
 - `assets.js`: 17 props built from closed boxes, cylinders and blobs with baked vertex lighting.
 - `app.js`, `index.html`: viewer (three-point filter shader, 320x240 option) and exports.
+- `worlds.js`: four test worlds (village, castle ruins, snow peak, lava foundry) assembled from the props, to judge the pieces together. Pick them under Object > Test worlds; each of a world's textures stays editable and the scene exports as one GLB.
 - `cli.mjs`: batch PNG output.
 - `analysis/`: the scripts behind ANALYSIS.md (need Python with numpy and Pillow).
 - `vendor/`: three.js r187 (MIT).

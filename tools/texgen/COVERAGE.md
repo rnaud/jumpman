@@ -103,7 +103,7 @@ These are pictures, not surfaces, and are out of scope for a procedural material
 | overlay (grey detail layers (any material in a grey format)) | 1.7% |
 ## What the inventory changed
 
-- Banjo-Kazooie and Ocarina rarely show a clean material. 11% of all textures are a base surface with something on
+- Banjo-Kazooie and Ocarina rarely show a clean material. About 8% of all textures are a base surface with something on
   it: moss, vines, a grass or snow cap, grime. That is why these are overlays that work on every material rather
   than separate materials.
 - Carved and ornamental panels are the single biggest kind after rock (5.4%), almost all in Banjo and Ocarina.
