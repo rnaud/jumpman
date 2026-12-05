@@ -5,6 +5,7 @@ import { generate, resolve, MATERIALS, STYLES, FORMATS, OVERLAYS, CATEGORIES, tm
 import { ASSETS as PROPS, bake } from './assets.js';
 import { WORLDS, blobShadow } from './worlds.js';
 import { CHARACTERS } from './characters.js';
+import { makePlayer, stepPlayer } from './player.js';
 import { measure } from './measure.js';
 
 const ASSETS = { ...PROPS, ...CHARACTERS, ...WORLDS };
@@ -155,7 +156,7 @@ function addMeshes(parts, target, texOf, shade, allLit = false) {
     }
     if (p.pos) mesh.position.set(...p.pos);
     mesh.rotation.order = 'YXZ'; mesh.rotation.y = p.ry || 0;
-    mesh.userData = { slot: p.slot, double: !!p.double, shadow: p.shadow, sky: p.sky, billboard: p.billboard, bob: p.bob, anim: p.anim, ry: p.ry || 0, y0: mesh.position.y, nonsolid: p.nonsolid || p.shadow || p.sky || !!p.pivot };
+    mesh.userData = { slot: p.slot, double: !!p.double, shadow: p.shadow, sky: p.sky, billboard: p.billboard, bob: p.bob, anim: p.anim, ent: p.ent, piv: p.piv, ry: p.ry || 0, y0: mesh.position.y, nonsolid: p.nonsolid || p.shadow || p.sky || !!p.pivot };
     if (p.sky) { mesh.renderOrder = -10; mesh.frustumCulled = false; }
     if (p.shadow) mesh.renderOrder = 5;
     target.add(mesh);
@@ -169,15 +170,17 @@ function animate(target, walkK, phase) {
     if (u.sky) m.position.copy(camera.position);
     if (u.billboard) { m.getWorldPosition(tmp); m.rotation.y = Math.atan2(camera.position.x - tmp.x, camera.position.z - tmp.z) - target.rotation.y; }
     if (u.bob) m.position.y = u.y0 + 0.12 * Math.sin(TIME.value * 3 + m.position.x);
-    if (u.anim) m.rotation[u.anim.axis] = u.anim.amp * walkK * Math.sin(phase + u.anim.phase);
+    if (u.anim) { const a = u.actor; m.rotation[u.anim.axis] = u.anim.amp * (a ? a.moving : walkK) * Math.sin((a ? a.phase : phase) + u.anim.phase); } // actors walk on their own clock
   }
 }
 
 function rebuildScene() {
   clearGroup(group);
-  addMeshes(ASSETS[state.asset].build(state.slots[0].seed, state.display.shade), group, (i) => tex[i], state.display.shade, !!ASSETS[state.asset].character);
+  const built = ASSETS[state.asset].build(state.slots[0].seed, state.display.shade);
+  addMeshes(built, group, (i) => tex[i], state.display.shade, !!ASSETS[state.asset].character);
   if (ASSETS[state.asset].character) addMeshes([{ shadow: true, geometry: blobShadow(0, 0.01, 0, 0.45) }], group);
   walk.solids = group.children.filter((m) => !m.userData.nonsolid && m.material.uniforms.cut.value < 0); // sprites, shadows and see-through cards do not block walking
+  buildActors(built);
   if (walk.on) buildAvatar();
 }
 
@@ -323,59 +326,119 @@ $('savePack').onclick = async () => {
 
 // ---- first-person walk mode for the test worlds
 const EYE = 1.05, RADIUS = 0.3, STEP = 0.55;
-const walk = { on: false, feet: new THREE.Vector3(), vy: 0, yaw: 0, pitch: 0, ground: false, keys: new Set(), solids: [], drag: false, third: true, stick: [0, 0], phase: 0, moving: 0, facing: 0, vel: [0, 0] };
-const avatar = new THREE.Group(); scene.add(avatar); avatar.visible = false;
+const walk = { on: false, feet: new THREE.Vector3(), vy: 0, yaw: 0, pitch: 0, ground: false, keys: new Set(), solids: [], drag: false, third: true, stick: [0, 0], phase: 0, moving: 0, P: makePlayer(), focus: new THREE.Vector3(), lookT: 9 };
+const avatar = new THREE.Group(), avatarShadow = new THREE.Group(); scene.add(avatar, avatarShadow); avatar.visible = avatarShadow.visible = false;
 /** The player's body: the hero character with its own textures in the current look, plus a blob shadow. */
 function buildAvatar() {
   clearGroup(avatar);
   const c = CHARACTERS.hero, t = c.slots.map((sp) => makeTex(typeof sp === 'string' ? { material: sp } : sp));
   addMeshes(c.build(state.slots[0].seed), avatar, (i) => t[i], state.display.shade, true);
-  addMeshes([{ shadow: true, geometry: blobShadow(0, 0.04, 0, 0.42) }], avatar);
+  clearGroup(avatarShadow); addMeshes([{ shadow: true, geometry: blobShadow(0, 0, 0, 0.42) }], avatarShadow);
 }
 const ray = new THREE.Raycaster(), DOWN = new THREE.Vector3(0, -1, 0), tmp = new THREE.Vector3(), dir = new THREE.Vector3();
 function cast(x, y, z, d, far) { ray.set(tmp.set(x, y, z), d); ray.near = 0; ray.far = far; return ray.intersectObjects(walk.solids, false)[0]; }
 function lock() { try { renderer.domElement.requestPointerLock()?.catch?.(() => {}); } catch {} } // refused in some embedded views: dragging still looks around
 function spawn() {
   const a = ASSETS[state.asset], [x, z, yaw] = a.spawn || [0, 0, 0], h = cast(x, 60, z, DOWN, 200);
-  walk.feet.set(x, h ? h.point.y : 0, z); walk.vy = 0; walk.yaw = yaw; walk.pitch = 0;
+  walk.feet.set(x, h ? h.point.y : 0, z); walk.yaw = yaw; walk.pitch = walk.third ? -0.26 : 0; walk.P = makePlayer(); walk.P.facing = yaw + Math.PI; walk.focus.copy(walk.feet); walk.lookT = 9;
 }
 function setWalk(on) {
   walk.on = on; controls.enabled = !on; walk.keys.clear();
   $('explore').textContent = on ? 'Stop exploring (Esc)' : 'Explore on foot'; $('hud').style.display = on ? '' : 'none'; document.body.classList.toggle('walking', on);
   if (on && !$('lowres').checked) { $('lowres').checked = true; resize(); } // exploring shows the picture the console would output
-  LAMP.value = on && BUMP.value ? 1 : 0; avatar.visible = on; walk.vel = [0, 0]; if (on) buildAvatar(); walk.stick = [0, 0];
+  LAMP.value = on && BUMP.value ? 1 : 0; avatar.visible = avatarShadow.visible = on; if (on) buildAvatar(); walk.stick = [0, 0]; $('stat').style.display = on ? '' : 'none'; if (!on) $('say').style.display = 'none';
   camera.fov = on ? 62 : 45; camera.near = on ? 0.05 : 0.1; camera.updateProjectionMatrix();
   if (on) { $('spin').checked = false; group.rotation.y = 0; group.updateMatrixWorld(true); document.activeElement?.blur(); spawn(); lock(); }
   else { if (document.pointerLockElement) document.exitPointerLock(); const [pos, target] = ASSETS[state.asset].view || [[5, 3.6, 6.5], [0, 1.1, 0]]; camera.position.set(...pos); controls.target.set(...target); }
 }
-function stepWalk(dt) {
-  const k = walk.keys, f = (k.has('KeyW') || k.has('ArrowUp') ? 1 : 0) - (k.has('KeyS') || k.has('ArrowDown') ? 1 : 0) - walk.stick[1], s = (k.has('KeyD') ? 1 : 0) - (k.has('KeyA') ? 1 : 0) + walk.stick[0];
-  const turn = (k.has('ArrowLeft') ? 1 : 0) - (k.has('ArrowRight') ? 1 : 0); walk.yaw += turn * 2.2 * dt;
-  const sp = (k.has('ShiftLeft') || k.has('ShiftRight') ? 8.5 : 4.5) / Math.max(1, Math.hypot(f, s)), sn = Math.sin(walk.yaw), cs = Math.cos(walk.yaw);
-  const want = [(-sn * f + cs * s) * sp, (-cs * f - sn * s) * sp], ease = Math.min(1, dt * (walk.ground ? 9 : 2.5)); // speed builds up and bleeds off, less control in the air
-  walk.vel[0] += (want[0] - walk.vel[0]) * ease; walk.vel[1] += (want[1] - walk.vel[1]) * ease;
-  const move = [walk.vel[0] * dt, walk.vel[1] * dt], p = walk.feet;
-  for (let ax = 0; ax < 2; ax++) { // one axis at a time, so you slide along walls
-    const d = move[ax]; if (!d) continue;
-    dir.set(ax ? 0 : Math.sign(d), 0, ax ? Math.sign(d) : 0);
-    if (cast(p.x, p.y + STEP, p.z, dir, RADIUS + Math.abs(d)) || cast(p.x, p.y + EYE - 0.1, p.z, dir, RADIUS + Math.abs(d))) { walk.vel[ax] = 0; continue; }
-    if (ax) p.z += d; else p.x += d;
+const ENV = { cast, STEP, EYE, RADIUS }, TAU = Math.PI * 2, wrapA = (a) => Math.atan2(Math.sin(a), Math.cos(a)), clampN = (v, a, b) => Math.max(a, Math.min(b, v));
+// ---- things that live in a world: gems, people, enemies, signs, lifts and doors (declared by worlds.js, run here)
+let actors = [], worldHalf = 60, AC = null;
+const game = { gems: 0, total: 0, health: 3 };
+const SOUNDS = { jump: [320, 620, 0.12, 'square'], double: [380, 760, 0.12, 'square'], triple: [450, 1000, 0.22, 'square'], long: [300, 520, 0.16, 'square'], backflip: [300, 700, 0.2, 'square'], side: [340, 720, 0.18, 'square'], wallkick: [420, 840, 0.1, 'square'],
+  gem: [990, 1480, 0.14, 'triangle'], stomp: [300, 90, 0.15, 'square'], hurt: [200, 70, 0.3, 'sawtooth'], pound: [140, 50, 0.2, 'sawtooth'], grab: [500, 400, 0.06, 'triangle'], win: [660, 1320, 0.5, 'triangle'] };
+function beep(kind) {
+  const sd = SOUNDS[kind]; if (!sd || !walk.on) return;
+  try { AC = AC || new AudioContext(); const [f0, f1, d, type] = sd, t = AC.currentTime, o = AC.createOscillator(), g = AC.createGain(); o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + d); g.gain.setValueAtTime(0.05, t); g.gain.exponentialRampToValueAtTime(0.001, t + d); o.connect(g).connect(AC.destination); o.start(t); o.stop(t + d); } catch {}
+}
+function buildActors(parts) {
+  actors = (parts.ents || []).map((def, id) => ({ def, id, meshes: [], x: def.x, y: def.y, z: def.z, yaw: def.ry || 0, moving: 0, phase: id * 1.7, t: (id * 0.37) % 3, tx: def.x, tz: def.z, walk: false, gone: false, squash: 1, squashT: 0, open: 0, time: id * 1.3, tall: def.name === 'critter' ? 0.75 * (def.s || 1) : 1.5 * (def.s || 1) }));
+  for (const m of group.children) if (m.userData.ent != null) { actors[m.userData.ent].meshes.push(m); m.userData.actor = actors[m.userData.ent]; }
+  game.total = actors.filter((a) => a.def.kind === 'gem').length; game.gems = 0; game.health = 3; worldHalf = parts.half || 60;
+}
+function poseActor(a) {
+  const c = Math.cos(a.yaw), s = Math.sin(a.yaw);
+  for (const m of a.meshes) { const [px, py, pz] = m.userData.piv; m.position.set(a.x + px * c + pz * s, a.y + py * a.squash, a.z - px * s + pz * c); m.userData.y0 = m.position.y; if (!m.userData.billboard) m.rotation.y = a.yaw; m.scale.y = a.squash; }
+}
+const vanish = (a) => { a.gone = true; for (const m of a.meshes) m.visible = false; };
+function stepActors(dt) {
+  const p = walk.feet, on = walk.on, P = walk.P; let say = '';
+  for (const a of actors) {
+    if (a.gone) continue;
+    const d = a.def, dx = p.x - a.x, dz = p.z - a.z, dist = Math.hypot(dx, dz), dy = p.y - a.y;
+    if (d.kind === 'gem') { if (on && dist < 0.85 && dy > -1.4 && dy < 1.2) { vanish(a); game.gems++; beep(game.gems === game.total ? 'win' : 'gem'); } continue; }
+    if (d.kind === 'sign') { if (on && dist < 2.4 && Math.abs(dy) < 1.5) say = d.say; continue; }
+    if (d.kind === 'lift' || d.kind === 'door') { // solid movers: whoever stands on one is carried along
+      let f;
+      if (d.kind === 'door') { a.open += clampN((on && dist < 5 ? 1 : 0) - a.open, -1.3 * dt, 1.3 * dt); f = a.open * a.open * (3 - 2 * a.open); } else { a.time += dt; f = 0.5 - 0.5 * Math.cos((TAU * a.time) / d.period); }
+      const [A, B] = d.path, nx = A[0] + (B[0] - A[0]) * f, ny = A[1] + (B[1] - A[1]) * f, nz = A[2] + (B[2] - A[2]) * f;
+      if (on && P.floor && a.meshes.includes(P.floor.object)) { p.x += nx - a.x; p.y += ny - a.y; p.z += nz - a.z; }
+      a.x = nx; a.y = ny; a.z = nz; poseActor(a); for (const m of a.meshes) m.updateMatrixWorld();
+      continue;
+    }
+    if (a.squashT > 0) { a.squashT -= dt; a.squash = Math.max(0.12, a.squashT / 0.35); if (a.squashT <= 0) vanish(a); else poseActor(a); continue; }
+    const enemy = d.kind === 'enemy', near = on && dist < (enemy ? 8 : 3.4) && Math.abs(dy) < 2.5; let speed = 0, wantYaw = a.yaw;
+    if (!enemy && near) { wantYaw = Math.atan2(dx, dz); if (dist < 2.7 && d.say) say = d.say; } // people stop and turn to you
+    else if (enemy && near && Math.hypot(a.x - d.x, a.z - d.z) < d.roam + 6) { wantYaw = Math.atan2(dx, dz); speed = 2.6; } // enemies give chase, on a leash
+    else if (d.roam) {
+      a.t -= dt; if (a.t <= 0) { a.t = 2 + Math.random() * 3; const r = Math.random() * d.roam, an = Math.random() * TAU; a.tx = d.x + Math.sin(an) * r; a.tz = d.z + Math.cos(an) * r; a.walk = Math.random() < 0.75; }
+      const ex = a.tx - a.x, ez = a.tz - a.z; if (a.walk && Math.hypot(ex, ez) > 0.25) { wantYaw = Math.atan2(ex, ez); speed = enemy ? 1.3 : 1.1; }
+    }
+    a.yaw += clampN(wrapA(wantYaw - a.yaw), -4 * dt, 4 * dt);
+    if (speed) { // walk only where there is level ground ahead and no lava
+      const sx = Math.sin(a.yaw), sz = Math.cos(a.yaw), nx = a.x + sx * speed * dt, nz = a.z + sz * speed * dt, h = cast(nx, a.y + 0.8, nz, DOWN, 1.5);
+      if (h && Math.abs(h.point.y - a.y) < 0.45 && state.slots[h.object.userData.slot]?.material !== 'lava' && !cast(a.x, a.y + 0.5, a.z, dir.set(sx, 0, sz), 0.6)) { a.x = nx; a.z = nz; a.y = h.point.y; } else { a.t = 0; speed = 0; }
+    }
+    a.moving += ((speed ? 1 : 0) - a.moving) * Math.min(1, dt * 8); a.phase += speed * dt * 4;
+    if (on && enemy && dist < 0.55 * (d.s || 1) + 0.3 && dy > -0.3 && dy < a.tall + 0.3) {
+      if ((P.vy < -0.5 && dy > a.tall * 0.4) || P.action === 'pound') { a.squashT = 0.35; P.vy = walk.keys.has('Space') ? 12 : 8.5; P.ground = false; P.action = 'jump'; P.chain = 1; P.airT = 0; beep('stomp'); } // landed on it
+      else if (P.hurt <= 0) { game.health--; P.hurt = 1.3; P.vy = 6; P.ground = false; P.action = 'fall'; P.facing = Math.atan2(-dx, -dz); P.fVel = -5; P.ledge = null; beep('hurt'); if (game.health <= 0) { game.health = 3; spawn(); } }
+    }
+    poseActor(a);
   }
-  if (walk.ground && k.has('Space')) { walk.vy = 6.5; walk.ground = false; }
-  if (!walk.ground) { walk.vy -= 20 * dt; p.y += walk.vy * dt; }
-  const h = walk.vy <= 0 && cast(p.x, p.y + STEP, p.z, DOWN, STEP + (walk.ground ? 0.3 : 0.02)); // steps up to STEP high, follows slopes down
-  if (h) { p.y = h.point.y; walk.vy = 0; walk.ground = true; } else walk.ground = false;
-  if (h && state.slots[h.object.userData.slot]?.material === 'lava') return spawn(); // lava sends you back to the start
-  if (p.y < -25 || Math.abs(p.x) > 60 || Math.abs(p.z) > 60) spawn();
-  const speed = Math.hypot(move[0], move[1]) / dt; walk.moving += ((speed > 0.3 ? 1 : 0) - walk.moving) * Math.min(1, dt * 10); walk.phase += speed * dt * 2.6;
-  if (speed > 0.3) walk.facing = Math.atan2(move[0], move[1]);
-  avatar.position.copy(p); avatar.rotation.y = walk.facing; avatar.visible = walk.third;
-  avatar.position.y += Math.abs(Math.sin(walk.phase)) * 0.04 * walk.moving; animate(avatar, walk.moving, walk.phase);
-  camera.rotation.set(walk.pitch, walk.yaw, 0, 'YXZ');
-  if (walk.third) { // camera behind and above, pulled in when a wall is in the way
-    camera.updateMatrixWorld(); camera.getWorldDirection(dir); const want = 3.6, h = cast(p.x, p.y + EYE + 0.3, p.z, dir.negate(), want + 0.3), d = h ? Math.max(0.6, h.distance - 0.3) : want;
-    camera.position.set(p.x + dir.x * d, p.y + EYE + 0.3 + dir.y * d, p.z + dir.z * d);
-  } else camera.position.set(p.x, p.y + EYE, p.z);
+  if (on) {
+    $('stat').textContent = `◆ ${game.gems}/${game.total}   ${'♥'.repeat(game.health)}${'♡'.repeat(3 - game.health)}${game.total && game.gems === game.total ? '   All gems found!' : ''}`;
+    $('say').style.display = say ? '' : 'none'; if (say) $('say').textContent = say;
+  }
+}
+function stepWalk(dt) {
+  const k = walk.keys, P = walk.P, p = walk.feet;
+  const f = (k.has('KeyW') || k.has('ArrowUp') ? 1 : 0) - (k.has('KeyS') || k.has('ArrowDown') ? 1 : 0) - walk.stick[1], s = (k.has('KeyD') ? 1 : 0) - (k.has('KeyA') ? 1 : 0) + walk.stick[0];
+  const turn = (k.has('ArrowLeft') ? 1 : 0) - (k.has('ArrowRight') ? 1 : 0); if (turn) { walk.yaw += turn * 2.2 * dt; walk.lookT = 0; }
+  walk.lookT += dt;
+  const sn = Math.sin(walk.yaw), cs = Math.cos(walk.yaw), mx = -sn * f + cs * s, mz = -cs * f - sn * s; // the stick is read relative to the camera, as in the games
+  const inp = { mag: Math.min(1, Math.hypot(mx, mz)), yaw: Math.atan2(mx, mz), jump: k.has('Space'), crouch: k.has('ShiftLeft') || k.has('ShiftRight') || k.has('KeyZ') };
+  if (!walk.third && inp.mag > 0.05) P.facing = inp.yaw;
+  stepPlayer(P, p, inp, dt, ENV);
+  for (const e of P.events) { beep(e); if (e === 'pound') for (const a of actors) if (!a.gone && a.def.kind === 'enemy' && Math.hypot(a.x - p.x, a.z - p.z) < 1.4 && Math.abs(a.y - p.y) < 0.8) { a.squashT = 0.35; beep('stomp'); } }
+  if (P.floor && state.slots[P.floor.object.userData.slot]?.material === 'lava') { beep('hurt'); game.health = 3; return spawn(); } // lava sends you back to the start
+  if (p.y < -25 || Math.abs(p.x) > worldHalf + 5 || Math.abs(p.z) > worldHalf + 5) return spawn();
+  const speed = Math.abs(P.fVel), A = P.action, flip = A === 'backflip' || A === 'side' || A === 'triple' || A === 'pound';
+  walk.moving += ((P.ground ? Math.min(1, speed / 2) : 1) - walk.moving) * Math.min(1, dt * 10); if (P.ground) walk.phase += speed * dt * 2.2; else walk.phase = 1.3;
+  let lean = P.skid ? -0.35 : P.ground ? Math.min(0.22, speed * 0.03) : 0;
+  if (A === 'long') lean = 0.9; else if (A === 'backflip') lean = -Math.min(1, P.airT / 0.7) * TAU; else if (A === 'side' || A === 'triple') lean = Math.min(1, P.airT / 0.7) * TAU; else if (A === 'pound') lean = Math.min(1, P.airT / 0.28) * TAU;
+  const c = flip ? 0.6 : 0; // flips turn about the middle of the body, leaning turns about the feet
+  avatar.rotation.set(lean, P.facing, 0, 'YXZ'); avatar.scale.y = P.crouch ? 0.7 : 1;
+  avatar.position.set(p.x - Math.sin(P.facing) * c * Math.sin(lean), p.y + c * (1 - Math.cos(lean)) + (P.ground ? Math.abs(Math.sin(walk.phase)) * 0.04 * walk.moving : 0), p.z - Math.cos(P.facing) * c * Math.sin(lean));
+  avatar.visible = walk.third && !(P.hurt > 0 && Math.floor(P.hurt * 14) % 2); animate(avatar, walk.moving, walk.phase);
+  const g = P.ground ? null : cast(p.x, p.y + 0.4, p.z, DOWN, 40); avatarShadow.position.set(p.x, (g ? g.point.y : p.y) + 0.05, p.z); avatarShadow.visible = walk.third; // the round shadow stays on the ground: how you judge a landing
+  if (walk.third) { // the camera trails behind: it eases after you, swings round behind when you run, and pulls in when a wall is in the way
+    const F = walk.focus, kxz = Math.min(1, dt * 10); F.x += (p.x - F.x) * kxz; F.z += (p.z - F.z) * kxz; F.y += (p.y - F.y) * Math.min(1, dt * (P.ground || P.ledge ? 6 : 2.2)); F.y = clampN(F.y, p.y - 1.8, p.y + 1.2);
+    if (walk.lookT > 1.2 && P.ground && P.fVel > 1.5) { const d = wrapA(P.facing + Math.PI - walk.yaw); if (Math.abs(d) < 2.3) walk.yaw += d * Math.min(1, dt * 0.9); }
+    camera.rotation.set(walk.pitch, walk.yaw, 0, 'YXZ'); camera.updateMatrixWorld(); camera.getWorldDirection(dir);
+    const want = 4.4, hy = F.y + EYE + 0.25, h = cast(F.x, hy, F.z, dir.negate(), want + 0.3), d = h ? Math.max(0.6, h.distance - 0.3) : want;
+    camera.position.set(F.x + dir.x * d, hy + dir.y * d, F.z + dir.z * d);
+  } else { camera.rotation.set(walk.pitch, walk.yaw, 0, 'YXZ'); camera.position.set(p.x, p.y + EYE, p.z); }
 }
 const cv = renderer.domElement;
 cv.addEventListener('click', () => { if (walk.on && !document.pointerLockElement) lock(); });
@@ -391,17 +454,18 @@ addEventListener('pointermove', (e) => {
   const t = touches.get(e.pointerId);
   if (t) {
     if (t.stick) { const dx = (e.clientX - t.x0) / 50, dy = (e.clientY - t.y0) / 50, l = Math.max(1, Math.hypot(dx, dy)); walk.stick = [dx / l, dy / l]; }
-    else { walk.yaw -= (e.clientX - t.x) * 0.006; walk.pitch = Math.max(-1.45, Math.min(1.45, walk.pitch - (e.clientY - t.y) * 0.006)); }
+    else { walk.lookT = 0; walk.yaw -= (e.clientX - t.x) * 0.006; walk.pitch = Math.max(-1.45, Math.min(1.45, walk.pitch - (e.clientY - t.y) * 0.006)); }
     t.x = e.clientX; t.y = e.clientY; return;
   }
   if (!(document.pointerLockElement === cv || walk.drag)) return;
-  walk.yaw -= e.movementX * 0.0025; walk.pitch = Math.max(-1.45, Math.min(1.45, walk.pitch - e.movementY * 0.0025));
+  walk.lookT = 0; walk.yaw -= e.movementX * 0.0025; walk.pitch = Math.max(-1.45, Math.min(1.45, walk.pitch - e.movementY * 0.0025));
 });
-for (const [id, fn] of [['tJump', () => { walk.keys.add('Space'); setTimeout(() => walk.keys.delete('Space'), 120); }], ['tView', () => { walk.third = !walk.third; }], ['tStop', () => setWalk(false)]]) $(id).addEventListener('click', fn);
+for (const [id, code] of [['tJump', 'Space'], ['tCrouch', 'KeyZ']]) { $(id).addEventListener('pointerdown', (e) => { walk.keys.add(code); e.preventDefault(); }); for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) $(id).addEventListener(ev, () => walk.keys.delete(code)); }
+for (const [id, fn] of [['tView', () => { walk.third = !walk.third; }], ['tStop', () => setWalk(false)]]) $(id).addEventListener('click', fn);
 addEventListener('keydown', (e) => {
   if (!walk.on) return;
   if (e.code === 'Escape' && !document.pointerLockElement) return setWalk(false);
-  if (e.code === 'KeyC' && !e.repeat) walk.third = !walk.third; // see yourself / through your own eyes
+  if ((e.code === 'KeyC' || e.code === 'KeyV') && !e.repeat) walk.third = !walk.third; // see yourself / through your own eyes
   walk.keys.add(e.code); if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
 });
 addEventListener('keyup', (e) => walk.keys.delete(e.code));
@@ -421,8 +485,8 @@ renderer.setAnimationLoop((now) => {
   if (VI.value && now - last < 31) return; // N64 output runs at 30 frames a second
   const dt = Math.min(0.05, (now - last) / 1000); last = now;
   if ($('animate').checked) TIME.value += dt;
-  if (walk.on) stepWalk(dt); else { if ($('spin').checked) group.rotation.y += 0.004; controls.update(); }
-  const playing = $('animate').checked ? 1 : 0;
+  if (walk.on) stepWalk(dt); else { avatarShadow.visible = false; if ($('spin').checked) group.rotation.y += 0.004; controls.update(); }
+  const playing = $('animate').checked ? 1 : 0; if (ASSETS[state.asset].world && (playing || walk.on)) stepActors(dt);
   animate(group, playing * (ASSETS[state.asset].character ? 1 : 0.5), TIME.value * (ASSETS[state.asset].character ? 7 : 3)); // characters on show walk on the spot; in worlds they sway
   camera.updateMatrixWorld(); LIGHT_SUN.value.copy(SUN_WORLD).transformDirection(camera.matrixWorldInverse);
   renderer.render(scene, camera);
@@ -430,5 +494,5 @@ renderer.setAnimationLoop((now) => {
 
 state.display = { filter: 'n64', wrap: 'repeat', shade: STYLES.sm64.shade };
 resize(); setAsset('plane');
-window.__texgen = { state, tex, setAsset, setStyle, refresh, generate, camera, controls, group, walk, setWalk, stepWalk, TIME, BUMP, avatar, ASSETS,
+window.__texgen = { state, tex, setAsset, setStyle, refresh, generate, camera, controls, group, walk, setWalk, stepWalk, TIME, BUMP, avatar, ASSETS, game, stepActors, get actors() { return actors; },
   measure: () => measure(group.children.filter((m) => !m.userData.shadow && !m.userData.sky).map((m) => ({ geometry: m.geometry, size: [tex[m.userData.slot].result.width, tex[m.userData.slot].result.height], alpha: tex[m.userData.slot].result.meta.alpha }))) };

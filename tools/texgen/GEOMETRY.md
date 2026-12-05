@@ -108,3 +108,5 @@ Five presets: hero, villager, knight, robot, critter. The seed varies proportion
   shadow colour as ambient.
 - **The picture.** "N64 video output" renders 320 pixels wide, quantises to 5 bits per channel with ordered dither,
   scales up softly as the console's video chip did, and runs at 30 frames a second. It turns on when you explore.
+
+Characters and enemies have their own study: [CHARACTERS.md](CHARACTERS.md). The test worlds have since grown to about 100 player heights across and 5,000 to 12,000 triangles with everything in them, which is more than a real level spends: the generated outer ground is one quad per cell and the characters are heavier than the originals.

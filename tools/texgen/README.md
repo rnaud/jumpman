@@ -63,3 +63,10 @@ polygons, stretched textures, dark tinted vertex colours, bowls with a landmark)
   so relief is lit once, and adds a highlight and, on foot, a lamp carried at the camera.
 - **Explore on foot:** C switches between first person and seeing your character; on touch screens the left side
   of the view moves, the right side looks, with Jump / View / Stop buttons.
+
+## Characters and live worlds
+
+- `characters.js` builds figures with the two recipes the games use (see [CHARACTERS.md](CHARACTERS.md)): `toon` for Mario 64 style and `folk` for Ocarina style.
+- Test worlds are about 100 player heights across. The authored middle is surrounded by generated shelves and ramps (`grow` in `terraces`).
+- Worlds declare things that live: `w.gem`, `w.npc`, `w.enemy`, `w.sign`, `w.mover` (lifts and doors). `app.js` runs them.
+- `player.js` is the movement: turning arc, jump chain, long jump, backflip, side flip, wall kick, ledge grab, ground slam, with the numbers of the original in its own units.

@@ -27,6 +27,56 @@ const NEW = {
         if (open) { o.t = 0.55; o.m = 0; o.k = 1; } else if (brow || mo || (e < 1 && (pupil || e > 0.78)) ) { o.t = 0.25; o.m = glint ? 1 : 0; if (glint) o.t = 0.9; } else { o.t = 0.82; o.m = 1; }
       };
     } },
+  visage: { label: 'Whole face (skin, eyes, mouth)', cat: 'Characters', A: [24, 0.34, 1], B: [0, 0, 1], C: [222, 0.8, 0.5], tile: false, bevel: 0, grain: 0.15, lum: 1.5,
+    // The games paint the face into the head's own texture: the head is one skin-coloured shape and the eyes, brows and
+    // mouth are texels on it. seed % 3 picks the drawing style: 0 cartoon (tall oval eyes), 1 storybook (almond eyes with
+    // coloured irises, nose shadow), 2 enemy (slanted glare, teeth).
+    make(c) {
+      const s = c.seed, kind = ((Math.round(s / 7919) % 3) + 3) % 3, mood = hash(3, 1, s), wide = 0.9 + hash(3, 2, s) * 0.25, smile = hash(3, 4, s);
+      const skin = (o, t) => { o.t = t; o.m = 0; o.k = 0; }, ink = (o) => { o.k = 1; o.t = 0; o.m = 0; }, white = (o) => { o.m = 1; o.t = 0.93; o.k = 0; }, hue = (o, t = 0.55) => { o.k = 1; o.t = 0.35 + t * 0.6; o.m = 0; };
+      return (u, v, o) => {
+        const x = Math.abs(u - 0.5), side = u < 0.5 ? -1 : 1; o.h = 0.5;
+        skin(o, 0.56 - sstep(0.3, 0.5, x) * 0.1 - sstep(0.8, 1, v) * 0.1 + sstep(0.25, 0, v) * 0.03);
+        if (kind === 0) {
+          const ex = (x - 0.17) / (0.105 * wide), ey = (v - 0.45) / 0.17, e = ex * ex + ey * ey, px = (x - 0.15) / 0.055, py = (v - 0.49) / 0.105, p = px * px + py * py;
+          if (e < 1) { white(o); if (p < 1) { ink(o); if (Math.hypot((u - 0.5) * side - 0.135 * side - 0.02, v - 0.43) < 0.026) white(o); } else if (e > 0.72 && v < 0.45) ink(o); }
+          else if (e < 1.35 && v < 0.4) ink(o);
+          const by = 0.2 + (mood - 0.5) * 0.3 * (0.2 - x); if (Math.abs(v - by) < 0.028 && x > 0.07 && x < 0.3) ink(o);
+          const my = 0.8 - (0.5 + smile) * 1.4 * (x * x - 0.015); if (Math.abs(v - my) < 0.022 && x < 0.17) ink(o); else if (smile > 0.55 && v > my && v < my + 0.07 - x * 0.35 && x < 0.13) hue(o, 0.3);
+          if (Math.hypot(x - 0.31, v - 0.68) < 0.07) o.t += 0.05;
+        } else if (kind === 1) {
+          const cy = 0.47, ex = (x - 0.19) / (0.1 * wide), ey = (v - cy) / 0.058, e = ex * ex + ey * ey, ir = Math.hypot(x - 0.185, v - cy);
+          if (e < 1) { white(o); if (ir < 0.05) { hue(o, 0.5 + (cy - v) * 4); if (ir < 0.022) ink(o); if (Math.hypot(x - 0.2, v - cy + 0.02) < 0.014) white(o); } }
+          const lid = cy - 0.06 * Math.sqrt(Math.max(0, 1 - ex * ex)); if (Math.abs(ex) < 1.15 && v > lid - 0.03 && v < lid + 0.008) ink(o);
+          const by = 0.33 - 0.5 * (mood - 0.3) * (x - 0.19) - 0.9 * (x - 0.19) * (x - 0.19); if (Math.abs(v - by) < 0.016 && x > 0.08 && x < 0.31) ink(o);
+          if (u - 0.5 > 0.005 && u - 0.5 < 0.04 && v > 0.5 && v < 0.68) o.t -= 0.09; if (Math.abs(v - 0.69) < 0.012 && x < 0.045) o.t -= 0.16;
+          const my = 0.81 - (smile - 0.3) * 1.6 * x * x; if (Math.abs(v - my) < 0.014 && x < 0.1) ink(o); else if (v > my && v < my + 0.04 && x < 0.07) o.t -= 0.08;
+          if (Math.hypot(x - 0.3, v - 0.66) < 0.07) o.t += 0.04;
+        } else {
+          const brow = 0.26 + (0.36 - x) * 0.62, ex = (x - 0.2) / 0.145, ey = (v - 0.46) / 0.17, e = ex * ex + ey * ey, p = Math.hypot((x - 0.15) / 0.05, (v - 0.5) / 0.075);
+          if (e < 1 && v > brow) { white(o); if (p < 1) ink(o); else if (e > 0.78) ink(o); }
+          if (Math.abs(v - brow) < 0.04 && x > 0.03 && x < 0.37) ink(o);
+          const my = 0.78 + 0.9 * x * x; if (v > my && v < my + 0.1 && x < 0.27) { ink(o); const tooth = Math.abs(fract(x / 0.09) - 0.5) * 2; if (v < my + 0.065 * tooth && x > 0.03) white(o); }
+        }
+        o.t = clamp(o.t, 0, 1);
+      };
+    } },
+  garment: { label: 'Garment (folds, trim, motif)', cat: 'Characters', A: [150, 0.45, 0.5], B: [42, 0.5, 0.85], C: [20, 0.6, 0.35], bevel: 0.2, grain: 0.6, tileV: false,
+    // One wrap of the body: collar at the top, hem band at the bottom, an optional belt and a row of motifs, as on the
+    // 16- and 32-texel clothing textures of Ocarina's townsfolk. seed picks belt and motif.
+    make(c) {
+      const s = c.seed, belt = hash(4, 1, s) < 0.6, motif = Math.floor(hash(4, 2, s) * 4), n = cnt(6, c.sx), placket = hash(4, 3, s) < 0.4;
+      return (u, v, o) => {
+        const f = fbm(u, v * 0.3, 5 * c.ax, 1, 2, s); o.h = f; o.t = 0.52 + (f - 0.5) * 0.4 - sstep(0.5, 1, v) * 0.06; o.m = 0; o.k = 0;
+        if (v > 0.9 || v < 0.06) { o.m = 1; o.t = 0.55 + (f - 0.5) * 0.2; } else if (v > 0.87) o.t = 0.22;
+        if (belt && Math.abs(v - 0.44) < 0.035) { o.k = 1; o.t = 0.5; if (Math.abs(u - 0.5) < 0.035) { o.k = 0; o.m = 1; o.t = 0.8; } }
+        else if (placket && Math.abs(u - 0.5) < 0.012 && v < 0.44) o.t = 0.25;
+        if (v > 0.6 && v < 0.84) {
+          const cu = fract(u * n) - 0.5, cv = (v - 0.72) / 0.12;
+          if (motif === 1 && Math.hypot(cu, cv * 0.5) < 0.25) { o.k = 1; o.t = 0.55; } else if (motif === 2 && Math.abs(cu) + Math.abs(cv) * 0.5 < 0.32) { o.m = 1; o.t = 0.6; } else if (motif === 3 && (Math.abs(cv) > 0.7 || Math.abs(cu) < 0.1)) { o.k = 1; o.t = 0.5; }
+        } else if (motif === 0 && Math.abs(fract(u * n) - 0.5) < 0.08 && v > 0.06 && v < 0.87) o.t -= 0.12;
+      };
+    } },
   // ---- remaining world surfaces
   flesh: { label: 'Flesh / organic wall', cat: 'Nature', A: [352, 0.6, 0.72], B: [330, 0.7, 0.28], bevel: 1.1, grain: 0.8,
     make(c) {
