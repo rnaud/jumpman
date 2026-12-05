@@ -73,6 +73,33 @@ After a side-by-side with the originals the stiff, doll-like look turned out to 
 - **Paint.** Mario 64 style clothing is now truly flat colour (`flatcolor`). Garments carry painted light from the
   front, dark creases below the belt and shadows under collar and belt. Armour is flat steel, not a rusty texture.
 
+## Third pass: proportions measured bone by bone
+
+The figures still looked wrong because the proportions were guessed. Each bone's lump of the real models was then
+measured in its own animation pose (width, height, depth as a share of the character's height):
+
+| Share of height | Mario | Toad | Townswoman | Carpenter | Child | Undead |
+|---|---|---|---|---|---|---|
+| Head with hair or cap, tall x wide | 49 x 42 | 70 x 75 | 24 x 20 | 23 x 22 | 64 x 33 (hair to the waist) | 20 x 17 |
+| Ribcage, wide x deep | 29 x 25 | 39 x 38 | 13 x 15 | 29 x 33 | 29 x 26 | 29 x 16 |
+| Upper arm thickness | 12 | | 5 | 12 | 9 | 7 |
+| Hand or fist across | 21 | 20 | 7 | 15 | 6 | |
+| Thigh, shin thickness | 19, 16 | | 5, 5 | 21, 8 | 8 | 10, 5 |
+| Shoe length x width | 23 x 21 | 23 x 25 | 16 x 5 | 25 x 15 | 23 x 17 | 17 x 8 |
+| Hip joint height | about 40 | | 57 | 45 | | 52 |
+
+What that corrected:
+- **Heads were far too small.** An Ocarina adult's head is a quarter of the height once hair is counted, not a sixth,
+  and it is wider than a slim character's ribcage. Mario's head is half of him.
+- **Bodies were too flat.** Ribcages are as deep as they are wide, and the carpenter's is deeper.
+- **Feet were stubs.** Shoes are 16 to 25% of the height long.
+- **Hands were too small**, and builds differ enormously: the carpenter's arm is as thick as the townswoman's waist.
+- A third of an Ocarina character's vertices are spent on the head.
+
+The Ocarina builder now takes these measurements directly, and shapes gained what the models show: hips, waist and
+ribcage as separate sections, a calf and a gathered knee, cuffs, boot tops, collars, pleated skirts, hair built from
+a fringe, side locks and a back mass, mitten hands with a thumb, long flat shoes.
+
 ## What still differs
 
 - Poses are fixed per character. The originals move between authored idle, walk, talk and attack cycles.
