@@ -40,17 +40,41 @@ After a study of procedural motion (a gait clock, foot placement, two-bone IK, s
 - **Held things** stay upright in a hand that carries them, and that hand gestures less; a one-handed gesture is
   mirrored to the free hand.
 
-## The clips (58)
+## The clips (65)
 
-- **Moving:** idle, walk, run, tiptoe, walk backwards, sidestep, lurch, chase, push, carry overhead, crouch, crawl, skid.
-- **Jumping:** jump, double jump, triple jump, backflip, side flip, long jump, fall, land, ground pound, wall kick, ledge hang, climb up.
+- **Moving:** idle, walk, run, tiptoe, walk backwards, sidestep, lurch, chase, push, carry overhead, hold overhead, turn on the spot, yawn, stretch, crouch, crawl, skid.
+- **Jumping:** jump, double jump, triple jump, backflip, side flip, long jump, fall, land, ground pound, wall kick, ledge hang, climb up, dive, belly slide, slide kick.
 - **Fighting:** punch, kick, slash, overhead chop, thrust, block, roll, throw, pick up, hurt, fall down.
 - **People:** talk, wave, nod, shake head, bow, cheer, hold up a find, point, think, clap, laugh, look around, cower, stamp, shiver, dance, play a flute, sit, sleep.
 - **Swimming, climbing:** tread water, swim, climb a ladder.
 
 In the worlds the avatar picks its clip from the movement state (run, the three jumps, backflip, side flip, long
-jump, ground pound, wall kick, ledge and climb, land, skid, crouch, hurt). Townsfolk idle, talk and look at you;
-ghouls lurch, chase and slash.
+jump, ground pound, wall kick, ledge and climb, land, skid, crouch, hurt, and the moves listed under "Moves the
+player has"). Townsfolk idle, talk and look at you; ghouls lurch, chase and slash; the skeleton blocks and slashes;
+the ogre chops.
+
+## Moves the player has
+
+`player.js` is the movement; `stepWalk` in `app.js` picks the clip that goes with what it is doing.
+
+| Move | How | Clip |
+|---|---|---|
+| Crawl | crouch and push the stick | `crawl` |
+| Punch | action button, standing or walking | `punch` |
+| Dive | action button at a run, or in the air | `dive`, then `slide` on the belly until it wears off; jump rolls out of it |
+| Slide kick | crouch and action at a run | `slidekick` |
+| Pick up, carry, throw | action button in front of a crate or barrel; again to throw | `pickup`, `hold`, `carry`, `throw` |
+| Swim | walk or fall into deep water (village pond, castle moat) | `tread` when still, `swim` when moving; jump leaps out |
+| Ladder | walk into one (village, castle, snow) | `ladder`, timed by how far you have climbed; jump kicks off |
+| Turn on the spot | reverse the stick from rest | `turn` |
+| Left alone | six seconds without input | `search`, `yawn`, `stretch` in turn, and after 36 seconds `sit` |
+
+A punch, a dive or a slide kick beats an enemy as landing on it does, with the same rules: armour stops it, spikes
+hurt you. A thrown crate strikes whatever it hits. While carrying you walk slower and only jump plainly; being hurt
+knocks the crate out of your hands.
+
+Mouths move in talk: the mouth is its own texture on the face, and an open drawing of it is swapped in and out
+while its owner plays `talk`, `laugh`, `cheer`, `yawn`, `scared` or `angry`, as the eyelids are swapped to blink.
 
 ## Creatures
 
@@ -80,11 +104,12 @@ frame). Enemies have hit points (`hp`), and beaten ones play their `die` clip be
 
 ## Not done
 
-- Still missing against Mario's list: dive and belly slide, flying, carrying and throwing a real object, pole and
-  tree climbing, the idle fidgets (yawn, look at feet), separate turn animations.
-- The crawl exists but the movement code never crawls. Swim and ladder have no water or ladders in the worlds.
-- Fingers do not move: a hand is open, curled or a fist as built. Mouths do not move in talk.
-- A spear or staff aimed in a thrust or chop runs along the forearm and cuts it; long hair and a scarf can touch
-  a head tipped far back; a short tabard splays stiffly in a deep crouch.
-- In a full tuck (roll, somersault) the townsfolk still show slivers of inside face at wrists and ankles.
-- The glTF export saves the modelled pose with each piece named after its bone; no skeleton or animation tracks.
+- Still missing against Mario's list: flying, pole and tree climbing, swimming under water (you float; there is no
+  diving down), hanging from a ceiling, separate start and stop steps.
+- Enemies do not use the new moves, and nobody but the player swims, climbs or carries.
+- Fingers do not move: a hand is open, curled or a fist as built. The ghoul's and skeleton's fanged mouths have no
+  open drawing, so they do not move.
+- An elder's staff aimed in a thrust still touches the robe; long hair and a scarf can touch a head tipped far
+  back; a short tabard splays stiffly in a deep crouch.
+- Seen from under the floor, a knee folded right up in a roll shows a sliver of the inside of the leg.
+- The foundry has no ladder, and no world has a pole.

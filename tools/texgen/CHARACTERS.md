@@ -307,6 +307,14 @@ animations; see [ANIMATION.md](ANIMATION.md). With that:
   another (deeper than as modelled), where an open piece such as a skirt cuts through one, and what goes under the
   floor. `__texgen.audit(name, tweaks, clips)` runs the inside-face check over any animations.
 
+## Eleventh pass: enemies that differ, and the moves that were missing
+
+Monsters got joints, their own animations and their own behaviour (table below); a slime, an ember, a spitter, a
+digger, a skeleton fighter and an ogre were added. The player got the moves the tenth pass listed as missing: dive
+and belly slide, slide kick, punch, crawl, carrying and throwing, swimming, ladders, idle fidgets (see
+[ANIMATION.md](ANIMATION.md)). Mouths move in talk. A spear in a thrust is tucked under the arm, where it used to
+run through the forearm. The forearm is drawn from both sides, as the upper arm is.
+
 ## Monsters
 
 35 monsters from the two games were measured. They are far smaller than people:

@@ -27,13 +27,13 @@ function world(def) {
   const run = (seed, shade) => {
     const parts = [], specs = [], keys = [], ents = [], chars = []; let half = 35;
     const tex = (spec) => { const s = typeof spec === 'string' ? { material: spec } : spec, k = JSON.stringify(s); let i = keys.indexOf(k); if (i < 0) { keys.push(k); specs.push(s); i = keys.length - 1; } return i; };
-    let n = 0;
+    let n = 0; const pools = [], ladders = [];
     const api = {
       seed, rnd: (i) => hash(i, 77, seed),
       /** Add raw geometry with a texture. opt.ao: [y0, y1] range for the darker base, opt.double for cutouts. */
       add(geometry, spec, opt = {}) {
         geometry.computeBoundingBox(); const b = geometry.boundingBox, ao = opt.ao || [b.min.y, b.max.y];
-        bake(geometry, shade, ao[0], ao[1]); parts.push({ geometry, slot: tex(spec), double: !!opt.double, baked: true });
+        bake(geometry, shade, ao[0], ao[1]); parts.push({ geometry, slot: tex(spec), double: !!opt.double, baked: true, nonsolid: !!opt.nonsolid });
       },
       /** Place a prop from assets.js. over: { slotIndex: texture spec } replaces its default textures. */
       put(name, x, y, z, ry = 0, s = 1, over = {}, ent = null) {
@@ -159,6 +159,17 @@ function world(def) {
       },
       /** Flat patch lying on the ground (pond, path square, carpet). */
       flat(x, y, z, w, d, spec, rep = 2) { const g = at(box(w, 0.04, d, rep), x, y, z); bake(g, shade * 0.3, ...NO_AO); parts.push({ geometry: g, slot: tex(spec), baked: true }); },
+      /** Water deep enough to swim in: a surface you pass through, and the area it covers (the ground under it must be dug out by the terraces). */
+      water(x, y, z, w, d, rep = 4) { const g = at(box(w, 0.04, d, rep), x, y, z); bake(g, shade * 0.3, ...NO_AO); parts.push({ geometry: g, slot: tex('water'), baked: true, nonsolid: true }); pools.push({ x0: x - w / 2, x1: x + w / 2, z0: z - d / 2, z1: z + d / 2, y: y + 0.02 }); },
+      /** A ladder standing against a wall at (x, z), from y to y + h. ry: the way it faces, out from the wall. */
+      ladder(x, y, z, h, ry = 0) {
+        const wood = { material: 'woodgrain', colorA: [0.5, 0.33, 0.16] }, one = (g) => api.add(g.rotateY(ry).translate(x, y, z), wood, { nonsolid: true, ao: [y - 1, y + h] });
+        for (const s of [-1, 1]) one(at(box(0.06, h + 0.25, 0.06), s * 0.24, (h + 0.25) / 2, 0.1));
+        for (let r = 0.3; r < h; r += 0.34) one(at(box(0.48, 0.045, 0.045), 0, r, 0.1));
+        ladders.push({ x, z, y0: y, y1: y + h, nx: Math.sin(ry), nz: Math.cos(ry) });
+      },
+      /** Something the player can pick up, carry and throw. */
+      carry(name, x, y, z, s = 0.55) { api.put(name, x, y, z, 0, s, {}, { kind: 'carry' }); },
       /** Path strip that follows the ground. pts: [[x, z], ...] */
       ribbon(pts, width, hf, spec, rep = 2) {
         const P = [], U = []; let len = 0;
@@ -185,7 +196,7 @@ function world(def) {
         const m = Math.min(1, shade * 2); c.setXYZ(i, 1 + (col[0] - 1) * m, 1 + (col[1] - 1) * m, 1 + (col[2] - 1) * m);
       }
     }
-    parts.ents = ents; parts.chars = chars; parts.half = half;
+    parts.ents = ents; parts.chars = chars; parts.half = half; parts.pools = pools; parts.ladders = ladders;
     return { parts, specs };
   };
   return { label: def.label, world: true, style: def.style, sky: def.sky, fog: def.fog, view: def.view, spawn: def.spawn, lighting: def.lighting, light: def.light, get slots() { return this._slots || (this._slots = run(1, 0.5).specs); }, build: (seed, shade) => run(seed, shade).parts };
@@ -200,7 +211,7 @@ export const WORLDS = {
     label: 'Village green', style: 'sm64', sky: 0x7db4e8, fog: [90, 260], lighting: 'camera', view: [[40, 48, 82], [0, 3, 0]], spawn: [-2, 6, 0.3],
     light: { sun: [1, 1, 0.96], shade: [0.42, 0.44, 0.58] },
     build(w) {
-      w.terraces({ heights: [-0.9, 0, 2.4, 4.8, 7.2, 10.5, 14.5], rep: 4, top: (l) => (l === 0 ? 'sand' : l >= 5 ? 'grass' : 'grass'), cliff: (l) => (l >= 5 ? 'rock' : { material: 'dirt', overlay: 'grasstop', overlayAmount: 0.35 }),
+      w.terraces({ heights: [-2.5, 0, 2.4, 4.8, 7.2, 10.5, 14.5], rep: 4, top: (l) => (l === 0 ? 'sand' : l >= 5 ? 'grass' : 'grass'), cliff: (l) => (l >= 5 ? 'rock' : { material: 'dirt', overlay: 'grasstop', overlayAmount: 0.35 }),
         ramps: [[7, 2, 'E'], [7, 3, 'E'], [10, 2, 'E'], [10, 3, 'E'], [6, 4, 'N']], grow: { pad: 5, lo: 1, hi: 5, rim: 6 },
         blend: { spec: 'dirt', at: pathTo([[-30, 2.5], [-12, 2.5], [-2.5, 5], [-2.5, -12.5], [-2.5, 5], [7.5, 2.5], [10, 22], [5, 35]], 0.9, 3.4) }, map: `
         66666666666666
@@ -218,7 +229,7 @@ export const WORLDS = {
         33333333333333
         33333333333333` });
       w.sky('skyline');
-      w.flat(15, -0.25, 0, 10, 10, 'water', 4);
+      w.water(15, -0.25, 0, 10, 10); w.ladder(-8, 0, -10, 2.4, 0); w.carry('crate', 0.5, 0, 3.5); w.carry('crate', 1.6, 0, 4.2); w.carry('barrel', -4.5, 0, 5);
       w.npc('villager', -4, 0, 1.5, 1.2, { roam: 3, say: 'Welcome to the green. There are gems all the way out to the rim.' }); w.npc('woman', -11, 0, 8, 2, { roam: 2, say: 'Mind the burrs. Land on them from above.' });
       w.npc('sprout', 3, 0, -4, 0, { roam: 4, say: 'Jump again the moment you land, three times running, and you go really high!' }); w.enemy('critter', 6, 0, 10); w.enemy('worm', -6, 0, 16); w.enemy('plant', 9, 0, 5, { roam: 0 }); w.enemy('slime', -3, 0, 12, { roam: 3 }); w.enemy('spitter', 12, 0, 14, { roam: 0 }); w.enemy('digger', -12, 0, 14, { roam: 4 });
       w.sign(1.5, 0, 4, -0.3, 'Hold Shift and press Space while running for a long jump. Standing still, it is a backflip.');
@@ -243,7 +254,7 @@ export const WORLDS = {
     label: 'Castle ruins', style: 'oot', sky: 0x9aa7b8, fog: [45, 150], view: [[40, 48, 84], [0, 3, 0]], spawn: [0, 24, 0],
     light: { sun: [1, 0.93, 0.8], shade: [0.2, 0.22, 0.36] },
     build(w) {
-      const HT = [-1.4, 0, 1.8, 4.4, 7.5, 11.5], Y0 = HT[2];
+      const HT = [-2.7, 0, 1.8, 4.4, 7.5, 11.5], Y0 = HT[2];
       w.terraces({ heights: HT, rep: 4, jitter: 0.3, top: (l) => (l === 0 ? 'gravel' : l === 2 ? 'flagstone' : 'grass'), cliff: (l) => (l === 2 ? { material: 'blocks', overlay: 'moss', overlayAmount: 0.5 } : 'rock'),
         ramps: [[6, 10, 'N'], [7, 10, 'N']], grow: { pad: 5, lo: 1, hi: 4, rim: 5 }, blend: { spec: 'dirt', at: pathTo([[0, 35], [0, 18]], 1.2, 4) }, map: `
         55555555555555
@@ -261,7 +272,7 @@ export const WORLDS = {
         44331111113344
         44433333333444` });
       w.sky({ material: 'skyline', colorA: [0.5, 0.55, 0.66], colorC: [0.3, 0.36, 0.34] });
-      w.flat(0, -0.45, -2.5, 60, 55, 'water', 4);
+      w.water(0, -0.45, -2.5, 60, 55); w.ladder(2, 0, 30.26, 1.8, Math.PI); w.carry('crate', 2.5, 0, 26); w.carry('crate', -2.5, 0, 26.5);
       w.npc('knight', 2.5, Y0, 9.5, 0.3, { say: 'The gate opens for anyone who walks up to it.' }); w.npc('knight', -2.5, Y0, 9.5, -0.3, { say: 'Keep clear of the graveyard after dark.' }); w.npc('elder', -5, Y0, 2.5, 2, { roam: 2.5, say: 'The keep has stood empty for a hundred years.' }); w.npc('woman', 4, Y0, 1, 1, { roam: 3, say: 'I only came for water from the well.' });
       w.enemy('ghoul', -9, 0, 24, { roam: 4 }); w.enemy('ghost', -12, 0, 21, { roam: 3 }); w.enemy('bat', -6, 0, 20, { roam: 5 }); w.enemy('bones', -10, 0, 17, { roam: 3 }); w.enemy('ogre', -14, 0, 26, { roam: 3 });
       w.scatter(16, (x, y, z, n) => w.put(n % 2 ? 'pine' : 'tree', x, y - 0.05, z, n, 1.6 + (n % 4) * 0.3), 1); w.scatter(6, (x, y, z, n) => w.put(n % 2 ? 'rock' : 'gravestone', x, y, z, n, 1), 2);
@@ -313,7 +324,7 @@ export const WORLDS = {
         65543211234556
         66554311345566
         66655411455666` });
-      w.sky({ material: 'skyline', colorA: [0.55, 0.7, 0.92], colorC: [0.75, 0.8, 0.9] });
+      w.sky({ material: 'skyline', colorA: [0.55, 0.7, 0.92], colorC: [0.75, 0.8, 0.9] }); w.ladder(-4.07, 0, 22, 2.6, Math.PI / 2); w.carry('crate', 1.5, 0, 22.5); w.carry('crate', -1.5, 0, 21.5);
       w.enemy('critter', 3, 0, 14); w.npc('villager', -2, 0, 9, 0.5, { roam: 3, say: 'Cold enough for you? The summit is past the bridge.' }, { 0: { material: 'fur', colorA: [0.8, 0.8, 0.85] } }); w.npc('sprout', 2, 0, 4, 0, { roam: 3, say: 'Press Shift in the air to slam down.' });
       w.sign(-3, 0, 20, 0.2, 'Snow peak. Grab a ledge by jumping at it, then push forward to climb up.');
       w.scatter(18, (x, y, z, n) => w.put('pine', x, y - 0.05, z, n, 1.5 + (n % 4) * 0.3, { 1: snowcap('grass', 0.7) }), 1); w.scatter(6, (x, y, z, n) => w.put('rock', x, y, z, n, 1 + (n % 3) * 0.4, { 0: n % 2 ? 'crystal' : 'rock' }), 2);
@@ -348,7 +359,7 @@ export const WORLDS = {
         5321......1235
         54332111123345
         55555555555555` });
-      w.sky({ material: 'skyline', colorA: [0.3, 0.08, 0.05], colorB: [0.9, 0.4, 0.1], colorC: [0.08, 0.04, 0.05] });
+      w.sky({ material: 'skyline', colorA: [0.3, 0.08, 0.05], colorB: [0.9, 0.4, 0.1], colorC: [0.08, 0.04, 0.05] }); w.carry('crate', 1.5, 0.02, -5); w.carry('crate', -1.5, 0.02, -4.5);
       w.flat(0, 0, 0, 122, 122, 'lava', 6);
       w.npc('robot', 2, 1.25, 16, Math.PI, { roam: 1.5, say: 'UNIT 7. The moving decks run on a fixed timetable. Do not fall.' }); w.npc('robot', -11, 1.25, 0.2, 1.2, { say: 'FURNACE STACK IS NORTH. LAVA IS EVERYWHERE ELSE.' });
       w.mover(box(3, 0.4, 3, 1, 1), 'hazard', { path: [[15.5, 1, 3], [25, 1, 3]], period: 8 }); w.mover(box(3, 0.4, 3, 1, 1), 'hazard', { path: [[-15.5, 1, -2], [-26, 1, -2]], period: 9 }); w.mover(box(3, 0.4, 3, 1, 1), 'hazard', { path: [[0, 1, 21.5], [0, 3.2, 28]], period: 7 });

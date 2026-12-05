@@ -232,7 +232,7 @@ function folk(o0) {
       const [upper, fore, ring] = bent([[-l1 * 0.2, ua * (o.puff ? 1.6 : 1.2)], [ua * 0.3, ua * 1.0], [ua * 0.9, 0.01]], [[-l2 * 1.03, 0.01], [-l2, fa * 0.7], [-l2 * 0.4, fa * 1.12]], (ua + fa) * 0.47, 4, l1, bend); // closed at the wrist too, inside the hand
       parts.push({ ...arm, slot: S.body, double: true, geometry: hg(upper) }); // open at the elbow: drawn from both sides, so an arm folded right up never shows an inside
       const low = { bone: 'fore' + SD(s) }, hand = { bone: 'hand' + SD(s) };
-      parts.push({ ...low, fixed: ring, slot: o.sleeves === false ? S.skin : S.body, geometry: hg(fore) });
+      parts.push({ ...low, fixed: ring, slot: o.sleeves === false ? S.skin : S.body, double: true, geometry: hg(fore) }); // drawn from both sides, as the upper arm is: a tightly folded elbow shows no inside
       parts.push({ ...low, slot: 7, geometry: hg(open(loft([[-l2 * 1.02, fa * 0.84], [-l2 * 0.84, fa * 0.93]], 4)), true) }); // cuff
       const [palm, thumb] = handOf(hb, hl, fa, s, (s > 0 ? o.curlR : o.curlL) ?? o.curl ?? 0.5);
       parts.push({ ...hand, slot: S.hands, geometry: hg(at(palm, 0, -l2, 0), true) }, { ...hand, slot: S.hands, geometry: hg(at(thumb, 0, -l2, 0), true) });
