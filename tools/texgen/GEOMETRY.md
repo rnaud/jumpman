@@ -11,11 +11,11 @@ The same measurements run on a generated scene with `measure.js` (`__texgen.meas
 |---|---|---|---|---|---|---|
 | Triangles in a level | 990 | 2,980 | 880 | 1,160 | 2,700–6,200 | 1,600–3,200 |
 | Triangles per 100 PH² of surface | 10 | 3.5 | 43 | 7 | 30–160 | 12–35 |
-| Largest-edge of the typical triangle (by area) | 18 PH | 22 PH | 5 PH | 17 PH | 2.4–3 PH | 5.6–6.3 PH |
+| Largest-edge of the typical triangle (by area) | 18 PH | 22 PH | 5 PH | 17 PH | 2.4–3 PH | 5.6–6.3 PH (the foundry's single lava sheet aside) |
 | Surface that is flat | 34% | 64% | 36% | 37% | 42–85% | 55–75% |
 | Surface that is a wall (steeper than about 70°) | 53% | 21% | 47% | 48% | 6–15% | 24–33% |
 | Surface that is a slope in between | 12% | 6% | 12% | 11% | 4–51% | 2–12% |
-| Level height / width | 45 / 102 PH | 15 / 228 | 13 / 27 | 40 / 157 | 7–10 / 50–58 | 17–25 / 58 |
+| Level height / width | 45 / 102 PH | 15 / 228 | 13 / 27 | 40 / 157 | 7–10 / 50–58 (foundry 25) | 17–25 / 58 |
 | Texels per PH on level geometry | 10 | 6 | 12 | 6 | 19–37 | 10–13 |
 | Texture repeats across one triangle | 5 | 3.6 | 1 | 1.9 | 1 | 1–1.5 |
 | Vertex colour brightness (mean; darkest tenth) | lit at run time | 0.70; 0.33 | 0.27; 0.03 | 0.52; 0.18 | 0.67–0.87; 0.36–0.75 | 0.59–0.95; 0.29–0.88 |
