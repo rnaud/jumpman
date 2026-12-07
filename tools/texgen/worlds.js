@@ -9,6 +9,7 @@ import { family, AUTO } from './props4.js';
 import { CHARACTERS, restyle, vary } from './characters.js';
 import { MONSTERS } from './monsters.js';
 import { hash, util, MATERIALS, OVERLAYS } from './texgen.js';
+import { BIOMES, buildOutdoor, buildIndoor } from './worldgen.js';
 
 const { sstep } = util;
 const NO_AO = [-1e6, -1e6 + 1];
@@ -27,11 +28,13 @@ const tiles = (spec) => { const s = typeof spec === 'string' ? { material: spec 
 
 function world(def) {
   const run = (seed, shade) => {
-    const parts = [], specs = [], keys = [], ents = [], chars = []; let half = 35;
+    const parts = [], specs = [], keys = [], ents = [], chars = []; let half = 35, spawn = null;
     const tex = (spec) => { const s = typeof spec === 'string' ? { material: spec } : spec, k = JSON.stringify(s); let i = keys.indexOf(k); if (i < 0) { keys.push(k); specs.push(s); i = keys.length - 1; } return i; };
     let n = 0; const pools = [], ladders = [];
     const api = {
       seed, rnd: (i) => hash(i, 77, seed),
+      /** Where the player starts, for a world that works it out as it is built. */
+      spawnAt(x, z, yaw = 0) { spawn = [x, z, yaw]; },
       /** Add raw geometry with a texture. opt.ao: [y0, y1] range for the darker base, opt.double for cutouts. */
       add(geometry, spec, opt = {}) {
         geometry.computeBoundingBox(); const b = geometry.boundingBox, ao = opt.ao || [b.min.y, b.max.y];
@@ -268,9 +271,12 @@ function world(def) {
     }
     for (const p of parts) if (p.tint) { const c = p.geometry.attributes.color, nr = p.geometry.attributes.normal; for (let i = 0; i < c.count; i++) { const t = p.tintBack && nr.getX(i) * p.front[0] + nr.getZ(i) * p.front[1] < -0.5 ? p.tintBack : p.tint; c.setXYZ(i, c.getX(i) * t[0], c.getY(i) * t[1], c.getZ(i) * t[2]); } } // one grey texture, many rooms: the room's colour is in the vertices (GOLDENEYE.md)
     parts.ents = ents; parts.chars = chars; parts.half = half; parts.pools = pools; parts.ladders = ladders;
-    return { parts, specs };
+    return { parts, specs, spawn };
   };
-  return { label: def.label, world: true, style: def.style, sky: def.sky, fog: def.fog, view: def.view, spawn: def.spawn, hero: def.hero, lighting: def.lighting, light: def.light, get slots() { return this._slots || (this._slots = run(1, 0.5).specs); }, build: (seed, shade) => run(seed, shade).parts };
+  // a seeded world is a different place for every number: its textures are listed and its ground built for the number it holds (app.js sets .seed)
+  return { label: def.label, world: true, style: def.style, sky: def.sky, fog: def.fog, view: def.view, spawn: def.spawn, hero: def.hero, lighting: def.lighting, light: def.light, seeded: !!def.seeded, seed: 1,
+    get slots() { const s = def.seeded ? this.seed : 1; if (this._for !== s) { this._slots = run(s, 0.5).specs; this._for = s; } return this._slots; },
+    build(seed, shade) { const r = run(def.seeded ? this.seed : seed, shade); if (r.spawn) this.spawn = r.spawn; return r.parts; } };
 }
 
 const subdivide = (pts, n = 4) => pts.flatMap((p, i) => (i === pts.length - 1 ? [p] : Array.from({ length: n }, (_, k) => [p[0] + ((pts[i + 1][0] - p[0]) * k) / n, p[1] + ((pts[i + 1][1] - p[1]) * k) / n])));
@@ -582,4 +588,7 @@ export const WORLDS = {
       w.add(at(cyl(0.5, 0.5, 30, 6, 3, 8), 0, 5, -18, 0, 0), 'metal');
     },
   }),
+  // worlds made from a number (worldgen.js): a new place for every seed, checked to be walkable before anything is put in it
+  ...Object.fromEntries(Object.entries(BIOMES).map(([k, B]) => ['gen_' + k, world({ label: B.label, style: B.style, sky: B.sky, fog: B.fog, lighting: B.lighting, light: B.light, texScale: B.texScale, seeded: true, view: [[44, 58, 92], [0, 3, 0]], build: (w) => buildOutdoor(w, B) })])),
+  gen_depot: world({ label: 'Generated: depot', style: 'ge', hero: 'agent', sky: 0x2a323c, fog: [70, 220], texScale: 0.5, seeded: true, view: [[24, 34, 40], [0, 0, -8]], light: { sun: [1.25, 1.22, 1.15], shade: [0.5, 0.54, 0.64] }, build: (w) => buildIndoor(w, { at, box }) }),
 };

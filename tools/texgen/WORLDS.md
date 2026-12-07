@@ -96,6 +96,11 @@ rising with a crate on the button and falling when it is taken off. Every placed
 ground under it (three of about 780 sit on another prop). A minute of each world with the player parked: no
 errors. The enemy behaviour run from the eleventh pass gives the same results.
 
+## Generated worlds
+
+Five more worlds are generated from a number instead of built by hand, one for each kind of country and one
+indoors. They use the same pieces and the same rules as the worlds above. See [WORLDGEN.md](WORLDGEN.md).
+
 ## Not done
 
 - No sound beyond beeps; no pick-up animation for chests; a broken thing simply vanishes in a burst of points.

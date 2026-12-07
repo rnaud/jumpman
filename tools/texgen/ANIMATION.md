@@ -95,6 +95,26 @@ frame it returns a speed, a way to face, a clip, and how the enemy can be touche
 (landing on it does nothing), `spiky` (landing on it hurts), `gone` (not there), `strike` (the reach of a blow this
 frame). Enemies have hit points (`hp`), and beaten ones play their `die` clip before they vanish.
 
+## Fixes found by playing (run and jumps)
+
+Watching the hero in the worlds rather than on the turntable showed four faults, all fixed in `anim.js`:
+
+- **Run.** Step rate was worked out from speed over leg length. The cartoon hero's legs are 0.17 m long, so
+  at a run his legs cycled almost nine times a second. The rate now levels off (about 3.3 cycles a second
+  running, 2.2 walking).
+- **Jumps.** Each jump clip played on a one-second clock, but a jump lasts as long as the physics says. A long
+  jump was upright again before it landed. Jump, double, triple, backflip, side flip, long jump and wall kick
+  now take their place in the clip from the real rise and fall (`air: [t0, t1]` on the clip, `inp.air` from
+  the player).
+- **Landing a flip.** A flip ends a whole turn round; blending back to standing unwound that turn. The turn is
+  now dropped before the blend.
+- **Arms and legs.** On the big-headed hero the raised arms went through the head, and the legs barely moved.
+  Arms now go out past the head, and the jump and double jump lean and kick.
+
+Checked in play with strips of frames for run, jump, double, long jump, side flip, backflip and landings on the
+cartoon hero, and walk, run and jump on the realistic adult. Wall kick, dive and ground pound were not looked
+at again after the change.
+
 ## Checking
 
 - `__texgen.collide(name)` in the console: for every clip at six moments, how deep any piece sits inside another

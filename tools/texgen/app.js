@@ -22,7 +22,7 @@ const SLIDERS = [
 ];
 
 // ---- state: one parameter set per texture slot of the current object
-const state = { style: 'sm64', asset: 'plane', slot: 0, slots: [], display: {}, tweaks: {} }; // tweaks: shape slider values per character
+const state = { style: 'sm64', asset: 'plane', slot: 0, slots: [], display: {}, tweaks: {}, wseed: Math.max(1, Math.floor(+LINK.get('wseed')) || 1) }; // tweaks: shape slider values per character
 const tex = []; // per slot: { result, canvas, texture }
 
 // ---- three.js scene with an N64-like material: texture x vertex colour, three-point filtering
@@ -404,7 +404,8 @@ function setAsset(name) {
   state.asset = name; state.slot = 0;
   const a = ASSETS[name];
   if (walk.on) setWalk(false);
-  $('explore').style.display = a.world ? '' : 'none';
+  $('explore').style.display = a.world ? '' : 'none'; $('worldSeed').style.display = a.seeded ? '' : 'none';
+  if (a.seeded) { a.seed = state.wseed; $('wseed').value = a.seed; } // a generated world is built, and its textures listed, for this number
   if (a.world) { state.style = a.style; const st = STYLES[a.style]; state.display = { filter: st.filter, wrap: st.wrap, shade: st.shade }; $('spin').checked = false; }
   group.rotation.y = 0; renderer.setClearColor(a.sky ?? SKY);
   const [pos, target] = a.view || [[5, 3.6, 6.5], [0, 1.1, 0]]; camera.position.set(...pos); controls.target.set(...target);
@@ -434,6 +435,8 @@ $('shade').oninput = (e) => { state.display.shade = +e.target.value; e.target.ne
 $('lowres').onchange = resize;
 $('bump').onchange = (e) => { BUMP.value = e.target.checked ? 1 : 0; LAMP.value = BUMP.value && walk.on ? 1 : 0; refresh('all'); if (walk.on) buildAvatar(); };
 $('explore').onclick = () => setWalk(!walk.on);
+const setWorld = (n) => { const on = walk.on; state.wseed = Math.max(1, n | 0); setAsset(state.asset); if (on) setWalk(true); }; // another generated world of the same kind; if you were on foot you stay on foot
+$('wseed').onchange = (e) => setWorld(+e.target.value); $('newWorld').onclick = () => setWorld(1 + Math.floor(Math.random() * 99999));
 
 // ---- export
 function download(blob, name) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); }
