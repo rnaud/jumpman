@@ -109,6 +109,10 @@ pub struct Card {
     pub can_spectate: bool,
     /// Difficulty for the next match (0 easy, 1 normal, 2 hard).
     pub difficulty: u8,
+    /// Caps this match unlocked, the next one to earn, and the cap you wear.
+    pub unlocks: Vec<String>,
+    pub next_unlock: String,
+    pub cap: String,
 }
 
 #[derive(Clone, Copy, Default, Debug)]
@@ -144,6 +148,9 @@ pub struct LssBridge {
     pub spectate_start: bool,
     pub spec_step: i8,
     pub diff_press: bool,
+    pub cap_press: bool,
+    /// The player's cap and overalls colours while the mode runs (`lss_unlocks::dress_player`).
+    pub player_cap: Option<(u32, u32)>,
 }
 
 impl LssBridge {
@@ -181,6 +188,7 @@ impl Plugin for LssViewPlugin {
             (sync_render, manage_ui, read_input, update_hud, update_map, update_spec, update_tags, card_input, overlay_display).chain().after(super::run_frame).run_if(|b: Res<LssBridge>| b.active),
         );
         app.add_systems(Update, cleanup.after(super::run_frame).run_if(|b: Res<LssBridge>| !b.active));
+        app.add_systems(Update, super::lss_unlocks::dress_player.after(super::run_frame));
     }
 }
 
@@ -607,6 +615,7 @@ enum CardButton {
     Spectate,
     Menu,
     Difficulty,
+    Cap,
 }
 
 const MAP: f32 = 92.0;
@@ -775,6 +784,12 @@ fn spawn_card(commands: &mut Commands, a: &UiAssets, area: &SafeArea, c: &Card, 
             if c.wins > 0 {
                 row("Wins", c.wins.to_string(), GOLD_HI);
             }
+            for u in &c.unlocks {
+                k.spawn((Text::new(clean(format!("UNLOCKED: {u}"))), font(&a.display, 16.0), TextColor(GOLD), TextShadow { offset: Vec2::new(0.0, 2.0), color: NAVY }));
+            }
+            if !c.next_unlock.is_empty() && !compact {
+                k.spawn(text(a, &format!("NEXT: {}", c.next_unlock), 12.0, CREAM));
+            }
             k.spawn(Node { column_gap: Val::Px(8.0), margin: UiRect::top(Val::Px(6.0)), ..default() }).with_children(|r| {
                 if c.can_spectate {
                     let mut b = button(r, a, ButtonSpec::new(ButtonKind::Blue, Val::Px(112.0), Val::Px(44.0), 15.0), "SPECTATE");
@@ -785,9 +800,13 @@ fn spawn_card(commands: &mut Commands, a: &UiAssets, area: &SafeArea, c: &Card, 
                 let mut b = button(r, a, ButtonSpec::new(ButtonKind::Blue, Val::Px(112.0), Val::Px(44.0), 15.0), "MAIN MENU");
                 b.insert(CardButton::Menu);
             });
-            let label = format!("BOTS: {}  (tap to change)", ["EASY", "NORMAL", "HARD"][c.difficulty.min(2) as usize]);
-            let mut b = button(k, a, ButtonSpec::new(ButtonKind::Chip, Val::Px(250.0), Val::Px(28.0), 12.0), &label);
-            b.insert(CardButton::Difficulty);
+            k.spawn(Node { column_gap: Val::Px(8.0), ..default() }).with_children(|r| {
+                let label = format!("BOTS: {}", ["EASY", "NORMAL", "HARD"][c.difficulty.min(2) as usize]);
+                let mut b = button(r, a, ButtonSpec::new(ButtonKind::Chip, Val::Px(150.0), Val::Px(28.0), 12.0), &label);
+                b.insert(CardButton::Difficulty);
+                let mut b = button(r, a, ButtonSpec::new(ButtonKind::Chip, Val::Px(170.0), Val::Px(28.0), 12.0), &format!("CAP: {}", c.cap));
+                b.insert(CardButton::Cap);
+            });
         });
     });
     root
@@ -1157,6 +1176,7 @@ fn card_input(mut bridge: ResMut<LssBridge>, buttons: Query<(&Interaction, &Card
                 CardButton::Retry => bridge.retry = true,
                 CardButton::Spectate => bridge.spectate_start = true,
                 CardButton::Difficulty => bridge.diff_press = true,
+                CardButton::Cap => bridge.cap_press = true,
                 CardButton::Menu => {
                     menu.write(ReturnToMenu);
                 }
@@ -1280,7 +1300,7 @@ mod pad_tests {
     use crate::last_input::testing::*;
 
     fn card() -> Card {
-        Card { kind: CardKind::Out, place: 3, total: 8, kills: 1, secs: 12.0, best_place: 2, wins: 0, new_best: false, winner: String::new(), can_spectate: true, difficulty: 1 }
+        Card { kind: CardKind::Out, place: 3, total: 8, kills: 1, secs: 12.0, best_place: 2, wins: 0, new_best: false, winner: String::new(), can_spectate: true, difficulty: 1, unlocks: vec![], next_unlock: String::new(), cap: "CLASSIC".into() }
     }
 
     #[test]
