@@ -16,6 +16,7 @@
 //! `fx::particles` (dust, sparks, splashes) and the kart mode's synthesised engine (`experiments::kart_audio`).
 pub(crate) mod ride;
 mod view;
+pub(crate) use view::kart_scale;
 
 use crate::bindings::{Action, Bindings};
 use crate::button_marker::BorderRadius;
@@ -59,11 +60,45 @@ pub struct KartAnywhere {
     snap: bool,
     /// The driver hopping out of the seat into a painting (see [`ride::Leap`]).
     leap: Option<ride::Leap>,
+    /// A mode holds the kart (Kart Courier, [`KartAnywhere::hold`]): it drives it itself and the player can neither
+    /// call nor leave it; this plugin still draws it, films it and gives it its engine note.
+    held: bool,
 }
 
 impl KartAnywhere {
     pub fn driving(&self) -> bool {
         self.ride.is_some()
+    }
+    /// A mode takes the kart: the character gets in where they stand (or stays in). From here the mode steps the
+    /// ride itself with [`Ride::pre_tick`] each 30 Hz tick; the call / leave inputs and the pause entry are off.
+    pub fn hold(&mut self, sim: &mut GameSim) -> Result<(), &'static str> {
+        if self.ride.is_none() {
+            self.ride = Some(Ride::summon(sim)?);
+            self.snap = true;
+        }
+        self.held = true;
+        Ok(())
+    }
+    /// The mode is done with the kart: the character stands where it was.
+    pub fn release(&mut self, sim: &mut GameSim) {
+        self.held = false;
+        if let Some(ride) = self.ride.take() {
+            ride.dismiss(sim);
+        }
+    }
+    pub fn ride(&self) -> Option<&Ride> {
+        self.ride.as_ref()
+    }
+    pub fn ride_mut(&mut self) -> Option<&mut Ride> {
+        self.ride.as_mut()
+    }
+    /// The ride ended on its own ([`ride::Tick::Ended`]): forget it (the character is on foot already).
+    pub fn forget(&mut self) {
+        self.ride = None;
+    }
+    /// Start the chase camera over behind the kart (a rescue, a new run).
+    pub fn snap_camera(&mut self) {
+        self.snap = true;
     }
 }
 
@@ -135,14 +170,19 @@ fn watch(
     mut resets: MessageReader<SimResetMsg>,
 ) {
     let fresh = switched.read().count() + resets.read().count() > 0;
-    if fresh || !available(&state, &slot) {
+    // A mode's hold lasts as long as that mode runs (it takes the kart again after a reset).
+    if ka.held && (slot.active.is_none() || fresh) {
+        ka.held = false;
+    }
+    let ok = available(&state, &slot) || ka.held;
+    if fresh || !ok {
         ka.leap = None;
     }
     let Some(ride) = ka.ride.take() else { return };
     if fresh {
         // The character was just rebuilt from scratch; only the Link pose hint could linger.
         ride.dismiss(&mut sim);
-    } else if !available(&state, &slot) {
+    } else if !ok {
         ride.dismiss(&mut sim);
     } else {
         ka.ride = Some(ride);

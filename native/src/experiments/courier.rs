@@ -1,0 +1,725 @@
+//! Kart Courier: a kart taxi run through a real open course. Passengers wait at glowing rings; drive up to take them on,
+//! then race them to the green beam before their patience runs out. Each delivery puts time back on the run clock and
+//! pays a tip that grows with speed, style (big airs off the course's slopes and bridges, drift boosts) and the chain of
+//! deliveries in a row. The shift ends when the clock does; the best take is kept.
+//!
+//! The kart is the data-free one the player can call anywhere (`kart_anywhere`): its physics over the course's own
+//! collision, its procedural body, dust, engine note and wall-aware chase camera. This mode holds it
+//! ([`KartAnywhere::hold`]) and steps it itself. Rules live in `courier_core.rs`, the HUD and cards in `courier_view.rs`.
+//!
+//! Test hooks: `JUMPMAN_COURIER_AUTO=1` (the shift starts at once and the road-map driver takes the wheel; no record
+//! is saved), `JUMPMAN_COURIER_CLOCK=<secs>` (the starting clock), `JUMPMAN_COURIER_SEED=<n>`.
+use super::courier_core::{AutoDriver, Event, RoadMap, Run, V3, HZ, START_CLOCK};
+use super::courier_view::{coins, Cmd, IntroView, JobView, ResultsView, Screen};
+use super::dock::DockItem;
+use super::{records, Experiment, ExperimentId, Host, StepOverride};
+use crate::audio::SfxCue;
+use crate::fx::particles::BurstOptions;
+use crate::kart_anywhere::ride::{Tick, SEAT};
+use crate::render::{to_bevy, SCALE};
+use bevy::prelude::*;
+use jumpman_sim::state::*;
+use std::f64::consts::PI;
+
+/// The courses a shift can run on (the title card's ROUTE button cycles them), with their names.
+pub const COURSES: [(&str, &str); 2] = [("bob", "BOB-OMB BATTLEFIELD"), ("castle_grounds", "CASTLE GROUNDS")];
+const ROUTE_KEY: &str = "jumpman.courier.route";
+
+/// The route picked last (`JUMPMAN_COURIER_COURSE=<course id>` overrides it).
+fn chosen_route() -> usize {
+    if let Ok(id) = std::env::var("JUMPMAN_COURIER_COURSE") {
+        if let Some(i) = COURSES.iter().position(|c| c.0 == id) {
+            return i;
+        }
+    }
+    super::store::get_f64(ROUTE_KEY).map_or(0, |v| (v.max(0.0) as usize).min(COURSES.len() - 1))
+}
+/// Road map grid spacing (world units).
+const CELL: f64 = 200.0;
+
+/// A passenger: name, model, card colour, standing scale.
+pub struct Passenger {
+    pub name: &'static str,
+    pub model: &'static str,
+    pub color: [f32; 3],
+    pub scale: f32,
+}
+
+pub const PASSENGERS: [Passenger; 5] = [
+    Passenger { name: "Toad", model: "actors/toad/toad_geo.glb", color: [1.0, 0.45, 0.4], scale: 1.0 },
+    Passenger { name: "Bob-omb Buddy", model: "actors/bobomb/bobomb_buddy_geo.glb", color: [1.0, 0.6, 0.8], scale: 1.0 },
+    Passenger { name: "Koopa", model: "actors/koopa/koopa_with_shell_geo.glb", color: [0.5, 0.95, 0.45], scale: 1.0 },
+    Passenger { name: "Penguin", model: "actors/penguin/penguin_geo.glb", color: [0.6, 0.85, 1.0], scale: 1.0 },
+    Passenger { name: "Mips", model: "actors/mips/mips_geo.glb", color: [1.0, 0.85, 0.4], scale: 1.1 },
+];
+
+const GOLD: [f32; 3] = [1.0, 0.85, 0.3];
+const GREEN: [f32; 3] = [0.4, 1.0, 0.5];
+const RED: [f32; 3] = [1.0, 0.42, 0.32];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Phase {
+    /// The title card is up; the kart can roll about.
+    Intro,
+    Run,
+    /// Time is up: a moment of "TIME UP", then the results card.
+    Over,
+}
+
+/// Which device names the controls.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Device {
+    Keys,
+    Pad,
+    Touch,
+}
+
+/// The player's controller turned into the kart ride's own convention (stick up throttles, Z or stick down brakes,
+/// A hops and drifts). Keyboard: W / up gas (or B), S / down or Z brake, Space hops. Gamepad: A gas, B brake, R1 / Z
+/// hops. Touch: the kart drives itself; the stick steers, A hops, B or Z (or the stick pulled back) brakes.
+pub fn kart_controls(c: &ControllerSnapshot, device: Device) -> ControllerSnapshot {
+    let down = |b: u32| c.button_down & b != 0;
+    let pressed = |b: u32| c.button_pressed & b != 0;
+    let (gas, brake, hop, hop_now) = match device {
+        Device::Keys => (c.stick_y > 16.0 || down(B_BUTTON), c.stick_y < -16.0 || down(Z_TRIG), down(A_BUTTON), pressed(A_BUTTON)),
+        Device::Pad => (c.stick_y > 16.0 || down(A_BUTTON), c.stick_y < -16.0 || down(B_BUTTON), down(Z_TRIG), pressed(Z_TRIG)),
+        Device::Touch => {
+            let brake = c.stick_y < -40.0 || down(B_BUTTON) || down(Z_TRIG);
+            (!brake, brake, down(A_BUTTON), pressed(A_BUTTON))
+        }
+    };
+    let stick_y = if brake { c.stick_y.min(-40.0) } else if gas { 64.0 } else { 0.0 };
+    let mut out = ControllerSnapshot { stick_x: c.stick_x, stick_y, stick_mag: c.stick_x.hypot(stick_y).min(64.0), ..Default::default() };
+    if brake {
+        out.button_down |= Z_TRIG;
+    }
+    if hop {
+        out.button_down |= A_BUTTON;
+    }
+    if hop_now {
+        out.button_pressed |= A_BUTTON;
+    }
+    out
+}
+
+fn device(host: &Host) -> Device {
+    if host.pad {
+        Device::Pad
+    } else if host.touch {
+        Device::Touch
+    } else {
+        Device::Keys
+    }
+}
+
+fn controls_text(d: Device) -> Vec<String> {
+    match d {
+        Device::Keys => vec!["W / UP  GAS     S / DOWN  BRAKE     A / D  STEER".into(), "SPACE  HOP - HOLD IT THROUGH A TURN TO DRIFT, LET GO TO BOOST".into()],
+        Device::Pad => vec!["A  GAS     B  BRAKE     STICK  STEER".into(), "R1  HOP - HOLD IT THROUGH A TURN TO DRIFT, LET GO TO BOOST".into()],
+        Device::Touch => vec!["THE KART DRIVES ITSELF - STEER WITH THE STICK".into(), "HOP + TURN TO DRIFT, LET GO TO BOOST     BRAKE TO SLOW DOWN".into()],
+    }
+}
+
+fn hint_text(d: Device) -> &'static str {
+    match d {
+        Device::Keys => "W GAS   S BRAKE   SPACE HOP / DRIFT",
+        Device::Pad => "A GAS   B BRAKE   R1 HOP / DRIFT",
+        Device::Touch => "STEER WITH THE STICK - HOP + TURN TO DRIFT",
+    }
+}
+
+fn record_key(route: usize) -> String {
+    format!("courier.{}", COURSES[route].0)
+}
+
+#[derive(Default)]
+struct Ents {
+    pick_ring: Option<Entity>,
+    pick_beam: Option<Entity>,
+    drop_ring: Option<Entity>,
+    drop_beam: Option<Entity>,
+    arrow: Option<Entity>,
+    arrow_mat: Option<Handle<StandardMaterial>>,
+    /// Per passenger: the one waiting / getting out, the one riding on the kart.
+    standing: Vec<Entity>,
+    riding: Vec<Entity>,
+}
+
+pub struct KartCourierExperiment {
+    /// Index into [`COURSES`].
+    route: usize,
+    phase: Phase,
+    map: RoadMap,
+    run: Run,
+    auto: Option<AutoDriver>,
+    ents: Ents,
+    /// Kart floor point, heading (radians) and speed after the last tick.
+    kart: V3,
+    yaw: f64,
+    speed: f64,
+    /// Ticks spent without a kart (the driver was knocked out of it).
+    lost_kart: u32,
+    /// Seconds since the phase began.
+    phase_t: f64,
+    /// A passenger who just got out, waving at the drop-off: (passenger, where, seconds left).
+    leaving: Option<(usize, V3, f64)>,
+    arrow_yaw: f64,
+    best: Option<u32>,
+    seed: u64,
+    t: f64,
+}
+
+impl Default for KartCourierExperiment {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl KartCourierExperiment {
+    pub fn new() -> Self {
+        let seed = std::env::var("JUMPMAN_COURIER_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(0x5eed_c0de);
+        KartCourierExperiment { route: chosen_route(), phase: Phase::Intro, map: RoadMap::default(), run: Run::new(seed, PASSENGERS.len()), auto: None, ents: Ents::default(), kart: [0.0; 3], yaw: 0.0, speed: 0.0, lost_kart: 0, phase_t: 0.0, leaving: None, arrow_yaw: 0.0, best: None, seed, t: 0.0 }
+    }
+
+    fn start_clock() -> f64 {
+        std::env::var("JUMPMAN_COURIER_CLOCK").ok().and_then(|v| v.parse().ok()).unwrap_or(START_CLOCK)
+    }
+
+    fn start_run(&mut self, host: &mut Host) {
+        self.seed = self.seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.run = Run::new(self.seed, PASSENGERS.len());
+        self.run.clock = Self::start_clock();
+        self.phase = Phase::Run;
+        self.phase_t = 0.0;
+        self.leaving = None;
+        if let Some(e) = self.run.new_passenger(&self.map, self.kart) {
+            self.on_event(host, e);
+        }
+        let name = self.run.job.as_ref().map_or("A passenger", |j| PASSENGERS[j.passenger].name);
+        host.courier.banner("GO!", &format!("{name} is waiting - follow the arrow"), GOLD);
+        host.courier.screen = Screen::None;
+        host.shell.cues.push(SfxCue::Effect { kind: "select_mission", pos: None });
+    }
+
+    /// The next route: remembered, and the mode starts over on that course.
+    fn next_route(&mut self, host: &mut Host) {
+        self.route = (self.route + 1) % COURSES.len();
+        super::store::set(ROUTE_KEY, serde_json::json!(self.route));
+        host.shell.cues.push(SfxCue::Effect { kind: "move_menu", pos: None });
+        host.shell.reenter = true;
+    }
+
+    fn show_intro(&mut self, host: &mut Host) {
+        self.phase = Phase::Intro;
+        self.phase_t = 0.0;
+        self.run = Run::new(self.seed, PASSENGERS.len());
+        self.run.clock = Self::start_clock();
+        host.courier.intro = IntroView { best: self.best, controls: controls_text(device(host)), course: COURSES[self.route].1.into() };
+        host.courier.screen = Screen::Intro;
+    }
+
+    fn finish(&mut self, host: &mut Host) {
+        let s = &self.run.stats;
+        let score = self.run.score;
+        let (before, record) = if self.auto.is_some() { (self.best.map(|b| b as f64), false) } else { records::submit(&record_key(self.route), score as f64, false) };
+        if record {
+            self.best = Some(score);
+        }
+        let verdict = if record && score > 0 {
+            match before {
+                Some(b) => format!("NEW BEST!  (was {})", coins(b as u32)),
+                None => "NEW BEST!".to_string(),
+            }
+        } else {
+            before.map_or(String::new(), |b| format!("BEST  {}", coins(b as u32)))
+        };
+        let mut rows = vec![
+            ("Deliveries".to_string(), s.deliveries.to_string()),
+            ("Best chain".to_string(), if s.best_chain > 0 { format!("x{}", s.best_chain) } else { "-".into() }),
+            ("Biggest tip".to_string(), if s.best_tip > 0 { coins(s.best_tip) } else { "-".into() }),
+            ("Quickest delivery".to_string(), s.fastest.map_or("-".into(), |f| format!("{f:.1} s"))),
+            ("Biggest air".to_string(), if s.best_air > 0.0 { format!("{:.1} s", s.best_air) } else { "-".into() }),
+            ("Boosts".to_string(), s.boosts.to_string()),
+        ];
+        if s.lost > 0 {
+            rows.push(("Passengers lost".to_string(), s.lost.to_string()));
+        }
+        rows.push(("Shift length".to_string(), super::courier_view::clock_text(s.seconds as f32)));
+        host.courier.results = ResultsView { score, verdict, record: record && score > 0, rows };
+        host.courier.screen = Screen::Results;
+    }
+
+    fn on_event(&mut self, host: &mut Host, e: Event) {
+        let at = self.kart;
+        match e {
+            Event::Waiting { .. } => {}
+            Event::PickedUp { passenger, limit } => {
+                let p = &PASSENGERS[passenger];
+                host.courier.banner("ALL ABOARD!", &format!("{}: {:.0} seconds to the green beam", p.name, limit), GREEN);
+                host.shell.cues.push(SfxCue::Effect { kind: "coin", pos: Some(at) });
+                host.particles.burst([at[0], at[1] + 80.0, at[2]], BurstOptions { color: 0xfff1a0, count: 16, speed: 260.0, life: 0.6, gravity: 300.0, size: 18.0, upward: 220.0, spread: 1.0 });
+            }
+            Event::Delivered { passenger, tip, chain, bonus, .. } => {
+                let sub = if chain > 1 { format!("+{bonus:.0} s   CHAIN x{chain}") } else { format!("+{bonus:.0} s on the clock") };
+                host.courier.banner(&format!("+{}", coins(tip)), &sub, GOLD);
+                host.shell.cues.push(SfxCue::RedCoin((chain.saturating_sub(1)).min(7)));
+                host.shell.cues.push(SfxCue::Effect { kind: "coin", pos: Some(at) });
+                for (color, up) in [(0xffcc33, 320.0), (0x58d26a, 260.0), (0xff7a62, 280.0), (0x7fd8ff, 300.0)] {
+                    host.particles.burst([at[0], at[1] + 60.0, at[2]], BurstOptions { color, count: 10, speed: 300.0, life: 0.9, gravity: 420.0, size: 16.0, upward: up, spread: 1.0 });
+                }
+                self.leaving = Some((passenger, at, 1.6));
+            }
+            Event::Lost { passenger } => {
+                host.courier.banner("TOO SLOW!", &format!("{} got out - chain lost", PASSENGERS[passenger].name), RED);
+                host.shell.cues.push(SfxCue::Effect { kind: "bonk", pos: None });
+                self.leaving = Some((passenger, at, 1.2));
+            }
+            Event::Air { ticks, coins: c } => {
+                if c > 0 && ticks >= 20 {
+                    host.courier.banner("BIG AIR!", &format!("+{c} style for the tip"), [0.6, 0.85, 1.0]);
+                }
+            }
+            Event::Boost { .. } => {}
+            Event::Tick { .. } => host.shell.cues.push(SfxCue::Sound { name: "GENERAL2_SWITCH_TICK_FAST", pos: None }),
+            Event::TimeUp => {
+                host.courier.banner("TIME UP!", "", RED);
+                host.shell.cues.push(SfxCue::Effect { kind: "round_end", pos: None });
+                self.phase = Phase::Over;
+                self.phase_t = 0.0;
+            }
+        }
+    }
+
+    fn spawn_scene(&mut self, host: &mut Host) {
+        let glow = |host: &mut Host, c: [f32; 3], a: f32| host.materials.add(StandardMaterial { base_color: Color::srgba(c[0], c[1], c[2], a), emissive: LinearRgba::rgb(c[0] * 2.0, c[1] * 2.0, c[2] * 2.0), unlit: true, alpha_mode: if a < 1.0 { AlphaMode::Blend } else { AlphaMode::Opaque }, cull_mode: None, ..default() });
+        let ring = host.meshes.add(Torus::new(PICK_RING * 0.82 * SCALE, PICK_RING * SCALE));
+        let beam = host.meshes.add(Cylinder::new(1.0, 1.0).mesh().resolution(28).segments(1));
+        for (c, slot) in [(GOLD, 0), (GREEN, 1)] {
+            let ring_mat = glow(host, c, 1.0);
+            let outer_mat = glow(host, c, 0.22);
+            let core_mat = glow(host, [0.5 + c[0] * 0.5, 0.5 + c[1] * 0.5, 0.5 + c[2] * 0.5], 0.55);
+            let r = host.spawn((Mesh3d(ring.clone()), MeshMaterial3d(ring_mat), Transform::default(), Visibility::Hidden, bevy::light::NotShadowCaster));
+            // The beam: a wide soft column round a bright core, seen from across the course.
+            let b = host.spawn((Transform::default(), Visibility::Hidden));
+            let outer = host.spawn((Mesh3d(beam.clone()), MeshMaterial3d(outer_mat), Transform::from_scale(Vec3::new(BEAM_R * SCALE, BEAM_H as f32 * SCALE, BEAM_R * SCALE)), bevy::light::NotShadowCaster));
+            let core = host.spawn((Mesh3d(beam.clone()), MeshMaterial3d(core_mat), Transform::from_scale(Vec3::new(BEAM_R * 0.35 * SCALE, BEAM_H as f32 * SCALE, BEAM_R * 0.35 * SCALE)), bevy::light::NotShadowCaster));
+            host.commands.entity(b).add_children(&[outer, core]);
+            if slot == 0 {
+                self.ents.pick_ring = Some(r);
+                self.ents.pick_beam = Some(b);
+            } else {
+                self.ents.drop_ring = Some(r);
+                self.ents.drop_beam = Some(b);
+            }
+        }
+        // The arrow ahead of the kart: a flat arrowhead on a short tail along +z, drawn on a plane tipped up toward the chase camera.
+        let mat = host.materials.add(StandardMaterial { base_color: Color::srgb(1.0, 0.85, 0.3), emissive: LinearRgba::rgb(0.9, 0.7, 0.15), perceptual_roughness: 0.5, ..default() });
+        let rim = host.materials.add(StandardMaterial { base_color: Color::srgb(0.06, 0.06, 0.12), unlit: true, ..default() });
+        let head = host.meshes.add(Extrusion::new(Triangle2d::new(Vec2::new(-1.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)), 1.0));
+        let tail = host.meshes.add(Cuboid::new(1.0, 1.0, 1.0));
+        let arrow = host.spawn((Transform::default(), Visibility::Hidden));
+        let flat = Quat::from_rotation_x(PI as f32 / 2.0);
+        let mut parts = vec![];
+        for (m, grow, lift) in [(&rim, 1.22, -4.0), (&mat, 1.0, 0.0)] {
+            let h = host.spawn((Mesh3d(head.clone()), MeshMaterial3d(m.clone()), Transform::from_xyz(0.0, lift * SCALE, -10.0 * SCALE * grow).with_rotation(flat).with_scale(Vec3::new(70.0 * grow, 90.0 * grow, 14.0) * SCALE), bevy::light::NotShadowCaster));
+            let t = host.spawn((Mesh3d(tail.clone()), MeshMaterial3d(m.clone()), Transform::from_xyz(0.0, lift * SCALE, -45.0 * SCALE).with_scale(Vec3::new(44.0 * grow, 14.0, 70.0 * grow) * SCALE), bevy::light::NotShadowCaster));
+            parts.extend([h, t]);
+        }
+        host.commands.entity(arrow).add_children(&parts);
+        self.ents.arrow = Some(arrow);
+        self.ents.arrow_mat = Some(mat);
+        // Passengers: one standing and one riding each, from the player's imported data (a simple figure without it).
+        let body = host.meshes.add(Capsule3d::new(30.0 * SCALE, 60.0 * SCALE));
+        for p in &PASSENGERS {
+            let make = |host: &mut Host| -> Entity {
+                if host.asset_root.exists(p.model) {
+                    let inner = crate::render::object_view::spawn_model(host.commands, host.assets, host.asset_root, p.model, true).insert(super::XpEntity).id();
+                    let outer = host.spawn((Transform::default(), Visibility::Hidden));
+                    host.commands.entity(outer).add_child(inner);
+                    outer
+                } else {
+                    let m = host.lit(Color::srgb(p.color[0], p.color[1], p.color[2]));
+                    let outer = host.spawn((Transform::default(), Visibility::Hidden));
+                    let b = host.spawn((Mesh3d(body.clone()), MeshMaterial3d(m), Transform::from_xyz(0.0, 60.0 * SCALE, 0.0)));
+                    host.commands.entity(outer).add_child(b);
+                    outer
+                }
+            };
+            let a = make(host);
+            let b = make(host);
+            self.ents.standing.push(a);
+            self.ents.riding.push(b);
+        }
+    }
+
+    /// Place and show the markers, the passengers and the arrow for this frame.
+    fn draw(&mut self, host: &mut Host, dt: f64) {
+        let t = self.t as f32;
+        let show = |host: &mut Host, e: Option<Entity>, on: bool, tf: Transform| {
+            if let Some(e) = e {
+                host.commands.entity(e).insert((tf, if on { Visibility::Inherited } else { Visibility::Hidden }));
+            }
+        };
+        let job = self.run.job.clone().filter(|_| self.phase == Phase::Run);
+        let (pick, drop) = match &job {
+            Some(j) if j.carrying => (None, Some(self.map.pos(j.drop))),
+            Some(j) => (Some(self.map.pos(j.pickup)), None),
+            None => (None, None),
+        };
+        let ring_tf = |p: V3, spin: f32| Transform::from_translation(to_bevy([p[0], p[1] + 6.0, p[2]])).with_rotation(Quat::from_rotation_y(spin)).with_scale(Vec3::new(1.0, 0.5, 1.0) * (1.0 + 0.06 * (t * 4.0).sin()));
+        let beam_tf = |p: V3| Transform::from_translation(to_bevy([p[0], p[1] + BEAM_H / 2.0, p[2]])).with_scale(Vec3::new(1.0 + 0.15 * (t * 3.0).sin(), 1.0, 1.0 + 0.15 * (t * 3.0).sin()));
+        show(host, self.ents.pick_ring, pick.is_some(), pick.map_or(Transform::default(), |p| ring_tf(p, t)));
+        show(host, self.ents.pick_beam, pick.is_some(), pick.map_or(Transform::default(), beam_tf));
+        show(host, self.ents.drop_ring, drop.is_some(), drop.map_or(Transform::default(), |p| ring_tf(p, -t)));
+        show(host, self.ents.drop_beam, drop.is_some(), drop.map_or(Transform::default(), beam_tf));
+
+        // The kart as drawn this frame (interpolated), for the rider and the arrow.
+        let (pos, yaw) = host.sim.mario_at(host.alpha);
+        let floor = [pos[0], pos[1] - SEAT, pos[2]];
+        let yaw = yaw * PI / 32768.0;
+        let size = crate::kart_anywhere::kart_scale(host.character) as f64;
+        // Waiting passenger: faces the kart and hops when it is close.
+        let waiting = job.as_ref().filter(|j| !j.carrying).map(|j| j.passenger);
+        let riding = job.as_ref().filter(|j| j.carrying).map(|j| j.passenger);
+        if let Some((_, _, left)) = self.leaving.as_mut() {
+            *left -= dt;
+        }
+        if self.leaving.is_some_and(|l| l.2 <= 0.0) {
+            self.leaving = None;
+        }
+        for i in 0..PASSENGERS.len() {
+            let p = &PASSENGERS[i];
+            let stand = if waiting == Some(i) {
+                pick.map(|q| (q, 1.0))
+            } else {
+                self.leaving.filter(|l| l.0 == i).map(|l| {
+                    // Beside the kart where they got out.
+                    let side = [l.1[0] + (yaw + PI / 2.0).sin() * 150.0, l.1[1], l.1[2] + (yaw + PI / 2.0).cos() * 150.0];
+                    (side, (l.2 / 0.3).min(1.0))
+                })
+            };
+            let tf = stand.map_or(Transform::default(), |(q, k)| {
+                let d = (floor[0] - q[0]).hypot(floor[2] - q[2]);
+                let face = (floor[0] - q[0]).atan2(floor[2] - q[2]);
+                let hop = if d < 1500.0 { ((t * 9.0 + i as f32).sin().abs() * 40.0) as f64 } else { 0.0 };
+                let ground = host.sim.course.world.find_floor(q[0], q[1] + 100.0, q[2]).height.max(q[1] - 100.0);
+                Transform::from_translation(to_bevy([q[0], ground + hop, q[2]])).with_rotation(Quat::from_rotation_y(face as f32)).with_scale(Vec3::splat(p.scale * k as f32))
+            });
+            show(host, self.ents.standing.get(i).copied(), stand.is_some(), tf);
+            // The rider sits on the engine cover behind the driver.
+            let on = riding == Some(i);
+            let back = -92.0 * size;
+            let at = [floor[0] + yaw.sin() * back, floor[1] + 46.0 * size, floor[2] + yaw.cos() * back];
+            let tf = Transform::from_translation(to_bevy(at)).with_rotation(Quat::from_rotation_y(yaw as f32)).with_scale(Vec3::splat(p.scale * 0.72 * size as f32));
+            show(host, self.ents.riding.get(i).copied(), on, tf);
+        }
+
+        // The arrow points along the road toward the target (straight at it once close).
+        let target = self.run.target().filter(|_| self.phase == Phase::Run && !self.run.field.is_empty());
+        if let (Some(target), Some(near)) = (target, self.map.nearest(floor)) {
+            let goal = if self.run.field[near as usize] < (CELL * 9.0) as f32 { target } else { self.map.ahead(&self.run.field, near, 5) };
+            let g = self.map.pos(goal);
+            let want = (g[0] - floor[0]).atan2(g[2] - floor[2]);
+            let d = (want - self.arrow_yaw + PI).rem_euclid(std::f64::consts::TAU) - PI;
+            self.arrow_yaw += d * (1.0 - (-dt * 12.0).exp());
+            let ahead = 230.0 * size;
+            let at = [floor[0] + yaw.sin() * ahead, floor[1] + 190.0 * size + 10.0 * (t as f64 * 3.0).sin(), floor[2] + yaw.cos() * ahead];
+            let tf = Transform::from_translation(to_bevy(at)).with_rotation(Quat::from_rotation_y(yaw as f32) * Quat::from_rotation_x(-0.55) * Quat::from_rotation_y((self.arrow_yaw - yaw) as f32)).with_scale(Vec3::splat(size as f32));
+            show(host, self.ents.arrow, true, tf);
+            if let Some(mut m) = self.ents.arrow_mat.as_ref().and_then(|h| host.materials.get_mut(h)) {
+                let c = if self.run.job.as_ref().is_some_and(|j| j.carrying) { [0.25, 0.95, 0.35] } else { [1.0, 0.7, 0.05] };
+                m.base_color = Color::srgb(c[0], c[1], c[2]);
+                m.emissive = LinearRgba::rgb(c[0] * 0.45, c[1] * 0.45, c[2] * 0.45);
+            }
+        } else {
+            show(host, self.ents.arrow, false, Transform::default());
+        }
+    }
+
+    fn update_hud(&mut self, host: &mut Host) {
+        let run = &self.run;
+        let job = match &run.job {
+            Some(j) if self.phase == Phase::Run => {
+                let p = &PASSENGERS[j.passenger];
+                if j.carrying {
+                    JobView::Riding { name: p.name.into(), color: p.color, frac: (j.left / j.limit.max(1.0)) as f32, left: j.left as f32 }
+                } else {
+                    JobView::Waiting { name: p.name.into(), color: p.color }
+                }
+            }
+            _ => JobView::None,
+        };
+        let hint = if self.phase == Phase::Run && self.phase_t < 9.0 { hint_text(device(host)).to_string() } else { String::new() };
+        let h = &mut host.courier.hud;
+        h.clock = run.clock as f32;
+        h.score = run.score;
+        h.chain = run.chain;
+        h.deliveries = run.stats.deliveries;
+        h.job = job;
+        h.hint = hint;
+    }
+}
+
+const PICK_RING: f32 = 230.0;
+const BEAM_H: f64 = 3200.0;
+const BEAM_R: f32 = 120.0;
+
+impl Experiment for KartCourierExperiment {
+    fn id(&self) -> ExperimentId {
+        ExperimentId::Courier
+    }
+    fn course(&self) -> Option<&'static str> {
+        Some(COURSES[self.route].0)
+    }
+    fn keeps_course(&self) -> bool {
+        true
+    }
+
+    fn enter(&mut self, host: &mut Host) {
+        host.shell.plain_camera = true;
+        host.set_dock(vec![DockItem::new("New shift", KeyCode::KeyR, 0)]);
+        host.status("");
+        let world = host.course_world();
+        let m = host.sim.mario.pos;
+        let started = std::time::Instant::now();
+        self.map = RoadMap::build(&world, m, CELL, 40_000);
+        if std::env::var_os("JUMPMAN_XP_LOG").is_some() {
+            eprintln!("courier: road map {} points ({} stops) in {:?}", self.map.len(), self.map.nodes.iter().filter(|n| n.stop).count(), started.elapsed());
+        }
+        self.kart = [m[0], m[1], m[2]];
+        self.best = records::best(&record_key(self.route)).map(|b| b as u32);
+        self.spawn_scene(host);
+        host.courier.on = true;
+        host.courier.banner = (String::new(), String::new(), 0);
+        host.labels.jump = Some("HOP\nDRIFT".into());
+        host.labels.punch = Some("BRAKE".into());
+        host.labels.crouch = Some("BRAKE".into());
+        if std::env::var_os("JUMPMAN_COURIER_AUTO").is_some() {
+            self.auto = Some(AutoDriver::default());
+            self.start_run(host);
+        } else {
+            self.show_intro(host);
+        }
+    }
+
+    fn exit(&mut self, host: &mut Host) {
+        host.kart.release(host.sim);
+        host.courier.on = false;
+        host.courier.screen = Screen::None;
+        host.shell.plain_camera = false;
+    }
+
+    fn keydown(&mut self, host: &mut Host, key: KeyCode) -> bool {
+        match key {
+            KeyCode::KeyR => {
+                self.start_run(host);
+                true
+            }
+            KeyCode::KeyC if self.phase != Phase::Run => {
+                self.next_route(host);
+                true
+            }
+            KeyCode::Enter | KeyCode::Space if self.phase == Phase::Intro || (self.phase == Phase::Over && host.courier.screen == Screen::Results) => {
+                self.start_run(host);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn before_step(&mut self, host: &mut Host, controller: &ControllerSnapshot) -> StepOverride {
+        let idle = StepOverride { controller: Some(ControllerSnapshot::default()), camera_yaw: None };
+        if host.kart.ride().is_none() {
+            // Into the kart (at the start, or after something knocked the driver out of it).
+            if host.kart.hold(host.sim).is_err() {
+                self.lost_kart += 1;
+                if self.lost_kart > 45 {
+                    let at = self.map.nearest(self.kart).map(|i| self.map.pos(i)).unwrap_or(host.sim.mario.pos);
+                    host.place_mario([at[0], at[1] + 10.0, at[2]], Some(self.yaw * 32768.0 / PI));
+                    self.lost_kart = 0;
+                }
+                return idle;
+            }
+            self.lost_kart = 0;
+        }
+        let dev = device(host);
+        let mut c = match self.phase {
+            Phase::Run => kart_controls(controller, dev),
+            // On the title card the kart can be rolled about; at the end it coasts to a stop.
+            Phase::Intro => kart_controls(controller, if dev == Device::Touch { Device::Keys } else { dev }),
+            Phase::Over => ControllerSnapshot::default(),
+        };
+        if let (Some(bot), Phase::Run) = (self.auto.as_mut(), self.phase) {
+            let (x, y, hop) = bot.steer(&self.map, &self.run.field, self.kart, self.yaw, self.speed);
+            c = ControllerSnapshot { stick_x: x, stick_y: y, stick_mag: x.hypot(y).min(64.0), button_down: if hop { A_BUTTON } else { 0 }, ..Default::default() };
+        }
+        let Some(ride) = host.kart.ride_mut() else { return idle };
+        match ride.pre_tick(host.sim, &c) {
+            Tick::Driving => {}
+            Tick::Rescued => {
+                host.kart.snap_camera();
+                host.toast("Back on the road", 1.2);
+            }
+            Tick::Ended(_) => {
+                host.kart.forget();
+                return idle;
+            }
+        }
+        let Some(ride) = host.kart.ride() else { return idle };
+        self.kart = ride.pos();
+        self.yaw = ride.yaw() * PI / 32768.0;
+        self.speed = ride.speed();
+        let (grounded, turbo) = (ride.grounded(), ride.kart.mini_turbo);
+        if self.phase == Phase::Run {
+            for e in self.run.tick(&self.map, self.kart, grounded, turbo) {
+                self.on_event(host, e);
+            }
+        }
+        idle
+    }
+
+    fn frame(&mut self, host: &mut Host, dt: f64) {
+        self.t += dt;
+        self.phase_t += dt;
+        for cmd in std::mem::take(&mut host.courier.cmds) {
+            match cmd {
+                Cmd::Start | Cmd::Again => self.start_run(host),
+                Cmd::Route => self.next_route(host),
+                Cmd::Leave => {}
+            }
+        }
+        if self.phase == Phase::Over && self.phase_t > 2.0 && host.courier.screen != Screen::Results {
+            self.finish(host);
+        }
+        self.draw(host, dt);
+        self.update_hud(host);
+    }
+
+    fn debug(&self) -> String {
+        let j = self.run.job.as_ref();
+        format!(
+            "phase={:?} clock={:.1} score={} deliveries={} chain={} lost={} kart=({:.0},{:.0},{:.0}) speed={:.0} carrying={} target_dist={:.0} map={}",
+            self.phase,
+            self.run.clock,
+            self.run.score,
+            self.run.stats.deliveries,
+            self.run.chain,
+            self.run.stats.lost,
+            self.kart[0],
+            self.kart[1],
+            self.kart[2],
+            self.speed,
+            j.is_some_and(|j| j.carrying),
+            self.map.nearest(self.kart).and_then(|n| self.run.field.get(n as usize)).copied().unwrap_or(-1.0),
+            self.map.len()
+        )
+    }
+}
+
+/// Ticks a second, for tests.
+pub const TICKS: f64 = HZ;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::runner::GameSim;
+    use crate::game::world::CourseRequest;
+    use crate::kart_anywhere::ride::Ride;
+
+    fn pad(x: f64, y: f64, down: u32, pressed: u32) -> ControllerSnapshot {
+        ControllerSnapshot { stick_x: x, stick_y: y, stick_mag: x.hypot(y).min(64.0), button_down: down, button_pressed: pressed, ..Default::default() }
+    }
+
+    #[test]
+    fn each_device_drives_the_kart_its_own_way() {
+        // Keyboard: W throttles, Space hops, Z brakes.
+        let k = kart_controls(&pad(20.0, 64.0, A_BUTTON, A_BUTTON), Device::Keys);
+        assert_eq!((k.stick_x, k.stick_y), (20.0, 64.0));
+        assert!(k.button_down & A_BUTTON != 0 && k.button_pressed & A_BUTTON != 0);
+        let k = kart_controls(&pad(0.0, 0.0, Z_TRIG, 0), Device::Keys);
+        assert!(k.stick_y < 0.0 && k.button_down & Z_TRIG != 0);
+        // Gamepad: A is the gas (not a hop), B the brake, Z (R1) the hop.
+        let p = kart_controls(&pad(0.0, 0.0, A_BUTTON, A_BUTTON), Device::Pad);
+        assert_eq!(p.stick_y, 64.0);
+        assert_eq!(p.button_down & A_BUTTON, 0);
+        let p = kart_controls(&pad(0.0, 0.0, Z_TRIG | A_BUTTON, Z_TRIG), Device::Pad);
+        assert!(p.button_down & A_BUTTON != 0 && p.button_pressed & A_BUTTON != 0 && p.stick_y == 64.0);
+        let p = kart_controls(&pad(0.0, 30.0, B_BUTTON, 0), Device::Pad);
+        assert!(p.stick_y < 0.0 && p.button_down & Z_TRIG != 0, "B brakes even with the stick up");
+        // Touch: the kart drives itself; the stick only steers; BRAKE (B or Z) or the stick pulled back slows it.
+        let t = kart_controls(&pad(-40.0, 0.0, 0, 0), Device::Touch);
+        assert_eq!((t.stick_x, t.stick_y), (-40.0, 64.0));
+        let t = kart_controls(&pad(0.0, 20.0, B_BUTTON, 0), Device::Touch);
+        assert!(t.stick_y < 0.0);
+        let t = kart_controls(&pad(0.0, -60.0, 0, 0), Device::Touch);
+        assert!(t.stick_y < 0.0);
+        // No input, no throttle (keyboard / pad).
+        assert_eq!(kart_controls(&pad(0.0, 0.0, 0, 0), Device::Keys).stick_y, 0.0);
+    }
+
+    fn assets() -> Option<std::path::PathBuf> {
+        let root = std::env::var_os("JUMPMAN_TEST_ASSETS").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../assets"));
+        root.join("courses/bob.json").exists().then_some(root)
+    }
+
+    /// The whole loop on the real course, as the `JUMPMAN_COURIER_AUTO` hook plays it: the road-map driver picks up
+    /// the first passengers and delivers them within the run clock.
+    #[test]
+    #[ignore = "needs the imported game data (JUMPMAN_TEST_ASSETS)"]
+    fn the_auto_driver_delivers_on_bob() {
+        let Some(root) = assets() else {
+            eprintln!("no game data: skipped");
+            return;
+        };
+        let mut sim = GameSim::load(&root, CourseRequest::new("bob")).unwrap();
+        for _ in 0..40 {
+            sim.tick(&ControllerSnapshot::default());
+        }
+        let world = sim.course.world.clone();
+        let t0 = std::time::Instant::now();
+        let map = RoadMap::build(&world, sim.mario.pos, CELL, 40_000);
+        let stops = map.nodes.iter().filter(|n| n.stop).count();
+        eprintln!("bob road map: {} points, {stops} stops, {:?}", map.len(), t0.elapsed());
+        assert!(map.len() > 1500 && stops > 300, "the battlefield is mostly road: {} / {stops}", map.len());
+        let mut ride = Ride::summon(&mut sim).expect("the kart");
+        let mut run = Run::new(3, PASSENGERS.len());
+        let mut bot = AutoDriver::default();
+        let (mut picked, mut delivered, mut lost) = (0, 0, 0);
+        for tick in 0..(90.0 * TICKS) as u32 {
+            let field = run.field.clone();
+            let (x, y, _) = bot.steer(&map, &field, ride.pos(), ride.yaw() * PI / 32768.0, ride.speed());
+            let c = pad(x, y, 0, 0);
+            if matches!(ride.pre_tick(&mut sim, &c), Tick::Ended(_)) {
+                for _ in 0..30 {
+                    sim.tick(&ControllerSnapshot::default());
+                }
+                ride = Ride::summon(&mut sim).expect("back in the kart");
+                continue;
+            }
+            sim.tick(&ControllerSnapshot::default());
+            for e in run.tick(&map, ride.pos(), ride.grounded(), ride.kart.mini_turbo) {
+                match e {
+                    Event::PickedUp { limit, .. } => {
+                        picked += 1;
+                        eprintln!("t={:.1}s picked up (limit {limit}s, trip {:.0})", tick as f64 / TICKS, run.job.as_ref().unwrap().dist);
+                    }
+                    Event::Delivered { tip, chain, .. } => {
+                        delivered += 1;
+                        eprintln!("t={:.1}s delivered: tip {tip}, chain {chain}, clock {:.1}", tick as f64 / TICKS, run.clock);
+                    }
+                    Event::Lost { .. } => {
+                        lost += 1;
+                        eprintln!("t={:.1}s lost a passenger at {:?}", tick as f64 / TICKS, ride.pos());
+                    }
+                    _ => {}
+                }
+            }
+            if run.over || delivered >= 3 {
+                break;
+            }
+        }
+        eprintln!("picked {picked}, delivered {delivered}, lost {lost}, score {}", run.score);
+        assert!(delivered >= 1, "no delivery: picked {picked}, lost {lost}");
+        assert!(run.score > 0);
+    }
+}

@@ -26,6 +26,9 @@ pub mod brawl_fx;
 pub mod brawl_hero;
 pub mod brawl_view;
 pub mod clip;
+pub mod courier;
+pub mod courier_core;
+pub mod courier_view;
 pub mod crowd;
 pub mod crowd_route;
 pub mod deck;
@@ -166,12 +169,13 @@ pub enum ExperimentId {
     Halls,
     Brawl,
     Party,
+    Courier,
 }
 
 /// Every mode: the menu modes in menu order (the GAMES by the fun audits' ranking, then the EXPERIMENTS), then the
 /// modes the audits (`MINIGAMES_FUN*.md`) cut from the menus. Hidden modes still parse, run from their
 /// `JUMPMAN_EXPERIMENT=<key>` hook and keep their tests; only [`MENU_IDS`] reaches a player. See [`ExperimentId::listed`].
-pub const EXPERIMENT_IDS: [ExperimentId; 17] = [
+pub const EXPERIMENT_IDS: [ExperimentId; 18] = [
     // Games
     ExperimentId::Brawl,
     ExperimentId::Swarm,
@@ -182,6 +186,7 @@ pub const EXPERIMENT_IDS: [ExperimentId; 17] = [
     ExperimentId::Runner,
     ExperimentId::Party,
     ExperimentId::Relic,
+    ExperimentId::Courier,
     // Experiments
     ExperimentId::God,
     ExperimentId::Dimensions,
@@ -196,7 +201,7 @@ pub const EXPERIMENT_IDS: [ExperimentId; 17] = [
 ];
 
 /// How many of [`EXPERIMENT_IDS`] (the leading ones) the menus list.
-pub const MENU_LEN: usize = 13;
+pub const MENU_LEN: usize = 14;
 
 /// The modes a player can pick, in menu order: [`EXPERIMENT_IDS`] without the hidden ones.
 pub const MENU_IDS: [ExperimentId; MENU_LEN] = {
@@ -237,6 +242,7 @@ impl ExperimentId {
             Self::Halls => "halls",
             Self::Brawl => "brawl",
             Self::Party => "party",
+            Self::Courier => "courier",
         }
     }
     /// The playable characters this mode can draw and drive. A mode that is Mario-only (the kart, the Halls) toasts and
@@ -270,11 +276,12 @@ impl ExperimentId {
             Self::Halls => "The Painted Halls",
             Self::Brawl => "Gem Clash",
             Self::Party => "Sunstone Shindig",
+            Self::Courier => "Kart Courier",
         }
     }
     pub fn category(self) -> Category {
         match self {
-            Self::Brawl | Self::Relic | Self::LastStar | Self::Kart | Self::Swarm | Self::Deck | Self::Halls | Self::Gate | Self::Party | Self::Race | Self::Runner => Category::Game,
+            Self::Brawl | Self::Relic | Self::LastStar | Self::Kart | Self::Swarm | Self::Deck | Self::Halls | Self::Gate | Self::Party | Self::Race | Self::Runner | Self::Courier => Category::Game,
             Self::God | Self::Diorama | Self::Dimensions | Self::Shrink | Self::Planet | Self::Hundred => Category::Experiment,
         }
     }
@@ -315,6 +322,7 @@ pub fn create(id: ExperimentId, world_name: &str) -> Option<Box<dyn Experiment>>
         ExperimentId::Halls => Box::new(halls::PaintedHallsExperiment::new()),
         ExperimentId::Brawl => Box::new(brawl::GemClashExperiment::new()),
         ExperimentId::Party => Box::new(party::app::PartyExperiment::new()),
+        ExperimentId::Courier => Box::new(courier::KartCourierExperiment::new()),
         ExperimentId::Race => Box::new(race::SummitRaceExperiment::new()),
         ExperimentId::Runner => Box::new(runner::EndlessRunnerExperiment::new(std::env::var("JUMPMAN_RUN_SEED").ok().and_then(|s| s.parse().ok()))),
         _ => return None,
@@ -523,6 +531,12 @@ pub struct Host<'a, 'w, 's> {
     pub alpha: f64,
     /// The floor that ground effects tagged [`crate::render::drape::Drape`] follow (set on entry, cleared on exit).
     pub drape: &'a mut crate::render::drape::DrapeGround,
+    /// The summoned kart (Kart Courier holds it and drives it itself).
+    pub kart: &'a mut crate::kart_anywhere::KartAnywhere,
+    /// Render lists and UI state shared with Kart Courier.
+    pub courier: &'a mut courier_view::CourierBridge,
+    /// The playable character picked for this run.
+    pub character: crate::characters::Character,
 }
 
 impl Host<'_, '_, '_> {
@@ -751,6 +765,9 @@ struct XpParams<'w, 's> {
     pads: Query<'w, 's, &'static Gamepad>,
     labels: ResMut<'w, crate::touch::ButtonLabels>,
     drape: ResMut<'w, crate::render::drape::DrapeGround>,
+    kart: ResMut<'w, crate::kart_anywhere::KartAnywhere>,
+    courier: ResMut<'w, courier_view::CourierBridge>,
+    character: Res<'w, crate::characters::Character>,
     xp_entities: Query<'w, 's, Entity, With<XpEntity>>,
 }
 
@@ -789,6 +806,9 @@ impl<'w, 's> XpParams<'w, 's> {
             labels: &mut self.labels,
             alpha: self.fixed.overstep_fraction() as f64,
             drape: &mut self.drape,
+            kart: &mut self.kart,
+            courier: &mut self.courier,
+            character: *self.character,
         }
     }
 }
@@ -798,7 +818,7 @@ pub struct ExperimentsPlugin;
 impl Plugin for ExperimentsPlugin {
     fn build(&self, app: &mut App) {
         let start = std::env::var("JUMPMAN_EXPERIMENT").ok().and_then(|s| ExperimentId::parse(&s));
-        app.add_plugins((crowd::CrowdPlugin, clip::ClipPlugin, swarm_view::SwarmViewPlugin, lss_view::LssViewPlugin, relic_view::RelicViewPlugin, gate_view::GateViewPlugin, deck::DeckPlugin, deck_ui::DeckUiPlugin, halls_view::HallsViewPlugin, brawl_view::BrawlViewPlugin, party::PartyPlugin, kart_race_view::KartRaceUiPlugin, kart_split::KartSplitPlugin, kart_audio::KartAudioPlugin)).init_resource::<CameraOverride>()
+        app.add_plugins((crowd::CrowdPlugin, clip::ClipPlugin, swarm_view::SwarmViewPlugin, lss_view::LssViewPlugin, relic_view::RelicViewPlugin, gate_view::GateViewPlugin, deck::DeckPlugin, deck_ui::DeckUiPlugin, halls_view::HallsViewPlugin, brawl_view::BrawlViewPlugin, party::PartyPlugin, kart_race_view::KartRaceUiPlugin, kart_split::KartSplitPlugin, kart_audio::KartAudioPlugin, courier_view::CourierViewPlugin)).init_resource::<CameraOverride>()
             .init_resource::<StepControl>()
             .init_resource::<crate::render::drape::DrapeGround>()
             .init_resource::<GatedCharacter>()
@@ -1372,7 +1392,7 @@ mod fresh_start_tests {
         let games: Vec<_> = ExperimentId::in_category(Category::Game).collect();
         // The fun audits' ranking (MINIGAMES_FUN.md, MINIGAMES_FUN_2.md).
         // Gem Clash and Star Swarm head the list; the rest follow the ranking written up in MINIGAMES_FUN_2.md ("Menu order").
-        assert_eq!(games, vec![X::Brawl, X::Swarm, X::Gate, X::Deck, X::LastStar, X::Race, X::Runner, X::Party, X::Relic]);
+        assert_eq!(games, vec![X::Brawl, X::Swarm, X::Gate, X::Deck, X::LastStar, X::Race, X::Runner, X::Party, X::Relic, X::Courier]);
         let lab: Vec<_> = ExperimentId::in_category(Category::Experiment).collect();
         assert_eq!(lab, vec![X::God, X::Dimensions, X::Hundred, X::Shrink]);
         assert_eq!(games.len() + lab.len(), MENU_IDS.len());

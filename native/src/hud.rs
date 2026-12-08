@@ -204,7 +204,7 @@ pub fn mario_hud_hidden(character: crate::characters::Character, minimal: bool, 
 
 /// Whether a running mode wants the course HUDs (Mario's, Banjo's) off the screen because it draws its own.
 pub fn mode_hud_hidden(minimal: bool, experiment: Option<crate::experiments::ExperimentId>) -> bool {
-    minimal || matches!(experiment, Some(crate::experiments::ExperimentId::Kart | crate::experiments::ExperimentId::Deck))
+    minimal || matches!(experiment, Some(crate::experiments::ExperimentId::Kart | crate::experiments::ExperimentId::Deck | crate::experiments::ExperimentId::Courier))
 }
 
 #[allow(clippy::type_complexity)]

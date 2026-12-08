@@ -67,6 +67,18 @@ pub fn icon(id: ExperimentId) -> Fb {
             }
             f.rect(IRect::new(23, 14, 3, 3), gold);
         }
+        Courier => {
+            // A kart on a hill road heading for a green drop-off beam, a passenger riding behind.
+            f.poly(&[(0.0, 30.0), (0.0, 22.0), (20.0, 18.0), (48.0, 24.0), (48.0, 30.0)], rgb(0x3e8a3a));
+            f.rect(IRect::new(38, 2, 4, 22), with_alpha(rgb(0x7dff8a), 120));
+            f.ring(40.0, 24.0, 4.0, 1.0, rgb(0x7dff8a));
+            f.rect(IRect::new(8, 16, 18, 5), rgb(0xe83a2a));
+            f.rect(IRect::new(13, 12, 6, 4), rgb(0xf0e6d0));
+            f.disc(10.0, 13.0, 3.0, rgb(0xff6a5a));
+            f.rect(IRect::new(7, 20, 5, 5), dark);
+            f.rect(IRect::new(22, 20, 5, 5), dark);
+            f.disc(30.0, 8.0, 3.0, gold);
+        }
         Kart => {
             f.poly(&[(0.0, 30.0), (14.0, 12.0), (34.0, 12.0), (48.0, 30.0)], rgb(0x4a4a58));
             for i in 0..4 {

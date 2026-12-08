@@ -282,12 +282,13 @@ pub enum ExperimentId {
     Halls,
     Brawl,
     Party,
+    Courier,
 }
 
 impl ExperimentId {
     /// Every mode in `experiments::EXPERIMENT_IDS` order (it mirrors that list): the menu modes (games, then
     /// experiments), then the ones cut from the menus. Menus use [`ExperimentId::for_tab`], which skips the cut ones.
-    pub const ALL: [ExperimentId; 17] = [
+    pub const ALL: [ExperimentId; 18] = [
         ExperimentId::Brawl,
         ExperimentId::Swarm,
         ExperimentId::Gate,
@@ -297,6 +298,7 @@ impl ExperimentId {
         ExperimentId::Runner,
         ExperimentId::Party,
         ExperimentId::Relic,
+        ExperimentId::Courier,
         ExperimentId::God,
         ExperimentId::Dimensions,
         ExperimentId::Hundred,
@@ -327,6 +329,7 @@ impl ExperimentId {
             ExperimentId::Halls => "halls",
             ExperimentId::Brawl => "brawl",
             ExperimentId::Party => "party",
+            ExperimentId::Courier => "courier",
         }
     }
 
@@ -349,6 +352,7 @@ impl ExperimentId {
             ExperimentId::Halls => "The Painted Halls",
             ExperimentId::Brawl => "Gem Clash",
             ExperimentId::Party => "Sunstone Shindig",
+            ExperimentId::Courier => "Kart Courier",
         }
     }
 
@@ -370,6 +374,7 @@ impl ExperimentId {
             ExperimentId::Deck => "A deckbuilder roguelike: chain Mario moves for momentum, pick a route, and topple the Fuse King.",
             ExperimentId::Brawl => "Arena brawler: grab anything, snatch the three gems, go giant and be last one standing. Versus bots or the Gauntlet.",
             ExperimentId::Party => "A four-player board party on Bob-omb Battlefield: roll, race to the Keeper for Sunstones, and win physics mini-games on its real spots.",
+            ExperimentId::Courier => "Drive a kart taxi across Bob-omb Battlefield or the castle grounds: pick up passengers, beat their timers, jump the hills for style and chain deliveries before the shift clock runs out.",
             ExperimentId::Halls => "A metroidvania in Mario's moves: find wall kicks, ground pound and the power caps, open the gates, free the Heart.",
         }
     }
@@ -394,6 +399,7 @@ impl ExperimentId {
             ExperimentId::Halls => "A metroidvania in Mario's moves",
             ExperimentId::Brawl => "Arena brawler: grab gems and go giant",
             ExperimentId::Party => "Board party and mini-games on Bob-omb Battlefield",
+            ExperimentId::Courier => "Kart taxi: deliver passengers against the clock",
         }
     }
 

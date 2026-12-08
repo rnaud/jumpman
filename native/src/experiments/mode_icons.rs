@@ -31,6 +31,7 @@ pub fn color(id: ExperimentId) -> u32 {
         Runner => 0xe0a81c,
         Party => 0xd8459a,
         Relic => 0x8a5a2b,
+        Courier => 0x30c070,
         Kart => 0x2a48c8,
         God => 0x4a3a98,
         Dimensions => 0x18b4c8,
@@ -64,6 +65,8 @@ fn glyph(id: ExperimentId) -> ([&'static str; GLYPH], u32) {
         Party => ([".wwwwwwwwww.", "wwwwwwwwwwww", "wkkwwwwwwkkw", "wkkwwwwwwkkw", "wwwwwwwwwwww", "wwwwwkkwwwww", "wwwwwkkwwwww", "wwwwwwwwwwww", "wkkwwwwwwkkw", "wkkwwwwwwkkw", "wwwwwwwwwwww", ".wwwwwwwwww."], 0xffffff),
         // A skull.
         Relic => (["...######...", ".##########.", "############", "############", "##kkk##kkk##", "##kkk##kkk##", "###k####k###", ".#####k####.", "..########..", "..#k#k#k##..", "..########..", "............"], 0xf4ecd8),
+        // A parcel with a location pin over it: a delivery.
+        Courier => (["....rrrr....", "...rrwwrr...", "...rrwwrr...", "....rrrr....", ".....rr.....", "..bbbbbbbb..", ".bccccbccccb", ".bccccbccccb", ".bbbbbbbbbbb", ".bccccbccccb", ".bccccbccccb", ".bbbbbbbbbbb"], 0xffffff),
         // A kart from the side.
         Kart => (["............", ".....www....", ".....wwwk...", "....####....", "..#########.", ".###########", "#####ww#####", "############", ".kkk....kkk.", "kkwkk..kkwkk", ".kkk....kkk.", "............"], 0xe83a2a),
         // A storm cloud and its bolt.
