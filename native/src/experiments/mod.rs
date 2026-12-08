@@ -182,20 +182,21 @@ pub const EXPERIMENT_IDS: [ExperimentId; 17] = [
     ExperimentId::Runner,
     ExperimentId::Party,
     ExperimentId::Relic,
-    ExperimentId::Kart,
     // Experiments
     ExperimentId::God,
     ExperimentId::Dimensions,
     ExperimentId::Hundred,
     ExperimentId::Shrink,
-    // Hidden from the menus (cut by the fun audits; code, hooks and tests kept)
+    // Hidden from the menus (cut by the fun audits; code, hooks and tests kept). The kart is a port of another game,
+    // not a mode of this one: its physics, CPU drivers and split screen stay for the modes built on them.
+    ExperimentId::Kart,
     ExperimentId::Halls,
     ExperimentId::Diorama,
     ExperimentId::Planet,
 ];
 
 /// How many of [`EXPERIMENT_IDS`] (the leading ones) the menus list.
-pub const MENU_LEN: usize = 14;
+pub const MENU_LEN: usize = 13;
 
 /// The modes a player can pick, in menu order: [`EXPERIMENT_IDS`] without the hidden ones.
 pub const MENU_IDS: [ExperimentId; MENU_LEN] = {
@@ -1371,7 +1372,7 @@ mod fresh_start_tests {
         let games: Vec<_> = ExperimentId::in_category(Category::Game).collect();
         // The fun audits' ranking (MINIGAMES_FUN.md, MINIGAMES_FUN_2.md).
         // Gem Clash and Star Swarm head the list; the rest follow the ranking written up in MINIGAMES_FUN_2.md ("Menu order").
-        assert_eq!(games, vec![X::Brawl, X::Swarm, X::Gate, X::Deck, X::LastStar, X::Race, X::Runner, X::Party, X::Relic, X::Kart]);
+        assert_eq!(games, vec![X::Brawl, X::Swarm, X::Gate, X::Deck, X::LastStar, X::Race, X::Runner, X::Party, X::Relic]);
         let lab: Vec<_> = ExperimentId::in_category(Category::Experiment).collect();
         assert_eq!(lab, vec![X::God, X::Dimensions, X::Hundred, X::Shrink]);
         assert_eq!(games.len() + lab.len(), MENU_IDS.len());

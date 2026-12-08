@@ -349,9 +349,9 @@ mod tests {
     #[test]
     fn locked_tiles_draw_too() {
         let mut c = Ctx::from_registry(Character::Mario, [true; Character::COUNT], |_| true);
-        let kart = c.tiles[0].iter().position(|t| t.id == crate::shell::ExperimentId::Kart).unwrap();
+        let kart = c.tiles[0].iter().position(|t| t.id == crate::shell::ExperimentId::Relic).unwrap();
         c.tiles[0][kart].enabled = false;
-        c.tiles[0][kart].lock = Some("IMPORT MARIO KART 64");
+        c.tiles[0][kart].lock = Some("IMPORT ZELDA");
         let (_, hits) = draw(528, 240, Wing::Games, kart, &c);
         assert!(hits.0.iter().any(|(_, x)| *x == Hit::Tile(kart)));
         let (_, hits) = draw(240, 520, Wing::Games, kart, &c);

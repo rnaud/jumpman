@@ -297,11 +297,11 @@ impl ExperimentId {
         ExperimentId::Runner,
         ExperimentId::Party,
         ExperimentId::Relic,
-        ExperimentId::Kart,
         ExperimentId::God,
         ExperimentId::Dimensions,
         ExperimentId::Hundred,
         ExperimentId::Shrink,
+        ExperimentId::Kart,
         ExperimentId::Halls,
         ExperimentId::Diorama,
         ExperimentId::Planet,
@@ -1610,14 +1610,14 @@ mod tests {
         let games = ExperimentId::for_tab(Tab::Games);
         let lab = ExperimentId::for_tab(Tab::Experiments);
         assert_eq!(&games[..3], &[ExperimentId::Brawl, ExperimentId::Swarm, ExperimentId::Gate]);
-        for strong in [ExperimentId::Kart, ExperimentId::Swarm, ExperimentId::Deck, ExperimentId::Relic, ExperimentId::Gate] {
+        for strong in [ExperimentId::Swarm, ExperimentId::Deck, ExperimentId::Relic, ExperimentId::Gate] {
             assert!(games.contains(&strong), "{strong:?} is a game");
         }
         for demo in [ExperimentId::God, ExperimentId::Dimensions, ExperimentId::Shrink, ExperimentId::Hundred] {
             assert!(lab.contains(&demo) && !games.contains(&demo), "{demo:?} is an experiment");
         }
         // Cut by the fun audits: in no menu, but still known (hooks, tests, saved records).
-        for cut in [ExperimentId::Planet, ExperimentId::Diorama, ExperimentId::Halls] {
+        for cut in [ExperimentId::Planet, ExperimentId::Diorama, ExperimentId::Halls, ExperimentId::Kart] {
             assert!(!cut.listed() && !lab.contains(&cut) && !games.contains(&cut), "{cut:?} is hidden");
             assert_eq!(ExperimentId::from_id(cut.id()), Some(cut));
         }

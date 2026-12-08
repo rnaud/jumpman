@@ -176,7 +176,7 @@ pub fn rebuild_screen(
     let paused = *state == AppState::Paused;
     let mut root = commands.spawn((ScreenRoot, ShellRoot, GlobalZIndex(50), Node { align_items: AlignItems::Center, justify_content: JustifyContent::Center, ..full() }));
     let pause_items = match (&dock, &touch, experiment) {
-        (Some(d), Some(t), Some(_)) => crate::experiments::dock::pause_menu_items(&d.items, t.visible).into_iter().map(|i| (i.label.clone(), i.key, i.selected)).collect(),
+        (Some(d), Some(_), Some(_)) => crate::experiments::dock::pause_menu_items(&d.items, true).into_iter().map(|i| (i.label.clone(), i.key, i.selected)).collect(),
         _ => Vec::new(),
     };
     let ctx = HubCtx { pause: screen != Screen::Title, pause_items, character, experiment, pad: !pads.is_empty(), tab: hub_tab, content: content.as_deref().cloned().unwrap_or_default(), pop };

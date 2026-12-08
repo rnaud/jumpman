@@ -226,10 +226,12 @@ fn update_hud(
     character: Res<crate::characters::Character>,
 ) {
     let minimal = mario_hud_hidden(*character, minimal.0, experiment.id);
-    if minimal != *was_minimal {
-        *was_minimal = minimal;
+    // Lives, coins and stars mean nothing inside a mode (it keeps its own score): only the power meter stays.
+    let counters_hidden = minimal || experiment.id.is_some();
+    if counters_hidden != *was_minimal {
+        *was_minimal = counters_hidden;
         for mut v in &mut chrome {
-            *v = if minimal { Visibility::Hidden } else { Visibility::Inherited };
+            *v = if counters_hidden { Visibility::Hidden } else { Visibility::Inherited };
         }
     }
     let m = &sim.mario;

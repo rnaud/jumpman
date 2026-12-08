@@ -394,8 +394,11 @@ pub fn rebuild_dock(
     let Some(ui) = ui else { return };
     let ui = ui.hud(); // the dock is an in-game heads-up bar: pre-v3 look
     let pad = last.is_some_and(|l| l.gamepad());
-    // A gamepad sees every chip (the touch layout moves some into the pause menu), with a cursor, and without key hints.
+    // A gamepad sees every chip, with a cursor, and without key hints. Touch and keyboard both show only the essential
+    // play controls: options, camera toggles and resets live in the pause menu (their keys still work), so a mode reads
+    // as a game and not as a control panel.
     let touch_layout = touch.visible && !pad;
+    let compact = !pad;
     let state = (touch_layout, pad, pad_dock.open, if pad { pad_dock.cursor } else { 0 });
     if *last_touch != state {
         *last_touch = state;
@@ -408,7 +411,7 @@ pub fn rebuild_dock(
     let (height, font) = if touch_layout { (44.0, 15.0) } else { (34.0, 14.0) };
     dock.dirty = false;
     commands.entity(*root).despawn_related::<Children>();
-    let items: Vec<DockItem> = on_screen(&dock.items, touch_layout).into_iter().cloned().collect();
+    let items: Vec<DockItem> = on_screen(&dock.items, compact).into_iter().cloned().collect();
     let cursor = (pad && pad_dock.open).then_some(pad_dock.cursor.min(items.len().saturating_sub(1)));
     if items.is_empty() {
         return;
