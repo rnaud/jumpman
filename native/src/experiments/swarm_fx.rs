@@ -24,14 +24,31 @@ fn gem_look(look: u8) -> (u32, [f32; 3], f32) {
         0 => (0, [1.0, 0.85, 0.1], 40.0),
         1 => (0, [0.3, 0.65, 1.0], 44.0),
         2 => (0, [1.0, 0.3, 0.3], 48.0),
-        3 => (1, [1.0, 0.45, 0.65], 56.0),
+        3 => (1, [1.0, 0.45, 0.65], 44.0),
         4 => (2, [1.0, 0.72, 0.15], 70.0),
-        5 => (3, [0.35, 0.95, 1.0], 52.0),
-        _ => (4, [0.95, 0.25, 0.1], 52.0),
+        5 => (3, [0.35, 0.95, 1.0], 44.0),
+        _ => (4, [0.95, 0.25, 0.1], 44.0),
     }
 }
 
 const POPS: usize = 28;
+/// Pickup sparkles alive at once (a magnet sweep collects dozens of gems: the extra ones go unmarked).
+const SPARKLES: usize = 24;
+/// A pickup taken closer than this to the player (world units) sparkles; one that just went out of draw range does not.
+const SPARKLE_RANGE: f32 = 3.0;
+
+/// An XP gem (tiers 0..=2) is drawn as a lit crystal; the other pickups stay sprites.
+fn is_crystal(look: u8) -> bool {
+    look <= 2
+}
+
+/// A shot's trail: (half width, length) in world units for a bolt of drawn scale `scale` (1 = a 42-unit bolt). The tip is
+/// as wide as the ribbon and round (`pat_trail`); the tail behind it is about one and a half tips long.
+fn trail_size(scale: f32) -> (f32, f32) {
+    // Capped: a big Area/Power-Tome fireball keeps a small tip (the hit is the same; a wide tip hid the hero).
+    let half = (42.0 * scale * 0.45).min(24.0) * SCALE;
+    (half, half * 5.0)
+}
 
 /// How many of the player's own ring-list effects (novas, quakes, slashes, blasts, frost, ground zones) can be on screen at
 /// full strength; past it they all dim together so a late build does not white out the hero and the foes. The swarm's
@@ -55,7 +72,6 @@ enum Shape {
     Ring,
     Disc,
     Sector,
-    Sprite,
 }
 
 /// How a ring-list kind is drawn.
@@ -71,25 +87,35 @@ struct Look {
 fn ring_look(kind: u8) -> Look {
     let l = |pattern, variant, color, additive, shape| Look { pattern, variant, color, additive, shape };
     match kind {
-        1 => l(pat::RING, 0, [0.5, 0.95, 1.0], true, Shape::Ring),
-        2 => l(pat::RING, 1, [1.0, 0.65, 0.2], true, Shape::Ring),
-        4 => l(pat::RING, 2, [1.0, 0.95, 0.45], true, Shape::Ring),
-        5 => l(pat::RING, 4, [0.95, 0.97, 1.0], true, Shape::Ring),
-        6 => l(pat::BURST, 0, [1.0, 0.5, 0.15], true, Shape::Sprite),
+        // The player's rings and zones: a bright edge over a faint inside (`pat::SOFT`), so the foes and the ground stay
+        // readable under them. The swarm's meteor warning keeps its solid danger band.
+        1 => l(pat::RING, pat::SOFT, [0.5, 0.95, 1.0], true, Shape::Ring),
+        2 => l(pat::RING, 1 + pat::SOFT, [1.0, 0.65, 0.2], true, Shape::Ring),
+        4 => l(pat::RING, 2 + pat::SOFT, [1.0, 0.95, 0.45], true, Shape::Ring),
+        5 => l(pat::RING, 4 + pat::SOFT, [0.95, 0.97, 1.0], true, Shape::Ring),
+        // An explosion: a flash, a thin ring and a few sparks instead of a cloud.
+        6 => l(pat::BLAST, 0, [1.0, 0.6, 0.2], true, Shape::Disc),
         7 => l(pat::SLASH, 0, [0.42, 0.78, 1.0], true, Shape::Sector),
-        8 => l(pat::RING, 3, [0.55, 0.85, 1.0], true, Shape::Ring),
+        8 => l(pat::RING, 3 + pat::SOFT, [0.55, 0.85, 1.0], true, Shape::Ring),
         9 => l(pat::RING, 2, [1.0, 0.2, 0.12], true, Shape::Ring),
-        10 => l(pat::ZONE, 0, [1.0, 0.42, 0.1], true, Shape::Disc),
-        11 => l(pat::ZONE, 1, [0.45, 0.9, 0.25], false, Shape::Disc),
-        12 => l(pat::ZONE, 2, [0.5, 0.2, 0.85], false, Shape::Disc),
-        _ => l(pat::RING, 0, [1.0, 0.5, 0.8], true, Shape::Ring),
+        10 => l(pat::ZONE, pat::SOFT, [1.0, 0.42, 0.1], true, Shape::Disc),
+        11 => l(pat::ZONE, 1 + pat::SOFT, [0.45, 0.9, 0.25], false, Shape::Disc),
+        12 => l(pat::ZONE, 2 + pat::SOFT, [0.5, 0.2, 0.85], false, Shape::Disc),
+        _ => l(pat::RING, pat::SOFT, [1.0, 0.5, 0.8], true, Shape::Ring),
     }
 }
 
 fn ring_material(look: &Look, slot: usize) -> N64Fx {
     let c = look.color;
-    let mount = if look.shape == Shape::Sprite { Mount::Sprite } else { Mount::Mesh };
-    N64Fx::new(look.pattern, Color::srgb(c[0], c[1], c[2]), look.additive).mount(mount).snap(3.0).variant(look.variant).seed(slot as f32 * 0.173 % 1.0)
+    N64Fx::new(look.pattern, Color::srgb(c[0], c[1], c[2]), look.additive).mount(Mount::Mesh).snap(3.0).variant(look.variant).seed(slot as f32 * 0.173 % 1.0)
+}
+
+#[derive(Clone, Copy, Default)]
+struct Sparkle {
+    on: bool,
+    born: f32,
+    pos: Vec3,
+    color: [f32; 3],
 }
 
 #[derive(Clone, Copy, Default)]
@@ -127,6 +153,20 @@ pub struct SwarmFx {
     prev_chests: u32,
     /// The bolt materials' current crowd dimming.
     bolt_dim: f32,
+    /// Each bolt slot's last position and heading (a trail points back along it).
+    bolt_prev: Vec<(u8, Vec3, Vec3)>,
+    /// XP crystals, their ground shadows and halos (all tagged, one material each).
+    crystal: Handle<N64Fx>,
+    shadow: Handle<N64Fx>,
+    glow: Handle<N64Fx>,
+    /// Per gem slot: its shadow and halo entities (spawned the first time the slot is used).
+    gem_extra: Vec<Option<(Entity, Entity)>>,
+    /// Per gem slot: what it showed last frame (kind, position, look), to sparkle the ones the player picks up.
+    prev_gem: Vec<(u8, Vec3, u8)>,
+    sparkles: Vec<Entity>,
+    sparkle_state: [Sparkle; SPARKLES],
+    /// The set of pickups picked up: one tagged star material.
+    sparkle: Handle<N64Fx>,
 }
 
 /// Forget the handles once the mode is left (the entities go with the experiment).
@@ -137,6 +177,11 @@ pub fn reset(mut fx: ResMut<SwarmFx>) {
 }
 
 impl SwarmFx {
+    fn spawn_sparkle(&mut self, now: f32, pos: Vec3, color: [f32; 3]) {
+        if let Some(i) = self.sparkle_state.iter().position(|p| !p.on) {
+            self.sparkle_state[i] = Sparkle { on: true, born: now, pos, color };
+        }
+    }
     fn spawn_pop(&mut self, now: f32, pos: Vec3, size: f32, life: f32, color: [f32; 3]) {
         if let Some(i) = self.pop_state.iter().position(|p| !p.on) {
             self.pop_state[i] = Pop { on: true, born: now, life, pos, size, color };
@@ -146,12 +191,20 @@ impl SwarmFx {
 
 fn build(fx: &mut SwarmFx, commands: &mut Commands, mats: &mut Assets<N64Fx>, meshes: &N64Meshes, bridge: &SwarmBridge) {
     let c = |r, g, b| Color::srgb(r, g, b);
+    // Shots: a small hot tip with a short thin tail (star shot, fireball, missile, sword beam).
     fx.bolt = vec![
-        mats.add(N64Fx::new(pat::STAR, c(1.0, 0.92, 0.35), true).mount(Mount::Sprite).snap(2.0).spin(3.0)),
-        mats.add(N64Fx::new(pat::BURST, c(1.0, 0.5, 0.1), true).mount(Mount::Sprite).snap(2.0).variant(1)),
-        mats.add(N64Fx::new(pat::BURST, c(1.0, 0.3, 0.3), true).mount(Mount::Sprite).snap(2.0).variant(2)),
-        mats.add(N64Fx::new(pat::STAR, c(0.6, 0.95, 1.0), true).mount(Mount::Sprite).snap(2.0).spin(0.0)),
+        mats.add(N64Fx::new(pat::TRAIL, c(1.0, 0.9, 0.3), true).mount(Mount::Ribbon).snap(2.0)),
+        mats.add(N64Fx::new(pat::TRAIL, c(1.0, 0.5, 0.12), true).mount(Mount::Ribbon).snap(2.0).variant(1).seed(0.4)),
+        mats.add(N64Fx::new(pat::TRAIL, c(1.0, 0.32, 0.3), true).mount(Mount::Ribbon).snap(2.0)),
+        mats.add(N64Fx::new(pat::TRAIL, c(0.55, 0.95, 1.0), true).mount(Mount::Ribbon).snap(2.0)),
     ];
+    fx.bolt_prev = vec![(0, Vec3::ZERO, Vec3::Z); bridge.bolts.len()];
+    fx.crystal = mats.add(N64Fx::new(pat::GEM, Color::WHITE, false).snap(2.0).tagged());
+    fx.shadow = mats.add(N64Fx::new(pat::SHADOW, Color::WHITE, false).tagged());
+    fx.glow = mats.add(N64Fx::new(pat::GLOW, Color::WHITE, true).mount(Mount::Sprite).snap(2.0).tagged());
+    fx.sparkle = mats.add(N64Fx::new(pat::STAR, Color::WHITE, true).mount(Mount::Sprite).snap(2.0).spin(5.0).tagged());
+    fx.gem_extra = vec![None; bridge.gems.len()];
+    fx.prev_gem = vec![(0, Vec3::ZERO, 0); bridge.gems.len()];
     fx.orb = mats.add(N64Fx::new(pat::ORB, c(0.85, 0.35, 1.0), false).mount(Mount::Sprite).snap(2.0));
     fx.orbit = mats.add(N64Fx::new(pat::BLADE, c(0.45, 0.95, 1.0), true).mount(Mount::Sprite).snap(2.0).spin(7.0));
     fx.boom = mats.add(N64Fx::new(pat::BOOM, c(0.55, 1.0, 0.8), true).mount(Mount::Sprite).snap(2.0));
@@ -171,8 +224,15 @@ fn build(fx: &mut SwarmFx, commands: &mut Commands, mats: &mut Assets<N64Fx>, me
         .collect();
     fx.pops = (0..POPS)
         .map(|i| {
-            let m = mats.add(N64Fx::new(pat::POP, c(1.0, 0.95, 0.6), true).mount(Mount::Sprite).snap(2.0).seed(i as f32 * 0.137 % 1.0));
+            let m = mats.add(N64Fx::new(pat::POP, c(1.0, 0.95, 0.6), true).mount(Mount::Sprite).snap(2.0).variant(1).seed(i as f32 * 0.137 % 1.0));
             (hidden(commands, &meshes.quad, &m), m)
+        })
+        .collect();
+    fx.sparkles = (0..SPARKLES)
+        .map(|i| {
+            let e = hidden(commands, &meshes.quad, &fx.sparkle);
+            commands.entity(e).insert(MeshTag::new(n64::pack_tag([1.0; 3], 0.0, 0.0, 0, i as f32 * 0.29)));
+            e
         })
         .collect();
     fx.prev_kind = vec![0; bridge.enemies.len()];
@@ -198,6 +258,20 @@ fn adopt(commands: &mut Commands, e: Entity, mesh: Option<&Handle<Mesh>>, mat: &
     }
     if let Some(h) = new_mesh {
         ec.insert(Mesh3d(h.clone()));
+    }
+}
+
+/// Set an entity's `MeshTag` (only when it changed; inserted the first time).
+fn set_tag(commands: &mut Commands, tags: &mut Query<&mut MeshTag>, e: Entity, tag: u32) {
+    match tags.get_mut(e) {
+        Ok(mut t) => {
+            if t.value != tag {
+                t.value = tag;
+            }
+        }
+        Err(_) => {
+            commands.entity(e).insert(MeshTag::new(tag));
+        }
     }
 }
 
@@ -239,14 +313,26 @@ pub fn style(
     let fx = &mut *fx;
     let now = time.elapsed_secs();
 
-    // Bolts: star shot, fireball, missile, sword beam as sprites (a little larger than the hit, dimmer when there are many).
+    // Bolts: star shot, fireball, missile, sword beam as a hot tip on a short tail pointing back the way it came (dimmer
+    // when there are many).
     for (i, slot) in pools.bolt.iter().enumerate() {
         let Some((e, which)) = *slot else { continue };
-        adopt(&mut commands, e, Some(&meshes.quad), &fx.bolt[which as usize], &look);
-        if bridge.bolts[i].kind != 0 {
-            if let Ok((mut tf, _)) = tfs.get_mut(e) {
-                tf.scale *= 42.0 * SCALE * if which == 1 { 1.5 } else { 1.6 };
-            }
+        adopt(&mut commands, e, Some(&meshes.ribbon), &fx.bolt[which as usize], &look);
+        let item = bridge.bolts[i];
+        let (pk, ppos, pdir) = fx.bolt_prev[i];
+        if item.kind == 0 {
+            fx.bolt_prev[i].0 = 0;
+            continue;
+        }
+        let step = Vec3::new(item.pos.x - ppos.x, 0.0, item.pos.z - ppos.z);
+        // A fresh shot has no past yet: it keeps the slot's last heading for its first frame.
+        let dir = if pk == item.kind && step.length_squared() > 1e-6 { step.normalize() } else { pdir };
+        fx.bolt_prev[i] = (item.kind, item.pos, dir);
+        if let Ok((mut tf, _)) = tfs.get_mut(e) {
+            let (half, len) = trail_size(tf.scale.x);
+            tf.rotation = Quat::from_rotation_arc(Vec3::Z, dir);
+            tf.scale = Vec3::new(half, 1.0, len);
+            tf.translation = item.pos - dir * len * 0.3;
         }
     }
     let live_bolts = bridge.bolts.iter().filter(|b| b.kind != 0).count();
@@ -266,7 +352,8 @@ pub fn style(
         adopt(&mut commands, e, Some(&meshes.quad), &fx.orb, &look);
         if bridge.orbs[i].kind != 0 {
             if let Ok((mut tf, _)) = tfs.get_mut(e) {
-                tf.scale *= 38.0 * SCALE * 1.9;
+                // A foe's shot: still the darkest thing on screen, but no wider than a Goomba.
+                tf.scale *= 38.0 * SCALE * 1.05;
             }
         }
     }
@@ -288,29 +375,91 @@ pub fn style(
             }
         }
     }
-    // Pickups: 16-texel sprites that turn like the console's (gem tiers, heart, chest, magnet coin, bomb ball).
+    // Pickups: XP gems are small lit crystals turning over a ground shadow in a faint halo; hearts, chests, magnets and
+    // bombs are 16-texel sprites that turn like the console's. A gem the player picks up leaves a sparkle.
+    let me = bridge.marker.pos;
     for (i, slot) in pools.gem.iter().enumerate() {
         let Some((e, _)) = *slot else { continue };
         let item = bridge.gems[i];
-        adopt(&mut commands, e, Some(&meshes.quad), &fx.icon, &look);
+        let look_id = item.aux as u8;
+        let (prev_kind, prev_pos, prev_look) = fx.prev_gem[i];
+        if prev_kind != 0 && item.kind == 0 && prev_pos.distance_squared(me) < SPARKLE_RANGE * SPARKLE_RANGE {
+            fx.spawn_sparkle(now, prev_pos, gem_look(prev_look).1);
+        }
+        fx.prev_gem[i] = (item.kind, item.pos, look_id);
+        let crystal = item.kind != 0 && is_crystal(look_id);
+        let extra = *fx.gem_extra[i].get_or_insert_with(|| {
+            let sh = commands.spawn((XpEntity, Mesh3d(meshes.quad.clone()), MeshMaterial3d(fx.shadow.clone()), MeshTag::new(0), Transform::default(), Visibility::Hidden, bevy::light::NotShadowCaster)).id();
+            let gl = commands.spawn((XpEntity, Mesh3d(meshes.quad.clone()), MeshMaterial3d(fx.glow.clone()), MeshTag::new(0), Transform::default(), Visibility::Hidden, bevy::light::NotShadowCaster)).id();
+            (sh, gl)
+        });
+        let want = if item.kind != 0 { Visibility::Inherited } else { Visibility::Hidden };
+        let want_glow = if crystal { Visibility::Inherited } else { Visibility::Hidden };
         if item.kind == 0 {
-            continue;
-        }
-        let (variant, color, radius) = gem_look(item.aux as u8);
-        if let Ok((mut tf, _)) = tfs.get_mut(e) {
-            tf.scale *= radius * SCALE;
-        }
-        let tag = n64::pack_tag(color, 1.0, 0.0, variant, i as f32 * 0.137);
-        match tags.get_mut(e) {
-            Ok(mut t) => {
-                if t.value != tag {
-                    t.value = tag;
+            for x in [extra.0, extra.1] {
+                if let Ok((_, mut v)) = tfs.get_mut(x) {
+                    if *v != Visibility::Hidden {
+                        *v = Visibility::Hidden;
+                    }
                 }
             }
-            Err(_) => {
-                commands.entity(e).insert(MeshTag::new(tag));
+            continue;
+        }
+        let (variant, color, radius) = gem_look(look_id);
+        let half = if crystal { super::swarm::GEM_CRYSTAL_HALF } else { radius };
+        adopt(&mut commands, e, Some(if crystal { &meshes.crystal } else { &meshes.quad }), if crystal { &fx.crystal } else { &fx.icon }, &look);
+        let mut size = 0.0;
+        if let Ok((mut tf, _)) = tfs.get_mut(e) {
+            tf.scale *= half * SCALE;
+            size = tf.scale.y;
+            if crystal {
+                tf.rotation = Quat::from_rotation_y(bridge.time * 2.4 + i as f32 * 0.7) * Quat::from_rotation_z(0.18);
             }
         }
+        let tag = n64::pack_tag(color, 1.0, 0.0, variant, i as f32 * 0.137);
+        set_tag(&mut commands, &mut tags, e, tag);
+        // The shadow lies on the floor under it (`yaw` carries the floor height), smaller as the gem bobs higher.
+        if let Ok((mut tf, mut v)) = tfs.get_mut(extra.0) {
+            if *v != want {
+                *v = want;
+            }
+            let hover = (item.pos.y - size - item.yaw).max(0.0);
+            let r = size * if crystal { 0.85 } else { 0.7 } / (1.0 + hover * 2.0);
+            tf.translation = Vec3::new(item.pos.x, item.yaw + 0.03, item.pos.z);
+            tf.rotation = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+            tf.scale = Vec3::new(r, r, 1.0);
+        }
+        set_tag(&mut commands, &mut tags, extra.0, n64::pack_tag([0.0; 3], 1.0, 0.0, 0, 0.0));
+        if let Ok((mut tf, mut v)) = tfs.get_mut(extra.1) {
+            if *v != want_glow {
+                *v = want_glow;
+            }
+            tf.translation = item.pos;
+            tf.rotation = Quat::IDENTITY;
+            tf.scale = Vec3::splat(size * 2.0);
+        }
+        if crystal {
+            set_tag(&mut commands, &mut tags, extra.1, n64::pack_tag(color, 0.5, 0.0, 0, i as f32 * 0.137));
+        }
+    }
+    // Pickup sparkles: a small star in the gem's colour that pops and shrinks where it was taken.
+    for (i, sp) in fx.sparkle_state.iter_mut().enumerate() {
+        let e = fx.sparkles[i];
+        let Ok((mut tf, mut v)) = tfs.get_mut(e) else { continue };
+        let k = (now - sp.born) / 0.32;
+        if !sp.on || k >= 1.0 {
+            sp.on = false;
+            if *v != Visibility::Hidden {
+                *v = Visibility::Hidden;
+            }
+            continue;
+        }
+        if *v != Visibility::Inherited {
+            *v = Visibility::Inherited;
+        }
+        tf.translation = sp.pos + Vec3::Y * (0.25 + k * 0.35);
+        tf.scale = Vec3::splat(0.42 * (1.0 + 0.4 * (1.0 - k)));
+        set_tag(&mut commands, &mut tags, e, n64::pack_tag(sp.color, 1.0 - k * k, k, 0, i as f32 * 0.29));
     }
     if let Some(e) = pools.marker {
         adopt(&mut commands, e, Some(&meshes.ring), &fx.marker, &look);
@@ -351,7 +500,6 @@ pub fn style(
             Shape::Ring => &meshes.ring,
             Shape::Disc => &meshes.disc,
             Shape::Sector => &meshes.sector,
-            Shape::Sprite => &meshes.quad,
         };
         adopt(&mut commands, *e, Some(mesh), &fx.ring[i], &look);
         let k = 1.0 - item.aux;
@@ -363,20 +511,12 @@ pub fn style(
             7 => (item.aux * 1.2).min(0.7),
             // A big-clear flash is a cue, not a wall of light.
             3 => (item.aux * 0.9).min(0.6),
-            // A blast fades from its first frame (it used to hold full strength for most of its life).
-            6 => item.aux.min(0.85),
+            // A blast's flash is brief by itself; the ring and sparks fade out behind it.
+            6 => (0.35 + item.aux * 0.65).min(0.9),
             9 => (item.aux * 1.4).min(1.0),
             _ => (item.aux * 1.4).min(1.0),
         } * if own_effect(kind) { own_dim } else { 1.0 };
         touch(&mut mats, &fx.ring[i], lk.color, k, intensity);
-        // A blast is a sprite standing on its spot: drawn at about two thirds of the area it hits (at full size a level-six
-        // fireball stood taller than a King and a few of them hid the hero).
-        if lk.shape == Shape::Sprite {
-            if let Ok((mut tf, _)) = tfs.get_mut(*e) {
-                tf.scale *= 0.7;
-                tf.translation.y += tf.scale.y * 0.4;
-            }
-        }
         // A strike's lightning: a bolt from the sky onto the footprint.
         if kind == 4 && i < RING_SLOTS {
             let (se, sm) = (fx.bolts[i].0, fx.bolts[i].1.clone());
@@ -401,14 +541,13 @@ pub fn style(
     }
 
     // Kill pops: a foe slot that goes empty near the player. Level-up and chest bursts.
-    let me = bridge.marker.pos;
     for (i, item) in bridge.enemies.iter().enumerate() {
         if i >= fx.prev_kind.len() {
             break;
         }
         if fx.prev_kind[i] != 0 && item.kind == 0 && fx.prev_pos[i].distance_squared(me) < 14.0 * 14.0 {
             let p = fx.prev_pos[i];
-            fx.spawn_pop(now, p + Vec3::Y * 0.5, 0.9, 0.38, [1.0, 0.9, 0.55]);
+            fx.spawn_pop(now, p + Vec3::Y * 0.5, 0.55, 0.26, [1.0, 0.95, 0.8]);
         }
         fx.prev_kind[i] = item.kind;
         if item.kind != 0 {
@@ -418,11 +557,11 @@ pub fn style(
     let (level, chests) = (bridge.hud.level, bridge.hud.chests);
     if bridge.marker.kind != 0 {
         if level > fx.prev_level && fx.prev_level > 0 {
-            fx.spawn_pop(now, me + Vec3::Y * 1.0, 3.2, 0.8, [1.0, 0.9, 0.3]);
-            fx.spawn_pop(now, me + Vec3::Y * 1.0, 2.0, 0.6, [0.5, 1.0, 1.0]);
+            fx.spawn_pop(now, me + Vec3::Y * 1.0, 2.4, 0.7, [1.0, 0.9, 0.3]);
+            fx.spawn_pop(now, me + Vec3::Y * 1.0, 1.5, 0.5, [0.5, 1.0, 1.0]);
         }
         if chests > fx.prev_chests {
-            fx.spawn_pop(now, me + Vec3::Y * 1.0, 2.6, 0.7, [1.0, 0.78, 0.2]);
+            fx.spawn_pop(now, me + Vec3::Y * 1.0, 2.0, 0.6, [1.0, 0.78, 0.2]);
         }
         fx.prev_level = level;
         fx.prev_chests = chests;
@@ -482,11 +621,23 @@ mod tests {
     /// half size) stays above the floor: `gem_half` covers it, so a pickup never dips into the ground.
     #[test]
     fn pickup_sprites_stand_on_the_floor() {
+        // An XP crystal's mesh spans y -1..1 of its half height, which is `gem_half` itself.
+        assert!(n64::crystal().attribute(Mesh::ATTRIBUTE_POSITION).and_then(|a| a.as_float3()).unwrap().iter().all(|p| p[1] >= -1.0));
         for look in 0..=6u8 {
+            if is_crystal(look) {
+                assert_eq!(super::super::swarm::gem_half(look), super::super::swarm::GEM_CRYSTAL_HALF);
+                continue;
+            }
             let (variant, _, r) = gem_look(look);
             let low = [0.78f32, 0.57, 0.62, 0.85, 0.85][variant as usize] * r;
             assert!(super::super::swarm::gem_half(look) >= low - 0.5, "look {look}: the icon reaches {low:.1} below its centre");
         }
+    }
+
+    #[test]
+    fn a_trail_is_longer_than_its_tip() {
+        let (half, len) = trail_size(1.0);
+        assert!(len > half * 4.0 && half > 0.0);
     }
 
     #[test]

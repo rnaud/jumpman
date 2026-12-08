@@ -39,6 +39,18 @@ pub mod pat {
     pub const ICON: f32 = 13.0;
     /// Glowing 3D shells: 0 energy, 1 shield bubble, 2 flame, 3 storm wall.
     pub const SHELL: f32 = 14.0;
+    /// A lit low-poly crystal (a mesh with normals): facet tones, a turning glint, a light rim.
+    pub const GEM: f32 = 15.0;
+    /// A shot along a ribbon: a small hot tip and a short thin tail. 0 thin, 1 flickering (fireball).
+    pub const TRAIL: f32 = 16.0;
+    /// An explosion cue: a short flash, a thin ring and a few sparks.
+    pub const BLAST: f32 = 17.0;
+    /// A dithered dark spot on the ground.
+    pub const SHADOW: f32 = 18.0;
+    /// A faint halo with twinkles.
+    pub const GLOW: f32 = 19.0;
+    /// Added to a RING or ZONE variant: a bright edge over a faint inside.
+    pub const SOFT: u32 = 8;
 }
 
 /// Per-entity effect state for a "tagged" material ([`N64Fx::tagged`]), packed into the entity's
@@ -234,6 +246,42 @@ pub struct N64Meshes {
     pub sphere: Handle<Mesh>,
     /// A 6-sided pillar, radius 1, height 1.
     pub pillar: Handle<Mesh>,
+    /// A cut crystal with flat facets, y -1..1 (see [`crystal`]).
+    pub crystal: Handle<Mesh>,
+}
+
+/// A cut crystal: a six-sided bipyramid, girdle at y 0.2 (radius 0.62), crown tip at y 1, a longer pavilion down to
+/// y -1. Every facet carries its own flat normal (a 36-vertex list), so it turns in hard tones as the console's would.
+pub fn crystal() -> Mesh {
+    use bevy::asset::RenderAssetUsages;
+    use bevy::mesh::PrimitiveTopology;
+    let top = Vec3::new(0.0, 1.0, 0.0);
+    let bottom = Vec3::new(0.0, -1.0, 0.0);
+    let ring = |i: usize| {
+        let a = i as f32 / 6.0 * std::f32::consts::TAU;
+        Vec3::new(a.cos() * 0.62, 0.2, a.sin() * 0.62)
+    };
+    let (mut pos, mut nrm) = (Vec::new(), Vec::new());
+    let mut tri = |a: Vec3, b: Vec3, c: Vec3| {
+        let mut n = (b - a).cross(c - a).normalize();
+        let (b, c) = if n.dot(a + b + c) < 0.0 {
+            n = -n;
+            (c, b)
+        } else {
+            (b, c)
+        };
+        for v in [a, b, c] {
+            pos.push(v.to_array());
+            nrm.push(n.to_array());
+        }
+    };
+    for i in 0..6 {
+        let (a, b) = (ring(i), ring((i + 1) % 6));
+        tri(top, a, b);
+        tri(bottom, b, a);
+    }
+    let uv = vec![[0.5f32, 0.5]; pos.len()];
+    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default()).with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos).with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, nrm).with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
 }
 
 impl FromWorld for N64Meshes {
@@ -247,6 +295,7 @@ impl FromWorld for N64Meshes {
             sector: meshes.add(CircularSector::new(1.0, 1.15).mesh().resolution(8)),
             sphere: meshes.add(Sphere::new(1.0).mesh().ico(1).unwrap()),
             pillar: meshes.add(Cylinder::new(1.0, 1.0).mesh().resolution(6)),
+            crystal: meshes.add(crystal()),
         }
     }
 }

@@ -96,6 +96,9 @@ struct FxOut {
     @location(4) tagk: vec4<f32>,
     // The mesh's vertex colour (white without one): multiplies the tint and alpha (gradient walls, fading tubes).
     @location(5) vcol: vec4<f32>,
+    // World normal and position (lit 3D pickups).
+    @location(6) wn: vec3<f32>,
+    @location(7) wp: vec3<f32>,
 }
 
 // Tag layout (`fx::n64::pack_tag`): r5 g5 b5 (sRGB) | intensity 5 | progress 5 | variant 3 | seed 4.
@@ -160,8 +163,12 @@ fn vertex(vertex_no_morph: Vertex) -> FxOut {
         clip = vec4<f32>(ndc * clip.w, clip.z, clip.w);
     }
     var facing = 1.0;
+    out.wn = vec3<f32>(0.0, 1.0, 0.0);
 @if(VERTEX_NORMALS)
-    facing = abs(dot(normalize(mesh_functions::mesh_normal_local_to_world(v.normal, vertex_no_morph.instance_index)), normalize(view.world_position - wp)));
+    out.wn = normalize(mesh_functions::mesh_normal_local_to_world(v.normal, vertex_no_morph.instance_index));
+@if(VERTEX_NORMALS)
+    facing = abs(dot(out.wn, normalize(view.world_position - wp)));
+    out.wp = wp;
     out.position = clip;
     out.facing = facing;
     out.lp = lp;
@@ -180,7 +187,10 @@ fn vertex(vertex_no_morph: Vertex) -> FxOut {
 // ----------------------------------------------------------------------------------------------------------------
 
 // Rings: a hard-edged band whose outer edge is notched; its hot front is the outer rim.
-fn pat_ring(p: vec2<f32>, k: f32, seed: f32, variant: i32, base: vec3<f32>, t: f32, fr: f32) -> vec4<f32> {
+fn pat_ring(p: vec2<f32>, k: f32, seed: f32, variant_in: i32, base: vec3<f32>, t: f32, fr: f32) -> vec4<f32> {
+    // Variants 8 and up: the same ring with a bright outer edge over a faint band (Star Swarm's clear look).
+    let soft = variant_in >= 8;
+    let variant = select(variant_in, variant_in - 8, soft);
     let r = length(p);
     let u = clamp((r - 0.78) / 0.22, 0.0, 1.0);
     let seg = atan2(p.y, p.x) / TAU + 0.5;
@@ -212,6 +222,12 @@ fn pat_ring(p: vec2<f32>, k: f32, seed: f32, variant: i32, base: vec3<f32>, t: f
     var h = u / max(tooth, 0.05);
     if (variant == 4) {
         h = 0.5 + 0.5 * h;
+    }
+    if (soft) {
+        if (h > 0.66) {
+            return vec4<f32>(mix(base, vec3<f32>(1.0), select(0.15, 0.6, h > 0.86)), 1.0);
+        }
+        return vec4<f32>(base * 0.8, 0.22);
     }
     // Only the very rim runs white: the band keeps its colour (red danger rings stay red).
     return vec4<f32>(ramp(h * 0.88, base), select(0.5, 1.0, h > 0.3));
@@ -439,12 +455,14 @@ fn pat_boom(p: vec2<f32>, t: f32, base: vec3<f32>) -> vec4<f32> {
 }
 
 // A comic "pop": an expanding ring with eight rays flying out of it.
-fn pat_pop(p: vec2<f32>, k: f32, seed: f32, base: vec3<f32>) -> vec4<f32> {
+// Variant 1: thin, a spark rather than a badge (Star Swarm).
+fn pat_pop(p: vec2<f32>, k: f32, seed: f32, variant: i32, base: vec3<f32>) -> vec4<f32> {
     let r = length(p);
     let ring = 0.25 + 0.7 * k;
     let seg = atan2(p.y, p.x) / TAU + 0.5;
-    let rays = step(0.45, fract(seg * 8.0 + seed)) * step(ring * 0.55, r) * step(r, ring * 0.95 + 0.1);
-    let band = step(abs(r - ring), 0.1 * (1.0 - k) + 0.025);
+    let thin = variant == 1;
+    let rays = step(select(0.45, 0.86, thin), fract(seg * 8.0 + seed)) * step(ring * 0.55, r) * step(r, ring * 0.95 + 0.1);
+    let band = step(abs(r - ring), select(0.1 * (1.0 - k) + 0.025, 0.04 * (1.0 - k) + 0.015, thin));
     let core = step(r, 0.3 * (1.0 - k));
     if (core > 0.5) {
         return vec4<f32>(vec3<f32>(1.0), 1.0);
@@ -708,6 +726,108 @@ fn pat_shell(l: vec3<f32>, facing: f32, k: f32, seed: f32, variant: i32, base: v
     return vec4<f32>(ramp(heat * 1.15, base), select(0.5, 0.9, heat > 0.6));
 }
 
+// A cut crystal (a low-poly bipyramid with flat facets): three facet tones from a fixed key light, a white glint where a
+// facet turns into the light as it spins, a lighter rim where the facets go edge-on. `n` world normal, `e` towards the eye.
+fn pat_gem(n: vec3<f32>, e: vec3<f32>, seed: f32, base: vec3<f32>, t: f32) -> vec4<f32> {
+    let key = normalize(vec3<f32>(-0.45, 0.8, 0.4));
+    let d = dot(n, key);
+    var col = base * 0.5;
+    if (d > 0.55) {
+        col = mix(base, vec3<f32>(1.0), 0.4);
+    } else if (d > 0.05) {
+        col = base;
+    }
+    let rim = 1.0 - abs(dot(n, e));
+    if (rim > 0.82) {
+        col = mix(col, mix(base, vec3<f32>(1.0), 0.5), 0.6);
+    }
+    let h = normalize(key + e);
+    if (dot(n, h) > 0.95) {
+        col = vec3<f32>(1.0);
+    }
+    return vec4<f32>(col, 1.0);
+}
+
+// A shot: a small hot tip with a short thin tail behind it, along a ribbon (p.y -1 tail .. 1 tip).
+// Variant 0 star / sword (thin), 1 fireball (a fatter tip, a flickering tail).
+fn pat_trail(p: vec2<f32>, seed: f32, variant: i32, base: vec3<f32>, fr: f32) -> vec4<f32> {
+    let q = texel(p, 12.0);
+    let y = (q.y + 1.0) / 1.6;
+    let ax = abs(q.x);
+    // The tip: round for a ribbon two and a half times as long as it is wide (`swarm_fx::trail_size`), centred at 0.6.
+    let hy = (q.y - 0.6) / 0.4;
+    let tip = ax * ax + hy * hy;
+    if (tip < 1.0) {
+        if (tip < 0.45) {
+            return vec4<f32>(vec3<f32>(1.0), 1.0);
+        }
+        return vec4<f32>(mix(base, vec3<f32>(1.0), 0.25), 1.0);
+    }
+    if (q.y > 0.6) {
+        return vec4<f32>(0.0);
+    }
+    var w = 0.34 * y + 0.05;
+    if (variant == 1) {
+        w = w * (1.2 + 0.5 * hash12(vec2<f32>(floor(y * 6.0), fr + seed * 9.0)));
+    }
+    if (ax > w) {
+        return vec4<f32>(0.0);
+    }
+    let core = ax < w * 0.4;
+    return vec4<f32>(select(base, mix(base, vec3<f32>(1.0), 0.5), core), y * y * select(0.7, 1.0, core));
+}
+
+// An explosion as a cue, not a cloud: a short white flash, a thin ring racing out and a few sparks thrown ahead of it.
+fn pat_blast(p: vec2<f32>, k: f32, seed: f32, base: vec3<f32>) -> vec4<f32> {
+    let q = texel(p, 14.0);
+    let r = length(q);
+    let hot = mix(base, vec3<f32>(1.0), 0.55);
+    let flash = 0.5 * (1.0 - k / 0.28);
+    if (r < flash) {
+        return vec4<f32>(select(hot, vec3<f32>(1.0), r < flash * 0.6), 1.0);
+    }
+    let ring = 0.3 + 0.62 * sqrt(k);
+    let width = 0.045 + 0.06 * (1.0 - k);
+    if (abs(r - ring) < width) {
+        return vec4<f32>(select(base, hot, r > ring), 1.0);
+    }
+    // Sparks: one in each of seven sectors, flying a little ahead of the ring.
+    let a = (atan2(p.y, p.x) / TAU + 0.5) * 7.0 + seed * 7.0;
+    let cell = floor(a);
+    let off = 0.25 + 0.5 * hash12(vec2<f32>(cell, seed * 13.0));
+    let dist = ring + 0.06 + 0.16 * hash12(vec2<f32>(cell + 4.0, seed)) * (0.4 + k);
+    let across = abs(fract(a) - off) * TAU / 7.0 * r;
+    if (abs(r - dist) < 0.06 && across < 0.045 && k < 0.85) {
+        return vec4<f32>(vec3<f32>(1.0), 1.0);
+    }
+    return vec4<f32>(0.0);
+}
+
+// A soft dark spot under a floating pickup (lying in the ground plane), dithered rather than smooth.
+fn pat_shadow(p: vec2<f32>) -> vec4<f32> {
+    let r = length(texel(p, 8.0));
+    if (r > 0.95) {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(vec3<f32>(0.0), select(0.28, 0.5, r < 0.6));
+}
+
+// A faint halo round a pickup: a chunky radial falloff and a couple of twinkling texels.
+fn pat_glow(p: vec2<f32>, seed: f32, base: vec3<f32>, t: f32, fr: f32) -> vec4<f32> {
+    let q = texel(p, 10.0);
+    let r = length(q);
+    if (r > 1.0) {
+        return vec4<f32>(0.0);
+    }
+    // One texel at a time twinkles, close in.
+    let tw = hash12(floor(q * 5.0) + vec2<f32>(floor(t * 3.0), seed * 17.0));
+    if (tw > 0.985 && r > 0.3 && r < 0.6) {
+        return vec4<f32>(mix(base, vec3<f32>(1.0), 0.6), 0.9);
+    }
+    let f = 1.0 - r;
+    return vec4<f32>(base, f * f * 0.55);
+}
+
 // ----------------------------------------------------------------------------------------------------------------
 // Fragment stage
 // ----------------------------------------------------------------------------------------------------------------
@@ -734,20 +854,32 @@ fn fragment(in: FxOut) -> @location(0) vec4<f32> {
     var c = vec4<f32>(0.0);
     switch pat {
         case 0: { c = pat_ring(p, k, seed, variant, base, t, fr); }
-        case 1: { c = pat_zone(p, k, seed, variant, base, t, fr); }
+        case 1: {
+            // Variants 8 and up: the same zone with a faint inside under its bright rim (Star Swarm's clear look).
+            let soft = variant >= 8;
+            c = pat_zone(p, k, seed, select(variant, variant - 8, soft), base, t, fr);
+            if (soft && length(p) < 0.86) {
+                c.a = c.a * 0.3;
+            }
+        }
         case 2: { c = pat_slash(p, k, seed, base, fr); }
         case 3: { c = pat_burst(p, k, seed, variant, base, t, fr); }
         case 4: { c = pat_star(p, k, ang, base); }
         case 5: { c = pat_blade(p, ang, base, fr); }
         case 6: { c = pat_orb(p, t, base); }
         case 7: { c = pat_boom(p, t, base); }
-        case 8: { c = pat_pop(p, k, seed, base); }
+        case 8: { c = pat_pop(p, k, seed, variant, base); }
         case 9: { c = pat_beam(p, k, seed, base, fr); }
         case 10: { c = pat_aura(l, facing, seed, base, t); }
         case 11: { c = pat_pillar(l, seed, base, t); }
         case 12: { c = pat_puff(p, k, seed, variant, base, t, fr); }
         case 13: { c = pat_icon(p, k, seed, variant, base, t, fr); }
         case 14: { c = pat_shell(l, facing, k, seed, variant, base, t, fr); }
+        case 15: { c = pat_gem(normalize(in.wn), normalize(view.world_position - in.wp), seed, base, t); }
+        case 16: { c = pat_trail(p, seed, variant, base, fr); }
+        case 17: { c = pat_blast(p, k, seed, base); }
+        case 18: { c = pat_shadow(p); }
+        case 19: { c = pat_glow(p, seed, base, t, fr); }
         default: { c = vec4<f32>(base, 0.5); }
     }
     var al = c.a * in.tagc.a * in.vcol.a;

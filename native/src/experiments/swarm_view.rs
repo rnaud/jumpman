@@ -267,6 +267,8 @@ impl Plugin for SwarmViewPlugin {
         app.init_resource::<super::swarm_fx::SwarmFx>().add_systems(Update, super::swarm_fx::reset.after(super::run_frame).run_if(|b: Res<SwarmBridge>| !b.active));
         app.add_plugins((super::swarm_chest_view::ChestViewPlugin, super::swarm_shrine_view::ShrineViewPlugin));
         app.add_systems(Update, cleanup.after(super::run_frame).run_if(|b: Res<SwarmBridge>| !b.active));
+        app.add_systems(Update, super::swarm_hero::outline.after(super::run_frame).run_if(|b: Res<SwarmBridge>| b.active));
+        app.add_systems(Update, super::swarm_hero::clear.after(super::run_frame).run_if(|b: Res<SwarmBridge>| !b.active));
         app.add_systems(Update, push_foes.after(super::run_frame).before(super::foes_view::sync_foes).run_if(|b: Res<SwarmBridge>| b.active));
     }
 }
@@ -629,6 +631,8 @@ fn cleanup(mut pools: ResMut<Pools>, mut ui: ResMut<UiState>, mut minimal: ResMu
 struct Overlay;
 #[derive(Component)]
 struct HudRoot;
+/// Width and height of the health bar under the hero, px.
+const HERO_BAR: (f32, f32) = (64.0, 9.0);
 #[derive(Component)]
 struct CardsRoot;
 #[derive(Component)]
@@ -673,6 +677,9 @@ struct NumText;
 /// A ring drawn over the crowd at the player's position, so he can always be found.
 #[derive(Component)]
 struct MarkerRing;
+/// The red fill of the health bar under the hero's feet.
+#[derive(Component)]
+struct HeroBarFill;
 #[derive(Component, Clone, Copy, PartialEq)]
 struct BriefButton(BriefAction);
 
@@ -1015,7 +1022,13 @@ fn update_hud_extra(
         }
     }
     if ui.marker.is_none() {
-        ui.marker = Some(commands.spawn((XpEntity, Overlay, MarkerRing, GlobalZIndex(9), Node { position_type: PositionType::Absolute, width: Val::Px(54.0), height: Val::Px(54.0), border: UiRect::all(Val::Px(3.0)), ..default() }, BorderColor::all(Color::srgba(0.6, 1.0, 1.0, 0.9)), BorderRadius::all(Val::Percent(50.0)), Visibility::Hidden)).id());
+        // A small health bar under the hero's feet (the hero itself carries a cyan outline, `swarm_hero`): where the eye
+        // already is in a crowd, so the top bar need not be read in a fight.
+        let bar = commands.spawn((XpEntity, Overlay, MarkerRing, GlobalZIndex(9), Node { position_type: PositionType::Absolute, width: Val::Px(HERO_BAR.0), height: Val::Px(HERO_BAR.1), border: UiRect::all(Val::Px(2.0)), ..default() }, BackgroundColor(Color::srgba(0.08, 0.05, 0.12, 0.85)), BorderColor::all(Color::srgb(0.05, 0.03, 0.08)), Visibility::Hidden)).id();
+        commands.entity(bar).with_children(|b| {
+            b.spawn((HeroBarFill, Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(Color::srgb(0.95, 0.18, 0.16))));
+        });
+        ui.marker = Some(bar);
     }
     // The build list follows the upgrades the player owns.
     if ui.build.is_none_or(|(_, g)| g != bridge.build_gen) {
@@ -1052,23 +1065,31 @@ fn update_nums(
     mut ui: ResMut<UiState>,
     cams: Query<(&Camera, &GlobalTransform), With<crate::camera::MainCamera>>,
     mut texts: Query<(&mut Node, &mut Text, &mut TextColor, &mut TextFont, &mut Visibility), (With<NumText>, Without<MarkerRing>)>,
-    mut marker: Query<(&mut Node, &mut Visibility), (With<MarkerRing>, Without<NumText>)>,
+    mut marker: Query<(&mut Node, &mut Visibility), (With<MarkerRing>, Without<NumText>, Without<HeroBarFill>)>,
+    mut fill: Query<&mut Node, (With<HeroBarFill>, Without<NumText>, Without<MarkerRing>)>,
 ) {
     use std::fmt::Write;
     let (Some(a), Ok((cam, gt))) = (assets, cams.single()) else {
         bridge.nums.clear();
         return;
     };
-    // The ring over the crowd follows the player.
+    // The health bar follows the player's feet.
     for (mut n, mut v) in &mut marker {
-        let me = bridge.marker.pos + Vec3::Y * (60.0 * SCALE);
-        match cam.world_to_viewport(gt, me) {
+        let feet = bridge.marker.pos - Vec3::Y * (30.0 * SCALE);
+        match cam.world_to_viewport(gt, feet) {
             Ok(px) if bridge.marker.kind != 0 && bridge.summary.is_none() && bridge.briefing.is_none() => {
-                n.left = Val::Px(px.x - 27.0);
-                n.top = Val::Px(px.y - 27.0);
+                n.left = Val::Px((px.x - HERO_BAR.0 * 0.5).round());
+                n.top = Val::Px((px.y + 8.0).round());
                 *v = Visibility::Inherited;
             }
             _ => *v = Visibility::Hidden,
+        }
+    }
+    let share = if bridge.hud.max_hp > 0.0 { (bridge.hud.hp / bridge.hud.max_hp).clamp(0.0, 1.0) } else { 0.0 };
+    for mut n in &mut fill {
+        let w = Val::Percent((share * 100.0).round());
+        if n.width != w {
+            n.width = w;
         }
     }
     let a = a.hud();

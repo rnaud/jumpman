@@ -140,10 +140,13 @@ pub fn gem_half(look: u8) -> f32 {
     match look {
         3 | 5 | 6 => 46.0,
         4 => 44.0,
-        2 => 38.0,
-        _ => 34.5,
+        // The XP crystals (`fx::n64::crystal`, y -1..1) are drawn at this half height.
+        _ => GEM_CRYSTAL_HALF,
     }
 }
+
+/// Half height of an XP crystal at scale 1, SM64 units.
+pub const GEM_CRYSTAL_HALF: f32 = 24.0;
 
 /// How high a gem's centre floats over the floor: its half height (a coin stood on edge, a heart, a chest box; `scale` is
 /// its drawn scale) plus a hover, so its lowest point clears the grass through its bob. A chest sits on the ground.
@@ -493,49 +496,48 @@ impl StarSwarmExperiment {
         let at = |s: &Self, p: [f32; 2], h: f64| [s.center[0] + p[0] as f64, s.ground(p) as f64 + h, s.center[2] + p[1] as f64];
         let up = |h: f64| [mario_pos[0], mario_pos[1] + h, mario_pos[2]];
         if ev.kills > 0 {
-            let n = (3 + ev.kills as usize * 2).min(12);
-            host.particles.burst(at(self, ev.last_kill, 60.0), BurstOptions { color: 0xfff1b8, count: n, speed: 260.0, life: 0.4, gravity: -500.0, size: 46.0, upward: 160.0, spread: 1.0, ..Default::default() });
+            // The combat bursts are small sparks (a late build fires them every tick: big puffs buried the screen).
+            let n = (2 + ev.kills as usize).min(6);
+            host.particles.burst(at(self, ev.last_kill, 60.0), BurstOptions { color: 0xfff6d8, count: n, speed: 300.0, life: 0.3, gravity: -500.0, size: 20.0, upward: 160.0, spread: 1.0, ..Default::default() });
         }
         if ev.big_clear > 0 {
             // A crowd wiped at once: a shake and a white burst that grow with the haul (single kills keep the small pop).
             let k = ev.big_clear as f32;
             self.shake.add((0.2 + 0.025 * k).min(0.9));
-            host.particles.burst(up(70.0), BurstOptions { color: 0xffffff, count: (8 + ev.big_clear as usize / 2).min(24), speed: 700.0, life: 0.45, gravity: 0.0, size: 56.0, upward: 60.0, spread: 1.0, ..Default::default() });
+            host.particles.burst(up(70.0), BurstOptions { color: 0xffffff, count: (6 + ev.big_clear as usize / 3).min(12), speed: 700.0, life: 0.4, gravity: 0.0, size: 30.0, upward: 60.0, spread: 1.0, ..Default::default() });
         }
-        if ev.gems > 0 {
-            host.particles.burst(up(90.0), BurstOptions { color: 0x7fe6ff, count: 3, speed: 120.0, life: 0.35, gravity: 120.0, size: 30.0, upward: 220.0, spread: 1.0, ..Default::default() });
-        }
+        // Gems picked up sparkle where they were taken (`swarm_fx`).
         if ev.hit {
             self.shake.add(0.45);
-            host.particles.burst(up(80.0), BurstOptions { color: 0xff5a4a, count: 10, speed: 320.0, life: 0.4, gravity: -600.0, size: 44.0, upward: 200.0, spread: 1.0, ..Default::default() });
+            host.particles.burst(up(80.0), BurstOptions { color: 0xff5a4a, count: 8, speed: 320.0, life: 0.35, gravity: -600.0, size: 32.0, upward: 200.0, spread: 1.0, ..Default::default() });
         }
         if ev.nova {
             self.shake.add(0.3);
-            host.particles.burst(up(60.0), BurstOptions { color: 0xbfe9ff, count: 18, speed: 620.0, life: 0.45, gravity: 0.0, size: 50.0, upward: 0.0, spread: 1.0, ..Default::default() });
+            host.particles.burst(up(60.0), BurstOptions { color: 0xbfe9ff, count: 8, speed: 620.0, life: 0.35, gravity: 0.0, size: 24.0, upward: 0.0, spread: 1.0, ..Default::default() });
         }
         if ev.slash {
-            host.particles.burst(up(70.0), BurstOptions { color: 0xe8f4ff, count: 14, speed: 540.0, life: 0.3, gravity: 0.0, size: 40.0, upward: 0.0, spread: 1.0, ..Default::default() });
+            host.particles.burst(up(70.0), BurstOptions { color: 0xe8f4ff, count: 6, speed: 540.0, life: 0.25, gravity: 0.0, size: 20.0, upward: 0.0, spread: 1.0, ..Default::default() });
         }
         if ev.thunder {
             self.shake.add(0.2);
             for k in 0..(ev.strike_n as usize).min(3) {
-                host.particles.burst(at(self, ev.strike_pos[k], 40.0), BurstOptions { color: 0xfff3a0, count: 8, speed: 260.0, life: 0.35, gravity: -300.0, size: 52.0, upward: 520.0, spread: 0.5, ..Default::default() });
+                host.particles.burst(at(self, ev.strike_pos[k], 40.0), BurstOptions { color: 0xfff3a0, count: 5, speed: 300.0, life: 0.3, gravity: -300.0, size: 24.0, upward: 520.0, spread: 0.5, ..Default::default() });
             }
         }
         if ev.rush_hit {
-            host.particles.burst(up(40.0), BurstOptions { color: 0xffc27a, count: 3, speed: 200.0, life: 0.3, gravity: -200.0, size: 38.0, upward: 40.0, spread: 1.0, ..Default::default() });
+            host.particles.burst(up(40.0), BurstOptions { color: 0xffc27a, count: 3, speed: 200.0, life: 0.25, gravity: -200.0, size: 22.0, upward: 40.0, spread: 1.0, ..Default::default() });
         }
         if ev.blast {
             self.shake.add(0.5);
-            host.particles.burst(at(self, ev.blast_pos, 60.0), BurstOptions { color: 0xff9a3a, count: 16, speed: 480.0, life: 0.5, gravity: -200.0, size: 70.0, upward: 200.0, spread: 1.0, ..Default::default() });
+            host.particles.burst(at(self, ev.blast_pos, 60.0), BurstOptions { color: 0xffc070, count: 7, speed: 560.0, life: 0.32, gravity: -300.0, size: 26.0, upward: 200.0, spread: 1.0, ..Default::default() });
         }
         if ev.bomb {
             self.shake.add(0.8);
-            host.particles.burst(up(60.0), BurstOptions { color: 0xff7a3a, count: 24, speed: 900.0, life: 0.6, gravity: 0.0, size: 80.0, upward: 0.0, spread: 1.0, ..Default::default() });
+            host.particles.burst(up(60.0), BurstOptions { color: 0xff9a50, count: 12, speed: 900.0, life: 0.45, gravity: 0.0, size: 40.0, upward: 0.0, spread: 1.0, ..Default::default() });
         }
         if ev.quake {
             self.shake.add(0.5);
-            host.particles.burst(mario_pos, BurstOptions { color: 0xd8c39a, count: 16, speed: 520.0, life: 0.5, gravity: -300.0, size: 60.0, upward: 90.0, spread: 1.0, ..Default::default() });
+            host.particles.burst(mario_pos, BurstOptions { color: 0xd8c39a, count: 8, speed: 520.0, life: 0.4, gravity: -300.0, size: 34.0, upward: 90.0, spread: 1.0, ..Default::default() });
         }
         if ev.level_up {
             host.particles.burst(up(60.0), BurstOptions { color: 0xffe066, count: 16, speed: 240.0, life: 0.7, gravity: 80.0, size: 44.0, upward: 420.0, spread: 1.0, ..Default::default() });
@@ -1106,7 +1108,9 @@ impl StarSwarmExperiment {
                     5 | 6 => 1.2,
                     x => 0.8 + 0.3 * x as f32,
                 };
-                *item = RItem { kind: 1, pos: self.at_y(g.pos, self.floor_y(g.pos) + gem_lift(look, scale, t * 3.0 + i as f32)), yaw: 0.0, scale, aux: look as f32 };
+                // `yaw` carries the floor's world height (a pickup does not turn by it): the fx layer lays the gem's shadow there.
+                let floor = self.floor_y(g.pos);
+                *item = RItem { kind: 1, pos: self.at_y(g.pos, floor + gem_lift(look, scale, t * 3.0 + i as f32)), yaw: self.at_y(g.pos, floor).y, scale, aux: look as f32 };
             } else {
                 item.kind = 0;
             }
