@@ -1342,3 +1342,94 @@ fn gem_clash_supports_every_character_and_mario_only_modes_say_so() {
         assert_eq!(Hero::from_character(C::Smash(f)), Hero::Mario);
     }
 }
+
+#[test]
+fn a_ground_pound_and_a_shock_wave_warn_first() {
+    let mut b = ready(ArenaKind::Bumpers);
+    assert!(b.warnings().is_empty(), "nothing wound up yet");
+    b.f[0].pos[1] = 300.0;
+    b.f[0].grounded = false;
+    b.f[0].act = Act::Air;
+    let mut inp = idle();
+    inp[0].z = true;
+    b.tick(&inp);
+    assert_eq!(b.f[0].act, Act::PoundWind);
+    let w = b.warnings();
+    assert_eq!(w.len(), 1);
+    assert!(w[0].to.is_none() && w[0].owner == 0 && w[0].radius > 100.0);
+    assert!(w[0].pos[1].abs() < 1.0, "a pound's circle lies on the floor under it: {:?}", w[0].pos);
+    // The warning fills up as the pound comes down.
+    let first = w[0].progress;
+    run(&mut b, 6);
+    let later = b.warnings();
+    assert!(later.first().is_some_and(|l| l.progress > first), "{first} then {later:?}");
+
+    let mut c = ready(ArenaKind::Bumpers);
+    c.give_power(0);
+    c.f[0].act = Act::Nova;
+    c.f[0].act_t = 2;
+    let w = c.warnings();
+    assert!(w.len() == 1 && w[0].to.is_none() && w[0].radius >= 430.0, "{w:?}");
+}
+
+#[test]
+fn a_swing_warns_with_a_lane_ahead() {
+    let mut b = ready(ArenaKind::Bumpers);
+    b.f[0].act = Act::Swing;
+    b.f[0].act_t = 1;
+    let w = b.warnings();
+    assert_eq!(w.len(), 1);
+    let to = w[0].to.expect("a lane");
+    assert!(to[0] > w[0].pos[0] + 150.0, "the lane runs the way the fighter faces: {:?} -> {to:?}", w[0].pos);
+}
+
+#[test]
+fn aerial_hits_build_momentum_that_adds_damage_and_fades() {
+    let mut b = ready(ArenaKind::Bumpers);
+    b.f[0].act = Act::Air;
+    b.f[0].grounded = false;
+    assert!(b.hit(1, 0, 10.0, [1.0, 0.0], 0.0, 0.0));
+    assert_eq!(b.f[0].momentum, 1);
+    assert!((b.f[1].hp - 90.0).abs() < 0.01, "the first aerial blow has no bonus yet: {}", b.f[1].hp);
+    b.f[1].inv = 0;
+    b.f[0].combo_t = 0;
+    let before = b.f[1].hp;
+    assert!(b.hit(1, 0, 10.0, [1.0, 0.0], 0.0, 0.0));
+    assert!((before - b.f[1].hp - 11.0).abs() < 0.01, "one stack adds 10%: {}", before - b.f[1].hp);
+    assert_eq!(b.f[0].momentum, 2);
+    // Stacks cap, and a grounded blow adds none.
+    for _ in 0..5 {
+        b.f[1].inv = 0;
+        b.f[1].hp = 100.0;
+        b.hit(1, 0, 1.0, [1.0, 0.0], 0.0, 0.0);
+    }
+    assert_eq!(b.f[0].momentum, MOMENTUM_MAX);
+    place(&mut b, 0, [0.0, 0.0]);
+    b.f[1].inv = 0;
+    b.hit(1, 0, 1.0, [1.0, 0.0], 0.0, 0.0);
+    assert_eq!(b.f[0].momentum, MOMENTUM_MAX, "a grounded blow keeps the stack but adds none");
+    // Three seconds without an aerial blow and it is gone.
+    place(&mut b, 1, [900.0, 0.0]);
+    run(&mut b, MOMENTUM_TICKS as usize + 2);
+    assert_eq!(b.f[0].momentum, 0);
+}
+
+#[test]
+fn damage_is_booked_by_source() {
+    let mut b = ready(ArenaKind::Bumpers);
+    b.tick(&press_attack(0));
+    run(&mut b, 10);
+    assert!(b.f[0].dmg_by[DmgSrc::Moves as usize] > 5.0, "{:?}", b.f[0].dmg_by);
+    assert_eq!(b.f[0].dmg_by[DmgSrc::Items as usize], 0.0);
+    let total: f32 = b.f[0].dmg_by.iter().sum();
+    assert!((total - b.f[0].dmg_dealt).abs() < 0.01, "the breakdown adds up to the damage dealt: {total} vs {}", b.f[0].dmg_dealt);
+    b.f[0].act = Act::Nova;
+    b.f[1].inv = 0;
+    b.hit(1, 0, 5.0, [1.0, 0.0], 0.0, 0.0);
+    assert!(b.f[0].dmg_by[DmgSrc::Power as usize] > 0.0);
+}
+
+#[test]
+fn the_default_arena_exists() {
+    assert!(super::super::brawl_region::Region::parse("sand").is_some());
+}

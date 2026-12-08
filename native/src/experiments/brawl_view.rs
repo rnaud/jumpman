@@ -120,6 +120,8 @@ pub struct FxView {
 }
 
 pub const FX_MAX: usize = 16;
+/// Ground warnings drawn at once (circles and lanes each).
+pub const WARN_MAX: usize = 6;
 
 #[derive(Clone, Debug, Default)]
 pub struct CardView {
@@ -136,6 +138,33 @@ pub struct CardView {
     pub tag: &'static str,
     /// 1 right after this fighter was hit, easing to 0 (the card flashes and jolts).
     pub hit: f32,
+    /// Aerial-hit damage stacks (0..=`MOMENTUM_MAX`).
+    pub momentum: u8,
+}
+
+/// A red ground warning for an attack about to land (render units): a circle of `radius` round `pos`, or with `to` a lane
+/// `radius` wide from `pos` to `to`; `progress` runs 0..1 up to the hit.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WarnView {
+    pub pos: Vec3,
+    pub to: Option<Vec3>,
+    pub radius: f32,
+    pub progress: f32,
+}
+
+/// One fighter's line on the match summary.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SummaryRow {
+    pub name: String,
+    pub slot: usize,
+    pub human: bool,
+    pub rounds: u8,
+    pub kos: u32,
+    /// Damage dealt by source (`DmgSrc as usize`: moves, items, power form, specials).
+    pub dmg_by: [f32; 4],
+    pub gems: u32,
+    /// Seconds spent in the power form.
+    pub power_secs: f32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -170,6 +199,8 @@ pub struct SummaryView {
     pub title: String,
     pub sub: String,
     pub lines: Vec<String>,
+    /// The per-fighter breakdown (drawn as bars above `lines`).
+    pub rows: Vec<SummaryRow>,
     pub win: bool,
     pub can_next: bool,
 }
@@ -215,6 +246,8 @@ pub struct BrawlBridge {
     pub foes: Vec<super::foes_view::FoeItem>,
     pub gems: [GView; GEMS],
     pub fx: [FxView; FX_MAX],
+    /// Attack warnings this frame (`WARN_MAX` at most are drawn).
+    pub warns: Vec<WarnView>,
     pub hud: HudView,
     pub time: f32,
     /// Power buttons: available this frame.
@@ -258,6 +291,7 @@ impl Default for BrawlBridge {
             foes: vec![],
             gems: [GView::default(); GEMS],
             fx: [FxView::default(); FX_MAX],
+            warns: vec![],
             hud: HudView::default(),
             time: 0.0,
             nova_ready: false,
@@ -296,7 +330,7 @@ impl Plugin for BrawlViewPlugin {
         app.add_systems(PostUpdate, mario_scale.before(bevy::transform::TransformSystems::Propagate));
         app.add_systems(Update, pick_hero.before(super::run_frame));
         app.add_systems(Update, gather_input.before(super::run_frame).run_if(|b: Res<BrawlBridge>| b.active));
-        app.add_systems(Update, (sync_render, super::brawl_fx::style.run_if(crate::fx::n64::enabled), drive_touch, manage_ui, update_hud, ui_buttons, menu_keys, overlay_display).chain().after(super::run_frame).run_if(|b: Res<BrawlBridge>| b.active));
+        app.add_systems(Update, (sync_render, super::brawl_fx::style.run_if(crate::fx::n64::enabled), drive_touch, manage_ui, update_hud, super::brawl_tags::update, ui_buttons, menu_keys, overlay_display).chain().after(super::run_frame).run_if(|b: Res<BrawlBridge>| b.active));
         app.add_systems(Update, super::brawl_fx::gallery.after(super::run_frame).before(sync_render).run_if(|b: Res<BrawlBridge>| b.active && super::brawl_fx::gallery_on()));
         app.init_resource::<super::brawl_fx::BrawlFx>().add_systems(Update, super::brawl_fx::reset.after(super::run_frame).run_if(|b: Res<BrawlBridge>| !b.active));
         app.add_systems(Update, cleanup.after(super::run_frame).run_if(|b: Res<BrawlBridge>| !b.active));
@@ -544,9 +578,12 @@ pub(super) struct Pools {
     pub(super) proj: Vec<Option<(u8, Entity)>>,
     proj_free: [Vec<Entity>; 5],
     pub(super) telegraph: Vec<Entity>,
-    gem: Vec<Entity>,
+    /// Attack warnings: blast circles and swing / beam lanes (`WARN_MAX` each).
+    pub(super) warn_ring: Vec<Entity>,
+    pub(super) warn_lane: Vec<Entity>,
+    pub(super) gem: Vec<Entity>,
     pub(super) pillar: Vec<Entity>,
-    orb: Vec<Entity>,
+    pub(super) orb: Vec<Entity>,
     pub(super) fx_ring: Vec<Entity>,
     pub(super) fx_flash: Vec<Entity>,
     pub(super) fx_beam: Vec<Entity>,
@@ -604,7 +641,7 @@ pub fn fx_color(kind: FxKind, color: [f32; 3], k: f32) -> Color {
         FxKind::Flash => 0.85 * (1.0 - ((k - 0.33) / 0.67).max(0.0).powi(2)),
         FxKind::Beam => 0.9 * (1.0 - k * k),
     };
-    Color::srgba(c[0], c[1], c[2], a)
+    Color::srgba(c[0], c[1], c[2], a * crate::fx::n64::opacity())
 }
 
 fn glow(materials: &mut Assets<StandardMaterial>, c: Color) -> Handle<StandardMaterial> {
@@ -643,6 +680,16 @@ fn build_meshes(meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMateri
         teal: solid(materials, Color::srgb(0.2, 0.75, 0.75), 0.4),
         black: solid(materials, Color::srgb(0.06, 0.06, 0.08), 0.5),
     }
+}
+
+/// A lane warning from `from` to `to` (render units) `width` wide, as a unit disc laid flat and stretched: its rotation,
+/// scale and centre. The disc's local +y (after laying it flat, world -z) is turned onto the lane's heading.
+pub fn lane_shape(from: Vec3, to: Vec3, width: f32) -> (Quat, Vec3, Vec3) {
+    let d = (to - from).with_y(0.0);
+    let len = d.length().max(0.05);
+    let yaw = (-d.x).atan2(-d.z);
+    let rot = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+    (rot, Vec3::new((width * 0.5).max(0.05), len * 0.5, 1.0), (from + to) * 0.5)
 }
 
 pub fn place(q: &mut Query<(&mut Transform, &mut Visibility), With<Pooled>>, e: Entity, show: bool, pos: Vec3, rot: Quat, scale: Vec3) {
@@ -753,6 +800,14 @@ fn sync_render(
             commands.entity(t).insert(Drape::new(0.06));
             pools.telegraph.push(t);
         }
+        for _ in 0..WARN_MAX {
+            let r = prim(&mut commands, &m.annulus, &m.red_glow);
+            commands.entity(r).insert(Drape::new(0.08));
+            pools.warn_ring.push(r);
+            let l = prim(&mut commands, &m.disc, &m.red_glow);
+            commands.entity(l).insert(Drape::new(0.08));
+            pools.warn_lane.push(l);
+        }
         for _ in 0..FX_MAX {
             let (rm, fm, bm) = (glow(&mut materials, Color::srgba(1.0, 1.0, 0.95, 0.9)), glow(&mut materials, Color::srgba(1.0, 0.6, 0.15, 0.85)), glow(&mut materials, Color::srgba(1.0, 1.0, 0.95, 0.9)));
             let r = prim(&mut commands, &m.annulus, &rm);
@@ -799,6 +854,8 @@ fn sync_render(
                 pools.fighter[i] = Some((0, Entity::PLACEHOLDER));
             } else {
                 let e = spawn_actor(&mut commands, &assets, &root, &m, path, &m.sphere, &m.rock);
+                // Who's who: every bot is outlined in its slot colour (a Bob-omb fighter is not one of the bomb items).
+                commands.entity(e).insert(super::swarm_hero::OutlineRoot(slot_color(i)));
                 pools.fighter[i] = Some((f.kind, e));
             }
         }
@@ -926,6 +983,29 @@ fn sync_render(
         }
     }
     for e in pools.telegraph.iter().skip(ti) {
+        place(&mut q, *e, false, Vec3::ZERO, Quat::IDENTITY, Vec3::ONE);
+    }
+    // Attack warnings: a circle for a blast, a lane for a swing or a beam, swelling in as the hit nears.
+    let (mut wr, mut wl) = (0, 0);
+    for w in &bridge.warns {
+        let grow = 0.85 + 0.15 * w.progress;
+        match w.to {
+            None if wr < pools.warn_ring.len() => {
+                place(&mut q, pools.warn_ring[wr], true, w.pos + Vec3::Y * 0.1, flat, Vec3::splat((w.radius * grow).max(0.05)));
+                wr += 1;
+            }
+            Some(to) if wl < pools.warn_lane.len() => {
+                let (rot, scale, mid) = lane_shape(w.pos, to, w.radius);
+                place(&mut q, pools.warn_lane[wl], true, mid + Vec3::Y * 0.1, rot, scale * Vec3::new(1.0, grow, 1.0));
+                wl += 1;
+            }
+            _ => {}
+        }
+    }
+    for e in pools.warn_ring.iter().skip(wr) {
+        place(&mut q, *e, false, Vec3::ZERO, Quat::IDENTITY, Vec3::ONE);
+    }
+    for e in pools.warn_lane.iter().skip(wl) {
         place(&mut q, *e, false, Vec3::ZERO, Quat::IDENTITY, Vec3::ONE);
     }
 
@@ -1215,7 +1295,7 @@ fn manage_ui(mut commands: Commands, bridge: Res<BrawlBridge>, assets: Option<Re
     let sig: u64 = match bridge.screen {
         Screen::None => 0,
         Screen::Menu => 1 + bridge.menu.mode as u64 * 10 + bridge.menu.arena as u64 * 100 + bridge.menu.bots as u64 * 1000 + bridge.menu.diff as u64 * 10000 + bridge.menu.monsters as u64 * 50000 + bridge.menu.cursor as u64 * 100000 + bridge.menu.hero as u64 * 1_000_000_000 + key.2 as u64 * 10_000_000,
-        Screen::Summary => 2 + bridge.summary.lines.iter().map(|l| l.len() as u64).sum::<u64>() * 7 + bridge.summary.title.len() as u64 * 131 + bridge.summary.win as u64 * 17 + key.2 as u64 * 10_000_000,
+        Screen::Summary => 2 + bridge.summary.lines.iter().map(|l| l.len() as u64).sum::<u64>() * 7 + bridge.summary.rows.len() as u64 * 977 + bridge.summary.title.len() as u64 * 131 + bridge.summary.win as u64 * 17 + key.2 as u64 * 10_000_000,
     };
     let have = ui.screen.map(|(_, s, g)| (s, g));
     if have != Some((bridge.screen, sig)) && !(bridge.screen == Screen::None && ui.screen.is_none()) {
@@ -1491,10 +1571,11 @@ fn spawn_summary(commands: &mut Commands, a: &UiAssets, area: &SafeArea, s: &Sum
     let tint = if s.win { Color::srgba(0.08, 0.06, 0.0, 0.8) } else { Color::srgba(0.06, 0.0, 0.04, 0.8) };
     let root = commands.spawn((XpEntity, Overlay, GlobalZIndex(26), node, BackgroundColor(tint))).id();
     commands.entity(root).with_children(|p| {
-        panel(p, a, Node { padding: UiRect::axes(Val::Px(30.0), Val::Px(12.0)), row_gap: Val::Px(5.0), width: Val::Px(540.0), align_items: AlignItems::Center, ..default() }).with_children(|b| {
+        panel(p, a, Node { padding: UiRect::axes(Val::Px(30.0), Val::Px(12.0)), row_gap: Val::Px(5.0), width: Val::Px(600.0), max_width: Val::Percent(96.0), align_items: AlignItems::Center, ..default() }).with_children(|b| {
             kicker(b, a, if s.win { "VICTORY" } else { "DEFEAT" });
             outlined(b, a, &s.title, 32.0, if s.win { GOLD } else { RED_HI });
             b.spawn(txt(a, &s.sub, 14.0, CREAM));
+            summary_rows(b, a, &s.rows);
             for l in &s.lines {
                 b.spawn(txt(a, l, 13.0, GOLD_HI));
             }
@@ -1512,6 +1593,55 @@ fn spawn_summary(commands: &mut Commands, a: &UiAssets, area: &SafeArea, s: &Sum
         });
     });
     root
+}
+
+/// Bar colour per damage source (`DmgSrc as usize`): moves, items, power form, specials.
+pub const DMG_COLORS: [[f32; 3]; 4] = [[0.95, 0.93, 0.85], [1.0, 0.6, 0.2], [1.0, 0.82, 0.25], [0.7, 0.5, 1.0]];
+
+/// The match breakdown: per fighter a damage bar split by source (scaled to the biggest total), then KOs, gems and the
+/// time spent in the power form; a key above it names the colours.
+fn summary_rows(b: &mut ChildSpawnerCommands, a: &UiAssets, rows: &[SummaryRow]) {
+    use super::brawl_core::DmgSrc;
+    if rows.is_empty() {
+        return;
+    }
+    const BAR: f32 = 170.0;
+    let top = rows.iter().map(|r| r.dmg_by.iter().sum::<f32>()).fold(1.0f32, f32::max);
+    let rgb = |c: [f32; 3]| Color::srgb(c[0], c[1], c[2]);
+    b.spawn(Node { column_gap: Val::Px(12.0), margin: UiRect::top(Val::Px(6.0)), ..default() }).with_children(|k| {
+        k.spawn(txt(a, "DAMAGE FROM", 11.0, CREAM));
+        for src in DmgSrc::ALL {
+            k.spawn(Node { column_gap: Val::Px(4.0), align_items: AlignItems::Center, ..default() }).with_children(|e| {
+                e.spawn((Node { width: Val::Px(10.0), height: Val::Px(10.0), ..default() }, BackgroundColor(rgb(DMG_COLORS[src as usize]))));
+                e.spawn(txt(a, src.label(), 11.0, CREAM));
+            });
+        }
+    });
+    for r in rows {
+        let total: f32 = r.dmg_by.iter().sum();
+        b.spawn(Node { column_gap: Val::Px(10.0), align_items: AlignItems::Center, width: Val::Percent(100.0), ..default() }).with_children(|row| {
+            let name = if r.human { format!("{} (YOU)", r.name) } else { r.name.clone() };
+            row.spawn((Node { width: Val::Px(104.0), ..default() },)).with_children(|n| {
+                n.spawn(txt(a, &name, 13.0, if r.human { Color::srgb(0.45, 0.95, 1.0) } else { slot_color(r.slot) }));
+            });
+            row.spawn((Node { width: Val::Px(BAR), height: Val::Px(14.0), ..default() }, BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.45)), BorderRadius::all(Val::Px(3.0)))).with_children(|bar| {
+                for src in DmgSrc::ALL {
+                    let w = (r.dmg_by[src as usize] / top * BAR).round();
+                    if w >= 1.0 {
+                        bar.spawn((Node { width: Val::Px(w), height: Val::Percent(100.0), ..default() }, BackgroundColor(rgb(DMG_COLORS[src as usize]))));
+                    }
+                }
+            });
+            let mut stats = format!("{:.0}  KOs {}  gems {}", total, r.kos, r.gems);
+            if r.rounds > 0 {
+                stats.push_str(&format!("  rounds {}", r.rounds));
+            }
+            if r.power_secs >= 0.5 {
+                stats.push_str(&format!("  power {:.0}s", r.power_secs));
+            }
+            row.spawn(txt(a, &stats, 12.0, GOLD_HI));
+        });
+    }
 }
 
 fn ui_buttons(mut bridge: ResMut<BrawlBridge>, q: Query<(&Interaction, &Act, Has<Disabled>), Changed<Interaction>>, state: Res<AppState>, mut leave: MessageWriter<ReturnToMenu>) {

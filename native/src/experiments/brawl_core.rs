@@ -369,6 +369,51 @@ pub struct Fighter {
     pub kvel: [f32; 3],
     /// Ticks left of an SSB64 launch (tumble): the invisible rim does not hold the fighter and the blast zones KO.
     pub launched: u16,
+    /// Damage dealt this match by source ([`DmgSrc`]): fists and feet, items, the power form's specials, Smash specials.
+    pub dmg_by: [f32; 4],
+    /// Ticks spent in the power form this match.
+    pub power_ticks: u32,
+    /// Momentum: an aerial blow that lands (a dive, a ground pound, a stomp) adds a stack, up to [`MOMENTUM_MAX`],
+    /// each [`MOMENTUM_HIT`] more damage until `momentum_t` runs out.
+    pub momentum: u8,
+    pub momentum_t: u16,
+}
+
+/// Where a fighter's damage came from (the match summary's breakdown).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DmgSrc {
+    Moves = 0,
+    Items = 1,
+    Power = 2,
+    Specials = 3,
+}
+
+impl DmgSrc {
+    pub const ALL: [DmgSrc; 4] = [DmgSrc::Moves, DmgSrc::Items, DmgSrc::Power, DmgSrc::Specials];
+    pub fn label(self) -> &'static str {
+        match self {
+            DmgSrc::Moves => "Moves",
+            DmgSrc::Items => "Items",
+            DmgSrc::Power => "Power form",
+            DmgSrc::Specials => "Specials",
+        }
+    }
+}
+
+pub const MOMENTUM_MAX: u8 = 3;
+pub const MOMENTUM_HIT: f32 = 0.1;
+/// Momentum lasts 3 s after the last aerial blow.
+pub const MOMENTUM_TICKS: u16 = 90;
+
+/// A big attack about to land, for the red ground warning: a circle round `pos` (`to` is `None`) or a lane from `pos`
+/// to `to`, `radius` wide; `progress` runs 0..1 up to the hit; `owner` is the fighter winding it up.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Warning {
+    pub owner: usize,
+    pub pos: [f32; 3],
+    pub to: Option<[f32; 3]>,
+    pub radius: f32,
+    pub progress: f32,
 }
 
 impl Fighter {
@@ -410,6 +455,10 @@ impl Fighter {
             wins: 0,
             kos: 0,
             dmg_dealt: 0.0,
+            dmg_by: [0.0; 4],
+            power_ticks: 0,
+            momentum: 0,
+            momentum_t: 0,
             transforms: 0,
             gems_got: 0,
             lunge: 0.0,
@@ -621,6 +670,8 @@ pub struct Brawl {
     pub bodies_off: bool,
     /// Bots hold off a reeling or just-hit human (`brawl_ai::hold_fire_on_human`); off only to measure without it.
     pub fair_to_humans: bool,
+    /// Set round a thrown item's, a blast's or a shot's blow (the summary credits it to items).
+    item_hit: bool,
     /// The Smash fighters' seats: Mario's sim that runs their specials (`brawl_smash.rs`).
     pub seats: [Option<Box<Seat>>; MAXF],
     /// The motion event scripts (hitboxes) the Smash fighters use: the registered table at creation (`smash_hitbox`).
@@ -686,6 +737,7 @@ impl Brawl {
             mon_blast: false,
             bodies_off: false,
             fair_to_humans: true,
+            item_hit: false,
             seats: Default::default(),
             scripts: jumpman_sim::smash_hitbox::registered(),
         };
@@ -779,7 +831,7 @@ impl Brawl {
             let st = self.f[i].stats();
             let f = &mut self.f[i];
             let (wins, kind, hero, team, human, smash) = (f.wins, f.kind, f.hero, f.team, f.human, f.smash);
-            let (kos, dmg, tr, gg) = (f.kos, f.dmg_dealt, f.transforms, f.gems_got);
+            let (kos, dmg, tr, gg, by, pt) = (f.kos, f.dmg_dealt, f.transforms, f.gems_got, f.dmg_by, f.power_ticks);
             *f = Fighter::blank();
             f.wins = wins;
             f.kind = kind;
@@ -789,6 +841,8 @@ impl Brawl {
             f.human = human;
             f.kos = kos;
             f.dmg_dealt = dmg;
+            f.dmg_by = by;
+            f.power_ticks = pt;
             f.transforms = tr;
             f.gems_got = gg;
             f.alive = true;
@@ -1016,7 +1070,14 @@ impl Brawl {
             f.cd_shoot = f.cd_shoot.saturating_sub(1);
             f.burn = f.burn.saturating_sub(1);
             f.size = approach(f.size, target, 1.8 * DT);
+            if f.momentum_t > 0 {
+                f.momentum_t -= 1;
+                if f.momentum_t == 0 {
+                    f.momentum = 0;
+                }
+            }
             if f.power > 0.0 {
+                f.power_ticks += 1;
                 f.power -= DT;
                 if f.power <= 0.0 {
                     f.power = 0.0;
@@ -1905,7 +1966,21 @@ impl Brawl {
         } else {
             0
         };
-        let dmg = dmg * mult * taken * (1.0 + 0.08 * combo.saturating_sub(1).min(4) as f32);
+        // Where the blow came from, and momentum: an aerial blow that lands builds it, and it adds to every blow.
+        let src = if a < 0 || a as usize == v {
+            None
+        } else if self.item_hit {
+            Some(DmgSrc::Items)
+        } else {
+            Some(match self.f[a as usize].act {
+                Act::Nova | Act::Beam => DmgSrc::Power,
+                Act::Special => DmgSrc::Specials,
+                Act::Swing | Act::Shoot | Act::Toss => DmgSrc::Items,
+                _ => DmgSrc::Moves,
+            })
+        };
+        let momentum = if src.is_some() { self.f[a as usize].momentum } else { 0 };
+        let dmg = dmg * mult * taken * (1.0 + 0.08 * combo.saturating_sub(1).min(4) as f32) * (1.0 + MOMENTUM_HIT * momentum as f32);
         let st = victim.stats();
         let weight = st.weight * if victim.powered() { 1.35 } else { 1.0 };
         let ratio = 1.0 + 0.55 * (1.0 - victim.hp_frac());
@@ -1946,8 +2021,16 @@ impl Brawl {
                 self.ev.push(Ev::Combo { id: a as usize, n: combo, pos: [pos[0], pos[1] + 70.0 * victim.size, pos[2]] });
             }
         }
-        if a >= 0 && a as usize != v {
-            self.f[a as usize].dmg_dealt += dmg;
+        if let Some(src) = src {
+            let af = &mut self.f[a as usize];
+            af.dmg_dealt += dmg;
+            af.dmg_by[src as usize] += dmg;
+            // Only players build it: it rewards playing in the air, and the bots' balance is tuned without it.
+            let aerial = matches!(af.act, Act::Dive | Act::DiveSlide | Act::Pound | Act::PoundLand) || !af.grounded;
+            if af.human && src == DmgSrc::Moves && aerial {
+                af.momentum = (af.momentum + 1).min(MOMENTUM_MAX);
+                af.momentum_t = MOMENTUM_TICKS;
+            }
         }
         self.ev.push(Ev::Hit { pos: [pos[0], pos[1] + 70.0 * victim.size, pos[2]], big: heavy || dmg >= 14.0, victim: v });
         if dmg >= 8.0 || heavy {
@@ -1975,6 +2058,48 @@ impl Brawl {
             f.inv = 7;
         }
         true
+    }
+
+    /// Red ground warnings for the big attacks being wound up: the power form's shock wave and seek beam, a ground
+    /// pound on its way down, a hammer swing. Each shows from the start of its wind-up to the frame it hits.
+    pub fn warnings(&self) -> Vec<Warning> {
+        let mut out = Vec::new();
+        for i in 0..self.n {
+            let f = &self.f[i];
+            if !f.alive {
+                continue;
+            }
+            let t = f.act_t as f32;
+            match f.act {
+                Act::Nova if f.act_t <= 11 => {
+                    let r = (430.0 * f.size / POWER_SIZE.min(f.size).max(1.0)).max(430.0);
+                    out.push(Warning { owner: i, pos: f.pos, to: None, radius: r, progress: t / 11.0 });
+                }
+                Act::PoundWind | Act::Pound => {
+                    let r = f.hero.style().pound.radius * (f.size / f.stats().scale).max(1.0);
+                    let ground = self.arena.support(f.pos[0], f.pos[2], f.pos[1] + 10.0).map_or(f.pos[1], |s| s.0);
+                    let progress = if f.act == Act::PoundWind { 0.5 * t / 9.0 } else { 0.5 + 0.5 * (1.0 - ((f.pos[1] - ground) / 400.0).clamp(0.0, 1.0)) };
+                    out.push(Warning { owner: i, pos: [f.pos[0], ground, f.pos[2]], to: None, radius: r, progress });
+                }
+                Act::Swing if f.act_t <= 8 => {
+                    let reach = 215.0 + (f.size - 1.0) * 60.0;
+                    let d = dir_of(f.yaw);
+                    out.push(Warning { owner: i, pos: f.pos, to: Some([f.pos[0] + d[0] * reach, f.pos[1], f.pos[2] + d[1] * reach]), radius: 110.0 * f.size, progress: t / 8.0 });
+                }
+                Act::Beam if f.act_t <= 6 => {
+                    let target = (0..self.n)
+                        .filter(|&j| j != i && self.f[j].alive && self.f[j].team != f.team)
+                        .map(|j| (j, dist2(pos_of(f), pos_of(&self.f[j]))))
+                        .filter(|(_, d)| *d < 1500.0)
+                        .min_by(|a, b| a.1.total_cmp(&b.1));
+                    if let Some((j, _)) = target {
+                        out.push(Warning { owner: i, pos: f.pos, to: Some(self.f[j].pos), radius: 70.0, progress: t / 6.0 });
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
     }
 
     fn ko(&mut self, v: usize, by: i8) {
@@ -2176,7 +2301,12 @@ impl Brawl {
                     let scale = (speed / 800.0).clamp(0.5, 1.2);
                     let landed = match it.ssb {
                         Some(s) => self.smash_item_strike(j, it.owner, s, dir, it.pos),
-                        None => self.hit(j, it.owner, dmg, dir, kb * scale, up),
+                        None => {
+                            self.item_hit = true;
+                            let r = self.hit(j, it.owner, dmg, dir, kb * scale, up);
+                            self.item_hit = false;
+                            r
+                        }
                     };
                     if landed {
                         match it.kind {
@@ -2311,7 +2441,10 @@ impl Brawl {
                 continue;
             }
             self.f[j].inv = 0;
-            if !self.hit(j, owner, dmg * fall, dir, kb * fall, 560.0 * fall) {
+            self.item_hit = true;
+            let landed = self.hit(j, owner, dmg * fall, dir, kb * fall, 560.0 * fall);
+            self.item_hit = false;
+            if !landed {
                 self.f[j].inv = was;
             }
         }
@@ -2354,7 +2487,9 @@ impl Brawl {
                                     self.smash_item_strike(j, p.owner, s, dir, p.pos);
                                 }
                                 None => {
+                                    self.item_hit = true;
                                     self.hit(j, p.owner, 7.0, dir, 190.0, 80.0);
+                                    self.item_hit = false;
                                 }
                             }
                             dead = true;
@@ -2443,7 +2578,9 @@ impl Brawl {
                             if dist2([p.pos[0], p.pos[2]], pos_of(&f)) < f.radius() + 36.0 && p.pos[1] > f.pos[1] - 40.0 && p.pos[1] < f.pos[1] + f.height() {
                                 p.mask |= 1 << j;
                                 let dir = norm2([p.vel[0], p.vel[2]], [1.0, 0.0]);
+                                self.item_hit = true;
                                 self.hit(j, p.owner, 9.0, dir, 330.0, 150.0);
+                                self.item_hit = false;
                             }
                         }
                     }

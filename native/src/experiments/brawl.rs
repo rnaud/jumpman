@@ -652,17 +652,11 @@ impl GemClashExperiment {
             Mode::Versus => {
                 title = if win { "YOU WIN THE MATCH".to_string() } else { format!("{} WINS", Self::name_of(c, c.match_winner.max(0) as usize).to_uppercase()) };
                 sub = format!("{} - first to {} round{} - {} played", self.arena_label(), c.cfg.rounds_to_win, if c.cfg.rounds_to_win == 1 { "" } else { "s" }, c.round);
-                for i in 0..c.n {
-                    let f = &c.f[i];
-                    lines.push(format!("{:<10} rounds {}   KOs {}   damage {:.0}   gems {}   power forms {}", Self::name_of(c, i), f.wins, f.kos, f.dmg_dealt, f.gems_got, f.transforms));
-                }
             }
             Mode::Gauntlet => {
                 title = if win { "GAUNTLET CLEARED".to_string() } else { "GAUNTLET OVER".to_string() };
                 sub = if win { "King Bob-omb is down. The arena is yours.".to_string() } else { format!("You fell at stage {} of {}", c.stage + 1, GAUNTLET_STAGES) };
                 lines.push(format!("Stages cleared {}/{}   lives left {}", c.stage_clears, GAUNTLET_STAGES, c.lives));
-                let f = &c.f[0];
-                lines.push(format!("KOs {}   damage {:.0}   gems {}   power forms {}", f.kos, f.dmg_dealt, f.gems_got, f.transforms));
             }
         }
         if !cheated && !self.recorded {
@@ -684,7 +678,14 @@ impl GemClashExperiment {
         } else {
             lines.push(format!("Matches won: {}", self.best.1));
         }
-        host.brawl.summary = SummaryView { title, sub, lines, win, can_next: false };
+        let shown = if c.cfg.mode == Mode::Gauntlet { 1 } else { c.n };
+        let rows = (0..shown)
+            .map(|i| {
+                let f = &c.f[i];
+                super::brawl_view::SummaryRow { name: Self::name_of(c, i), slot: i, human: f.human, rounds: f.wins, kos: f.kos as u32, dmg_by: f.dmg_by, gems: f.gems_got as u32, power_secs: f.power_ticks as f32 / 30.0 }
+            })
+            .collect();
+        host.brawl.summary = SummaryView { title, sub, lines, rows, win, can_next: false };
         host.brawl.screen = Screen::Summary;
         self.stage = Stage::Summary;
         self.summary_at = self.t;
@@ -1264,6 +1265,16 @@ impl GemClashExperiment {
                 v.kind = 0;
             }
         }
+        // Red ground warnings for the big attacks the others wind up (the player's own are left out: they know).
+        b.warns.clear();
+        for w in c.warnings() {
+            if c.f[w.owner].human && w.owner == 0 {
+                continue;
+            }
+            let pos = bv(Vec3::from_array(w.pos));
+            let to = w.to.map(|t| bv(Vec3::from_array(t)));
+            b.warns.push(super::brawl_view::WarnView { pos, to, radius: w.radius * crate::render::SCALE, progress: w.progress.clamp(0.0, 1.0) });
+        }
         b.smash_items.clear();
         for k in 0..MAXI {
             let it = &c.items[k];
@@ -1373,6 +1384,7 @@ impl GemClashExperiment {
             cv.human = f.human;
             cv.ko = !f.alive;
             cv.hit = self.card_hit[i].value();
+            cv.momentum = if f.alive { f.momentum } else { 0 };
         }
         let secs = c.round_t.max(0.0).ceil() as i32;
         h.clock = if c.phase == Phase::Intro { "--".into() } else { format!("{}:{:02}", secs / 60, secs % 60) };

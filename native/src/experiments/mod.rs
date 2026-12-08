@@ -114,6 +114,7 @@ pub mod swarm;
 pub mod swarm_core;
 pub mod swarm_flow;
 pub mod swarm_fx;
+pub mod brawl_tags;
 pub mod swarm_hero;
 pub mod swarm_levels;
 pub mod swarm_meta;

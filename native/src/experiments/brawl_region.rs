@@ -508,8 +508,12 @@ fn choice_path() -> std::path::PathBuf {
 
 /// The arena picked last time (menu index), 0 when never saved or no longer there.
 pub fn load_choice() -> u8 {
-    let v = std::fs::read_to_string(choice_path()).ok().and_then(|s| s.trim().parse::<usize>().ok()).unwrap_or(0);
-    if v < arena_count() { v as u8 } else { 0 }
+    // With nothing saved, the first match is in the Shifting Sand Pit: plain sand the fighters stand out on, walls to
+    // splat against and a tornado read far better as a fight than the open slope of Bob-omb Summit (the Whomp King's
+    // deck was tried first; the king himself hides too much of the fight).
+    let fallback = Region::parse("sand").unwrap_or(0);
+    let v = std::fs::read_to_string(choice_path()).ok().and_then(|s| s.trim().parse::<usize>().ok()).unwrap_or(fallback);
+    if v < arena_count() { v as u8 } else { fallback as u8 }
 }
 
 pub fn save_choice(arena: u8) {

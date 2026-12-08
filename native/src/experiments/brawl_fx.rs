@@ -4,7 +4,8 @@
 //! ribbons) and drives the per-effect state from the same bridge lists. On the high tier every flash also gets a
 //! spinning star behind it. With `JUMPMAN_FX_QUALITY=off` none of this runs and the flat materials stay.
 use super::brawl_core::{GEMS, GEM_COLORS, MAXF};
-use super::brawl_view::{slot_color, BrawlBridge, FxKind, Pools, FX_MAX};
+use super::brawl_view::{slot_color, BrawlBridge, FxKind, Pools, FX_MAX, WARN_MAX};
+use super::swarm_fx::crowd_dim;
 use super::XpEntity;
 use crate::fx::n64::{self, pat, Mount, N64Fx, N64Meshes, Quality};
 use crate::render::drape::Drape;
@@ -22,6 +23,14 @@ pub struct BrawlFx {
     floor_ring: Vec<Handle<N64Fx>>,
     pillar: Vec<Handle<N64Fx>>,
     telegraph: Handle<N64Fx>,
+    /// Attack warnings, one material each (each throbs on its own wind-up).
+    warn_ring: Vec<Handle<N64Fx>>,
+    warn_lane: Vec<Handle<N64Fx>>,
+    /// Gems as lit crystals (one per gem colour), with a shadow under and a halo round each free one.
+    gem: Vec<Handle<N64Fx>>,
+    gem_extra: Vec<(Entity, Entity)>,
+    gem_shadow: Handle<N64Fx>,
+    gem_glow: Vec<Handle<N64Fx>>,
     bullet: Handle<N64Fx>,
     fireball: Handle<N64Fx>,
 }
@@ -49,6 +58,20 @@ fn build(fx: &mut BrawlFx, commands: &mut Commands, mats: &mut Assets<N64Fx>, me
     fx.floor_ring = (0..MAXF).map(|i| mats.add(N64Fx::new(pat::RING, slot_color(i), true).variant(6).snap(2.0))).collect();
     fx.pillar = (0..GEMS).map(|i| mats.add(N64Fx::new(pat::PILLAR, Color::srgb(GEM_COLORS[i][0], GEM_COLORS[i][1], GEM_COLORS[i][2]), true).extent(2.0).seed(i as f32 * 0.33))).collect();
     fx.telegraph = mats.add(N64Fx::new(pat::RING, c(1.0, 0.2, 0.15), true).variant(5).snap(2.0));
+    // The warnings use the Star Swarm's danger look: a solid red band for a blast, a striped red zone for a lane.
+    fx.warn_ring = (0..WARN_MAX).map(|i| mats.add(N64Fx::new(pat::RING, c(0.95, 0.1, 0.06), false).variant(2).snap(3.0).seed(i as f32 * 0.19))).collect();
+    fx.warn_lane = (0..WARN_MAX).map(|i| mats.add(N64Fx::new(pat::ZONE, c(0.95, 0.1, 0.06), false).variant(4).snap(3.0).seed(i as f32 * 0.23))).collect();
+    let gem_c = |g: usize| c(GEM_COLORS[g][0], GEM_COLORS[g][1], GEM_COLORS[g][2]);
+    fx.gem = (0..GEMS).map(|g| mats.add(N64Fx::new(pat::GEM, gem_c(g), false).snap(2.0).seed(g as f32 * 0.137))).collect();
+    fx.gem_glow = (0..GEMS).map(|g| mats.add(N64Fx::new(pat::GLOW, gem_c(g), true).mount(Mount::Sprite).snap(2.0).seed(g as f32 * 0.137))).collect();
+    fx.gem_shadow = mats.add(N64Fx::new(pat::SHADOW, Color::WHITE, false));
+    fx.gem_extra = (0..GEMS)
+        .map(|g| {
+            let sh = commands.spawn((XpEntity, Mesh3d(meshes.quad.clone()), MeshMaterial3d(fx.gem_shadow.clone()), Transform::default(), Visibility::Hidden, bevy::light::NotShadowCaster)).id();
+            let gl = commands.spawn((XpEntity, Mesh3d(meshes.quad.clone()), MeshMaterial3d(fx.gem_glow[g].clone()), Transform::default(), Visibility::Hidden, bevy::light::NotShadowCaster)).id();
+            (sh, gl)
+        })
+        .collect();
     fx.bullet = mats.add(N64Fx::new(pat::STAR, c(1.0, 1.0, 0.85), true).mount(Mount::Sprite).snap(2.0).spin(5.0));
     fx.fireball = mats.add(N64Fx::new(pat::BURST, c(1.0, 0.5, 0.12), true).mount(Mount::Sprite).snap(2.0).variant(1));
     fx.built = true;
@@ -107,7 +130,7 @@ pub fn style(
     if !pools.is_ready() {
         return;
     }
-    if fx.built && fx.star.first().is_some_and(|(e, _)| !tfs.contains(*e)) {
+    if fx.built && (fx.star.first().is_some_and(|(e, _)| !tfs.contains(*e)) || fx.gem_extra.first().is_some_and(|(e, _)| !tfs.contains(*e))) {
         *fx = BrawlFx::default();
     }
     if !fx.built {
@@ -126,13 +149,70 @@ pub fn style(
         touch(&mut mats, &fx.floor_ring[i], pat::RING, 6, col, 0.0, 1.0);
         let tint = if f.power { f.tint } else { [1.0, 0.82, 0.25] };
         adopt(&mut commands, pools.aura[i], Some(&meshes.sphere), &fx.aura[i], &look);
-        touch(&mut mats, &fx.aura[i], pat::AURA, 0, tint, 0.0, if f.power && f.on { 1.0 } else { 0.0 });
+        // Soft enough that the fighter inside stays readable, and scaled by the EFFECTS OPACITY setting.
+        touch(&mut mats, &fx.aura[i], pat::AURA, 0, tint, 0.0, if f.power && f.on { 0.55 * n64::opacity().max(0.5) } else { 0.0 });
     }
     for (g, e) in pools.pillar.iter().enumerate() {
         adopt(&mut commands, *e, Some(&meshes.pillar), &fx.pillar[g], &look);
     }
     for e in &pools.telegraph {
         adopt(&mut commands, *e, Some(&meshes.ring), &fx.telegraph, &look);
+    }
+    // Attack warnings: never dimmed (they are the threats), brighter and throbbing faster as the hit nears.
+    let warn_rings = bridge.warns.iter().filter(|w| w.to.is_none());
+    let warn_lanes = bridge.warns.iter().filter(|w| w.to.is_some());
+    for (list, ents, ms, mesh, pattern, variant) in [(warn_rings.collect::<Vec<_>>(), &pools.warn_ring, &fx.warn_ring, &meshes.ring, pat::RING, 2u32), (warn_lanes.collect::<Vec<_>>(), &pools.warn_lane, &fx.warn_lane, &meshes.disc, pat::ZONE, 4)] {
+        for (j, e) in ents.iter().enumerate() {
+            adopt(&mut commands, *e, Some(mesh), &ms[j], &look);
+            if let Some(w) = list.get(j) {
+                let p = w.progress;
+                let intensity = (0.6 + 0.4 * p) * (0.85 + 0.15 * (t * (8.0 + 16.0 * p)).sin());
+                touch(&mut mats, &ms[j], pattern, variant, [0.95, 0.1, 0.06], 1.0 - p, intensity);
+            }
+        }
+    }
+    // Gems: lit crystals turning over a soft shadow, a faint halo round the free ones (held ones orbit their carrier).
+    for g in 0..GEMS.min(pools.gem.len()) {
+        let gv = bridge.gems[g];
+        for e in [pools.gem[g], pools.orb[g]] {
+            adopt(&mut commands, e, Some(&meshes.crystal), &fx.gem[g], &look);
+            touch(&mut mats, &fx.gem[g], pat::GEM, 0, GEM_COLORS[g], 0.0, 1.0);
+        }
+        let free = gv.on && !gv.held;
+        let mut at = Vec3::ZERO;
+        let mut size = 0.0;
+        if let Ok((mut tf, _)) = tfs.get_mut(pools.gem[g]) {
+            // The crystal is taller than the old ball: stand it up a little bigger, its tilt kept small.
+            tf.scale = Vec3::new(0.3, 0.42, 0.3);
+            tf.rotation = Quat::from_rotation_y(t * 2.2 + g as f32) * Quat::from_rotation_z(0.15);
+            at = tf.translation;
+            size = 0.42;
+        }
+        if let Ok((mut tf, _)) = tfs.get_mut(pools.orb[g]) {
+            tf.scale = Vec3::new(0.17, 0.24, 0.17);
+        }
+        let want = if free { Visibility::Inherited } else { Visibility::Hidden };
+        let (sh, gl) = fx.gem_extra[g];
+        if let Ok((mut tf, mut v)) = tfs.get_mut(sh) {
+            if *v != want {
+                *v = want;
+            }
+            let hover = (at.y - size - gv.pos.y).max(0.0);
+            let r = 0.42 / (1.0 + hover * 1.5);
+            tf.translation = gv.pos + Vec3::Y * 0.04;
+            tf.rotation = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+            tf.scale = Vec3::new(r, r, 1.0);
+        }
+        touch(&mut mats, &fx.gem_shadow, pat::SHADOW, 0, [0.0; 3], 0.0, 1.0);
+        if let Ok((mut tf, mut v)) = tfs.get_mut(gl) {
+            if *v != want {
+                *v = want;
+            }
+            tf.translation = at;
+            tf.rotation = Quat::IDENTITY;
+            tf.scale = Vec3::splat(size * 2.2);
+        }
+        touch(&mut mats, &fx.gem_glow[g], pat::GLOW, 0, GEM_COLORS[g], 0.0, 0.5);
     }
     // Projectiles: bullets are glowing stars, mortar shots fireballs.
     for (k, slot) in pools.proj.iter().enumerate() {
@@ -153,6 +233,9 @@ pub fn style(
 
     // Hit rings, flashes and beams.
     let (mut r_i, mut f_i, mut b_i) = (0usize, 0usize, 0usize);
+    // Many hits at once all dim together (never below 40%), so a brawl in a corner does not white out the fighters;
+    // the EFFECTS OPACITY setting scales all of them.
+    let dim = crowd_dim(bridge.fx.iter().filter(|f| f.on).count(), 5.0) * n64::opacity();
     for fv in bridge.fx.iter().filter(|f| f.on) {
         let k = (fv.age / fv.life.max(0.01)).clamp(0.0, 1.0);
         let col = if fv.color == [0.0; 3] {
@@ -168,8 +251,9 @@ pub fn style(
                 let e = pools.fx_ring[r_i];
                 adopt(&mut commands, e, Some(&meshes.ring), &fx.ring[r_i], &look);
                 // A big shock wave is jagged, a combo ring crisp.
-                let variant = if fv.radius >= 500.0 { 1 } else { 0 };
-                touch(&mut mats, &fx.ring[r_i], pat::RING, variant, col, k, (1.0 - k) * 1.5);
+                // Soft inside (`pat::SOFT`): a bright edge over a faint fill, so fighters stay readable under a blast.
+                let variant = if fv.radius >= 500.0 { 1 } else { 0 } + pat::SOFT;
+                touch(&mut mats, &fx.ring[r_i], pat::RING, variant, col, k, (1.0 - k) * 1.5 * dim);
                 r_i += 1;
             }
             FxKind::Flash if f_i < pools.fx_flash.len() => {
@@ -177,6 +261,7 @@ pub fn style(
                 adopt(&mut commands, e, Some(&meshes.quad), &fx.flash[f_i], &look);
                 let spark = fv.radius < 90.0;
                 let intensity = 1.0 - ((k - 0.33) / 0.67).max(0.0).powi(2);
+                let intensity = intensity * dim;
                 touch(&mut mats, &fx.flash[f_i], if spark { pat::STAR } else { pat::BURST }, 0, col, k, intensity);
                 let mut at = Vec3::ZERO;
                 let mut size = 0.0;
@@ -209,7 +294,7 @@ pub fn style(
             FxKind::Beam if b_i < pools.fx_beam.len() => {
                 let e = pools.fx_beam[b_i];
                 adopt(&mut commands, e, Some(&meshes.ribbon), &fx.beam[b_i], &look);
-                touch(&mut mats, &fx.beam[b_i], pat::BEAM, 0, col, k, 1.0 - k * k * 0.7);
+                touch(&mut mats, &fx.beam[b_i], pat::BEAM, 0, col, k, (1.0 - k * k * 0.7) * dim.max(0.7));
                 if let Ok((mut tf, _)) = tfs.get_mut(e) {
                     // The legacy box is a thin bar; the ribbon needs room for the jagged bolt.
                     tf.scale.x = 0.75 * (1.0 - 0.3 * k);

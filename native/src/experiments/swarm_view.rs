@@ -295,8 +295,9 @@ impl Plugin for SwarmViewPlugin {
         app.init_resource::<super::swarm_fx::SwarmFx>().add_systems(Update, super::swarm_fx::reset.after(super::run_frame).run_if(|b: Res<SwarmBridge>| !b.active));
         app.add_plugins((super::swarm_chest_view::ChestViewPlugin, super::swarm_shrine_view::ShrineViewPlugin));
         app.add_systems(Update, cleanup.after(super::run_frame).run_if(|b: Res<SwarmBridge>| !b.active));
-        app.add_systems(Update, super::swarm_hero::outline.after(super::run_frame).run_if(|b: Res<SwarmBridge>| b.active));
-        app.add_systems(Update, super::swarm_hero::clear.after(super::run_frame).run_if(|b: Res<SwarmBridge>| !b.active));
+        // The hero's outline (Star Swarm and Gem Clash), and Gem Clash's bot outlines in their slot colours.
+        app.add_systems(Update, (super::swarm_hero::outline, super::swarm_hero::outline_roots).after(super::run_frame).run_if(super::swarm_hero::wanted));
+        app.add_systems(Update, super::swarm_hero::clear.after(super::run_frame).run_if(not(super::swarm_hero::wanted)));
         app.add_systems(Update, push_foes.after(super::run_frame).before(super::foes_view::sync_foes).run_if(|b: Res<SwarmBridge>| b.active));
     }
 }

@@ -9,6 +9,7 @@ use bevy::pbr::{DistanceFog, FogFalloff, Material, MaterialPipeline, MaterialPip
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::shader::ShaderRef;
 use bevy::prelude::*;
+use crate::button_marker::LoadWithSettings;
 use bevy::render::mesh::MeshVertexBufferLayoutRef;
 use bevy::render::render_resource::{AsBindGroup, RenderPipelineDescriptor,  SpecializedMeshPipelineError};
 
@@ -103,6 +104,7 @@ impl Plugin for SkyPlugin {
             .init_resource::<FogRefresh>()
             .init_resource::<SkyPalette>()
             .init_resource::<CourseLook>()
+            .init_resource::<Panorama>()
             .add_systems(Update, update_dome)
             .add_systems(Startup, spawn_sky.in_set(crate::progress::PersistentSpawn))
             .add_systems(Update, (update_environment, follow_camera.after(crate::CameraSet).after(crate::experiments::apply_camera), debug_pitch.after(crate::CameraSet).after(crate::experiments::apply_camera).before(follow_camera)));
@@ -165,10 +167,37 @@ pub struct SkyMaterial {
     mid: Vec4,
     #[uniform(2)]
     bottom: Vec4,
-    /// x: cloud amount, y: time (s), z: 1 when the camera is HDR (the ray-traced tier), see `sky_dome.wesl`.
+    /// x: cloud amount, y: time (s), z: 1 when the camera is HDR (the ray-traced tier), w: 1 to draw `panorama`
+    /// (the course's own skybox), see `sky_dome.wesl`.
     #[uniform(3)]
     params: Vec4,
+    #[texture(4)]
+    #[sampler(5)]
+    panorama: Option<Handle<Image>>,
 }
+
+/// The SM64 skybox each course loads (`LOAD_MIO0 ... _<name>_skybox` in the decomp's `levels/<id>/script.c`); the
+/// importer writes them to `extracted/textures/skyboxes/<name>.png` from the player's own ROM. Courses without one (the
+/// castle, caves, clock) keep the gradient.
+pub fn skybox_of(course: &str) -> Option<&'static str> {
+    Some(match course {
+        "bob" | "castle_grounds" | "castle_courtyard" | "ddd" | "thi" | "ttm" => "water",
+        "wf" | "rr" | "sa" | "totwc" | "wmotr" => "cloud_floor",
+        "jrb" => "clouds",
+        "ccm" | "sl" => "ccm",
+        "bbh" => "bbh",
+        "lll" | "bitfs" | "bowser_2" => "bitfs",
+        "bitdw" | "bowser_1" => "bidw",
+        "bits" | "bowser_3" => "bits",
+        "ssl" => "ssl",
+        "wdw" => "wdw",
+        _ => return None,
+    })
+}
+
+/// The skybox panorama in use: which one, and its image.
+#[derive(Resource, Default)]
+struct Panorama(Option<(&'static str, Handle<Image>)>);
 
 fn linear(c: [f32; 3]) -> Vec4 {
     let l = Color::srgb(c[0], c[1], c[2]).to_linear();
@@ -177,7 +206,7 @@ fn linear(c: [f32; 3]) -> Vec4 {
 
 impl SkyMaterial {
     fn new(p: &SkyPalette, time: f32) -> Self {
-        Self { top: linear(p.top), mid: linear(p.mid), bottom: linear(p.bottom), params: Vec4::new(p.clouds, time, if crate::lighting::rt_support().active { 1.0 } else { 0.0 }, 0.0) }
+        Self { top: linear(p.top), mid: linear(p.mid), bottom: linear(p.bottom), params: Vec4::new(p.clouds, time, if crate::lighting::rt_support().active { 1.0 } else { 0.0 }, 0.0), panorama: None }
     }
 }
 
@@ -194,17 +223,50 @@ impl Material for SkyMaterial {
 }
 
 /// Push the palette (and the cloud clock) into the dome's material.
-fn update_dome(palette: Res<SkyPalette>, time: Res<Time>, domes: Query<&MeshMaterial3d<SkyMaterial>, With<SkyDome>>, mut materials: ResMut<Assets<SkyMaterial>>, mut forced: Local<Option<Option<f32>>>) {
+#[allow(clippy::too_many_arguments)]
+fn update_dome(
+    palette: Res<SkyPalette>,
+    time: Res<Time>,
+    sim: Res<GameSim>,
+    shell: Option<Res<crate::experiments::Shell>>,
+    root: Res<crate::render::AssetRoot>,
+    assets: Res<AssetServer>,
+    mut pano: ResMut<Panorama>,
+    domes: Query<&MeshMaterial3d<SkyMaterial>, With<SkyDome>>,
+    mut materials: ResMut<Assets<SkyMaterial>>,
+    mut forced: Local<Option<Option<f32>>>,
+) {
     let forced = *forced.get_or_insert_with(|| std::env::var("JUMPMAN_SKY_CLOUDS").ok().and_then(|v| v.parse::<f32>().ok()));
     let mut palette = *palette;
     if let Some(c) = forced {
         palette.clouds = c;
     }
+    // The course's own skybox, while the course itself is on screen (a minigame that swaps in its own arena keeps its
+    // gradient) and the player's import has the image. `JUMPMAN_SKYBOX=0` turns it off.
+    let hidden = shell.as_ref().is_some_and(|s| s.course_hidden);
+    let want = skybox_of(&sim.course.request.id).filter(|n| !hidden && std::env::var("JUMPMAN_SKYBOX").as_deref() != Ok("0") && root.0.join(format!("extracted/textures/skyboxes/{n}.png")).is_file());
+    if pano.0.as_ref().map(|p| p.0) != want {
+        pano.0 = want.map(|n| {
+            let h: Handle<Image> = assets.load_builder_with_settings(format!("extracted/textures/skyboxes/{n}.png"), |s: &mut bevy::image::ImageLoaderSettings| {
+                s.sampler = bevy::image::ImageSampler::Descriptor(bevy::image::ImageSamplerDescriptor {
+                    address_mode_u: bevy::image::ImageAddressMode::Repeat,
+                    address_mode_v: bevy::image::ImageAddressMode::ClampToEdge,
+                    ..bevy::image::ImageSamplerDescriptor::linear()
+                });
+            });
+            (n, h)
+        });
+    }
+    let image = pano.0.as_ref().map(|p| p.1.clone());
     for m in &domes {
         // Don't touch the asset (and re-upload) when nothing moves.
         let Some(mat) = materials.get(&m.0) else { continue };
-        let next = SkyMaterial::new(&palette, if palette.clouds > 0.0 { time.elapsed_secs() } else { mat.params.y });
-        if next.top != mat.top || next.mid != mat.mid || next.bottom != mat.bottom || next.params != mat.params {
+        let mut next = SkyMaterial::new(&palette, if palette.clouds > 0.0 { time.elapsed_secs() } else { mat.params.y });
+        if image.is_some() {
+            next.params.w = 1.0;
+            next.panorama = image.clone();
+        }
+        if next.top != mat.top || next.mid != mat.mid || next.bottom != mat.bottom || next.params != mat.params || next.panorama != mat.panorama {
             if let Some(mut mat) = materials.get_mut(&m.0) {
                 *mat = next;
             }
