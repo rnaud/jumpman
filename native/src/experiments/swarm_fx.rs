@@ -64,7 +64,7 @@ pub fn crowd_dim(n: usize, budget: f32) -> f32 {
 
 /// A ring-list kind the player's own weapons make (as opposed to the swarm's warnings).
 fn own_effect(kind: u8) -> bool {
-    kind != 9 && kind != 0
+    !matches!(kind, 0 | 9 | 13 | 14)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -98,6 +98,9 @@ fn ring_look(kind: u8) -> Look {
         7 => l(pat::SLASH, 0, [0.42, 0.78, 1.0], true, Shape::Sector),
         8 => l(pat::RING, 3 + pat::SOFT, [0.55, 0.85, 1.0], true, Shape::Ring),
         9 => l(pat::RING, 2, [1.0, 0.2, 0.12], true, Shape::Ring),
+        // Attack warnings: the blast circle in the meteor's danger band, a charge lane as a red stretched zone.
+        13 => l(pat::RING, 2, [0.95, 0.1, 0.06], false, Shape::Ring),
+        14 => l(pat::ZONE, 4, [0.95, 0.1, 0.06], false, Shape::Disc),
         10 => l(pat::ZONE, pat::SOFT, [1.0, 0.42, 0.1], true, Shape::Disc),
         11 => l(pat::ZONE, 1 + pat::SOFT, [0.45, 0.9, 0.25], false, Shape::Disc),
         12 => l(pat::ZONE, 2 + pat::SOFT, [0.5, 0.2, 0.85], false, Shape::Disc),
@@ -336,7 +339,8 @@ pub fn style(
         }
     }
     let live_bolts = bridge.bolts.iter().filter(|b| b.kind != 0).count();
-    let bolt_dim = crowd_dim(live_bolts, BOLT_BUDGET);
+    // The player's shots and rings also follow the EFFECTS OPACITY setting.
+    let bolt_dim = crowd_dim(live_bolts, BOLT_BUDGET) * crate::fx::n64::opacity();
     if (bolt_dim - fx.bolt_dim).abs() > 0.03 || fx.bolt_dim == 0.0 {
         fx.bolt_dim = bolt_dim;
         for h in &fx.bolt {
@@ -473,7 +477,7 @@ pub fn style(
 
     // Rings and ground zones.
     let own = bridge.rings.iter().filter(|r| own_effect(r.kind)).count();
-    let own_dim = crowd_dim(own, OWN_FX_BUDGET);
+    let own_dim = crowd_dim(own, OWN_FX_BUDGET) * crate::fx::n64::opacity();
     for (i, slot) in pools.ring.iter().enumerate() {
         let Some((e, _, _)) = slot else { continue };
         let item = bridge.rings[i];
@@ -514,6 +518,8 @@ pub fn style(
             // A blast's flash is brief by itself; the ring and sparks fade out behind it.
             6 => (0.35 + item.aux * 0.65).min(0.9),
             9 => (item.aux * 1.4).min(1.0),
+            // Warnings brighten and throb faster as the hit nears (`aux` is how far along the wind-up is).
+            13 | 14 => (0.6 + 0.4 * item.aux) * (0.85 + 0.15 * (now * (8.0 + 16.0 * item.aux)).sin()),
             _ => (item.aux * 1.4).min(1.0),
         } * if own_effect(kind) { own_dim } else { 1.0 };
         touch(&mut mats, &fx.ring[i], lk.color, k, intensity);
@@ -605,6 +611,13 @@ pub fn gallery(mut bridge: ResMut<SwarmBridge>) {
         let r = if i < RING_SLOTS { 5.5 } else { 9.0 };
         let life = if kind >= 10 { 1.0 } else { 0.4 + (t * 0.7 + j as f32 * 0.37) % 0.6 };
         *item = super::swarm_view::RItem { kind, pos: me + Vec3::new(a.cos() * r, 0.1, a.sin() * r), yaw: a, scale: if kind >= 10 { 2.6 } else { 2.0 }, aux: 1.0 - (t * 0.9 + j as f32 * 0.29) % 1.0 * life };
+    }
+    // The attack warnings: a blast circle and a charge lane, their wind-up looping.
+    let w = RING_SLOTS + ZONE_SLOTS;
+    let p = (t * 0.6) % 1.0;
+    for (j, (dx, dz)) in [(6.0, 0.0), (-6.0, 0.0), (0.0, 6.0), (0.0, -6.0)].into_iter().enumerate() {
+        let lane = j % 2 == 1;
+        bridge.rings[w + j] = super::swarm_view::RItem { kind: if lane { 14 } else { 13 }, pos: me + Vec3::new(dx, 0.1, dz), yaw: 0.6, scale: if lane { 4.0 } else { 2.2 }, aux: p };
     }
     // A level-up and a chest every 3 s.
     let beat = (t / 3.0) as u32;

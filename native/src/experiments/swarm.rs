@@ -29,7 +29,7 @@ use super::swarm_core::*;
 use super::swarm_levels::{LevelDef, LEVELS};
 use super::swarm_meta::{self, Meta};
 use super::swarm_chest_view::CompassPt;
-use super::swarm_view::{BriefAction, Briefing, CardView, NumItem, RItem, Summary};
+use super::swarm_view::{BriefAction, Briefing, CardAction, CardView, NumItem, RItem, Summary};
 use super::{CamPose, Experiment, ExperimentId, Host, StepOverride};
 use crate::render::to_bevy;
 use bevy::math::DVec3;
@@ -367,6 +367,43 @@ fn hero_of(c: crate::characters::Character) -> Hero {
     }
 }
 
+/// This tick's technique triggers for `hero`: (Ground Quake, Dive Strike). A quake fires on the tick the move lands; a
+/// dive strike hurts for as long as the move lasts.
+fn hero_moves(hero: Hero, action: u32, last_action: u32, arg: f64, swing: Option<jumpman_sim::link::combat::Swing>, last_swing: Option<jumpman_sim::link::combat::Swing>) -> (bool, bool) {
+    use jumpman_sim::characters::{BANJO_BARGE, BANJO_PECK, BANJO_ROLL};
+    use jumpman_sim::link::combat::Swing;
+    let pound = action == ACT_GROUND_POUND_LAND && last_action != ACT_GROUND_POUND_LAND;
+    let mario_rush = matches!(action, ACT_DIVE | ACT_DIVE_SLIDE | ACT_SLIDE_KICK | ACT_SLIDE_KICK_SLIDE | ACT_JUMP_KICK | ACT_LONG_JUMP);
+    match hero {
+        Hero::Link => {
+            // Link has no ground pound (Z targets): his spin attack and the landing blow of a jump slash shake the ground.
+            let big = |s: Option<Swing>| s.is_some_and(|s| s.is_spin() || s.is_landing());
+            let quake = big(swing) && swing != last_swing;
+            let rolling = action == ACT_WALKING && arg == 1.0;
+            let jump_slash = swing.is_some_and(|s| s.is_jump()) || action == ACT_JUMP_KICK;
+            (quake, rolling || jump_slash)
+        }
+        Hero::Banjo => (pound, mario_rush || (action == ACT_MOVE_PUNCHING && (arg == BANJO_ROLL || arg == BANJO_BARGE)) || (action == ACT_JUMP_KICK && arg == BANJO_PECK)),
+        _ => (pound, mario_rush),
+    }
+}
+
+/// A movement trick that builds momentum: Mario's long jump, wall kick, triple jump, flips and slide kick (also
+/// Banjo's, who moves like him), Link's roll and his flips, and Banjo's own roll and talon trot.
+fn hero_trick(hero: Hero, action: u32, last_action: u32, arg: f64, last_arg: f64) -> bool {
+    use jumpman_sim::characters::BANJO_ROLL;
+    let entered = |a: u32| action == a && last_action != a;
+    let mario = [ACT_LONG_JUMP, ACT_WALL_KICK_AIR, ACT_TRIPLE_JUMP, ACT_BACKFLIP, ACT_SIDE_FLIP, ACT_SLIDE_KICK].into_iter().any(entered);
+    match hero {
+        Hero::Link => {
+            let roll = action == ACT_WALKING && arg == 1.0 && !(last_action == ACT_WALKING && last_arg == 1.0);
+            roll || [ACT_BACKFLIP, ACT_SIDE_FLIP, ACT_WALL_KICK_AIR, ACT_LONG_JUMP].into_iter().any(entered)
+        }
+        Hero::Banjo => mario || (action == ACT_MOVE_PUNCHING && arg == BANJO_ROLL && !(last_action == ACT_MOVE_PUNCHING && last_arg == BANJO_ROLL)),
+        _ => mario,
+    }
+}
+
 fn hero_name(h: Hero) -> &'static str {
     match h {
         Hero::Plain => "HERO",
@@ -378,7 +415,7 @@ fn hero_name(h: Hero) -> &'static str {
 
 /// Test hooks that skip the records.
 fn cheating() -> bool {
-    ["JUMPMAN_SWARM_START", "JUMPMAN_SWARM_XP", "JUMPMAN_SWARM_GOD", "JUMPMAN_SWARM_UPGRADES", "JUMPMAN_SWARM_BUILD", "JUMPMAN_SWARM_AUTOPICK", "JUMPMAN_SWARM_TP"].iter().any(|k| std::env::var_os(k).is_some())
+    ["JUMPMAN_SWARM_START", "JUMPMAN_SWARM_XP", "JUMPMAN_SWARM_GOD", "JUMPMAN_SWARM_UPGRADES", "JUMPMAN_SWARM_BUILD", "JUMPMAN_SWARM_AUTOPICK", "JUMPMAN_SWARM_TP", "JUMPMAN_SWARM_LUCK"].iter().any(|k| std::env::var_os(k).is_some())
 }
 
 /// The course's collision as the chest planner sees it.
@@ -451,6 +488,11 @@ pub struct StarSwarmExperiment {
     /// Seconds since entering (render clock, keeps running while paused).
     t: f64,
     last_action: u32,
+    /// Link's swing last tick (a new spin or jump-slash landing is his Ground Quake).
+    last_swing: Option<jumpman_sim::link::combat::Swing>,
+    last_arg: f64,
+    /// The start kit being browsed in the briefing (a locked one shows its goal).
+    loadout_pick: Option<usize>,
     was_air: bool,
     meta: Meta,
     level: &'static LevelDef,
@@ -575,7 +617,7 @@ impl StarSwarmExperiment {
     pub fn new() -> Self {
         let seed = run_seed();
         let level = level();
-        Self { core: Swarm::new(seed), seed, runs: 0, t: 0.0, last_action: 0, was_air: false, meta: Meta::default(), level, tier_i: tier_index(), new_best: false, briefing: false, card_gen_shown: 0, cards_at: 0.0, over_at: 0.0, sfx_tick: 0, yaws: vec![0.0; ENEMY_SLOTS], first_run: true, center: [level.center[0], 0.0, level.center[1]], terrain: None, follow: Follow::new(), shake: Default::default(), hitstop_until: 0.0, safe: [0.0; 3], safe_prev: [0.0; 3], safe_tick: 0, cam_dist: 0.0, chests_planned: false, plan_wait: 0, chest_log_done: false, bot: None, last_count: 0, upgrades_seen: [0; UPGRADE_COUNT], build_gen: 0 }
+        Self { core: Swarm::new(seed), seed, runs: 0, t: 0.0, last_action: 0, last_arg: 0.0, loadout_pick: None, last_swing: None, was_air: false, meta: Meta::default(), level, tier_i: tier_index(), new_best: false, briefing: false, card_gen_shown: 0, cards_at: 0.0, over_at: 0.0, sfx_tick: 0, yaws: vec![0.0; ENEMY_SLOTS], first_run: true, center: [level.center[0], 0.0, level.center[1]], terrain: None, follow: Follow::new(), shake: Default::default(), hitstop_until: 0.0, safe: [0.0; 3], safe_prev: [0.0; 3], safe_tick: 0, cam_dist: 0.0, chests_planned: false, plan_wait: 0, chest_log_done: false, bot: None, last_count: 0, upgrades_seen: [0; UPGRADE_COUNT], build_gen: 0 }
     }
 
     fn start_run(&mut self, host: &mut Host) {
@@ -586,7 +628,10 @@ impl StarSwarmExperiment {
         let perks = swarm_meta::perks(self.meta.rank());
         // Test hook: `JUMPMAN_SWARM_CAP=<n>` sets the live-foe cap (frame-time measurements at a fixed crowd size).
         let cap = std::env::var("JUMPMAN_SWARM_CAP").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or_else(enemy_cap);
-        self.core = Swarm::start(seed, cap, hero, tier, perks);
+        let pick = self.meta.loadout_of(hero);
+        self.loadout_pick = None;
+        let kit = swarm_meta::loadouts(hero).get(pick).map_or(hero.starters(), |l| l.kit);
+        self.core = Swarm::start_with(seed, cap, hero, tier, perks, kit);
         // Explore mode: the whole course, no arena edge or storm; the walk mask is streamed in as the player moves.
         self.core.explore = true;
         self.core.storm = false;
@@ -639,6 +684,8 @@ impl StarSwarmExperiment {
         }
         self.new_best = false;
         self.last_action = 0;
+        self.last_swing = None;
+        self.last_arg = 0.0;
         self.was_air = false;
         self.cards_at = 0.0;
         self.card_gen_shown = 0;
@@ -912,7 +959,21 @@ impl StarSwarmExperiment {
             bits: m.bits,
             next_bits: if rank >= swarm_meta::MAX_RANK { 0 } else { swarm_meta::bits_for_rank(rank + 1) },
             hero: hero_name(hero_of(host.bridge.character)),
+            loadout: self.shown_loadout(host),
+            loadout_count: swarm_meta::loadouts(hero_of(host.bridge.character)).len(),
+            loadout_name: swarm_meta::loadouts(hero_of(host.bridge.character)).get(self.shown_loadout(host)).map_or("", |l| l.name),
+            loadout_blurb: swarm_meta::loadouts(hero_of(host.bridge.character)).get(self.shown_loadout(host)).map_or("", |l| l.blurb),
+            loadout_goal: {
+                let h = hero_of(host.bridge.character);
+                let i = self.shown_loadout(host);
+                (!self.meta.loadout_open(h, i)).then(|| swarm_meta::loadouts(h).get(i).map_or("", |l| l.goal.text()))
+            },
         }
+    }
+
+    /// The kit the briefing shows: the one being browsed, else the hero's pick.
+    fn shown_loadout(&self, host: &Host) -> usize {
+        self.loadout_pick.unwrap_or_else(|| self.meta.loadout_of(hero_of(host.bridge.character)))
     }
 
     fn level_index(&self) -> usize {
@@ -922,6 +983,9 @@ impl StarSwarmExperiment {
     fn finish(&mut self, host: &mut Host) {
         let secs = self.core.secs();
         let mut res = self.meta.finish_run(self.level.key, self.tier_i, secs, self.core.kills, self.core.won, cheating());
+        for name in self.meta.finish_hero(self.core.hero, secs, self.core.won, cheating()) {
+            host.toast(&format!("NEW START KIT: {name}!"), 2.5);
+        }
         // Gold from chests is paid out as star bits on top of the run's own.
         if !cheating() && self.core.gold > 0 {
             let extra = self.core.gold / 12;
@@ -955,6 +1019,10 @@ impl StarSwarmExperiment {
             bosses: self.core.bosses + self.core.final_spawned as u32,
             unlocked_tier: self.core.won && self.tier_i + 1 < swarm_meta::TIERS && self.meta.wins_by_tier[self.tier_i] == 1,
         });
+        let mut damage: Vec<(&'static str, f32)> = ALL_UPGRADES.iter().filter(|u| self.core.dmg_by[u.index()] >= 1.0).map(|u| (u.info().name, self.core.dmg_by[u.index()])).collect();
+        damage.sort_by(|a, b| b.1.total_cmp(&a.1));
+        host.bridge.damage = damage;
+        host.bridge.timeline = self.core.picks.iter().map(|(t, u, r)| (*t, u.info().name, *r, u.is_evolution())).collect();
         host.bridge.summary_ready = false;
         host.set_player_visible(true);
     }
@@ -1158,6 +1226,25 @@ impl StarSwarmExperiment {
                 item.kind = 0;
             }
         }
+        // Red ground warnings before a bomber's blast and an elite's or a boss's charge (the nearest first).
+        let mut warns: Vec<(f32, Warning)> = core.enemies.iter().filter_map(|e| e.warning(me).map(|w| (dist2(e.pos, me), w))).collect();
+        warns.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for i in 0..WARN_SLOTS {
+            let item = &mut b.rings[RING_SLOTS + ZONE_SLOTS + i];
+            match warns.get(i) {
+                Some((_, w)) => match w.end {
+                    None => *item = RItem { kind: 13, pos: self.at(w.pos, 10.0), yaw: 0.0, scale: (w.radius * crate::render::SCALE).max(0.01), aux: w.progress },
+                    Some(end) => {
+                        let mid = [(w.pos[0] + end[0]) * 0.5, (w.pos[1] + end[1]) * 0.5];
+                        let (from, to) = (self.at(w.pos, 7.0), self.at(end, 7.0));
+                        let d = to - from;
+                        let half = (d.x * d.x + d.z * d.z).sqrt() * 0.5 + w.radius * crate::render::SCALE * 0.5;
+                        *item = RItem { kind: 14, pos: self.at(mid, 7.0), yaw: (-d.x).atan2(-d.z), scale: half.max(0.01), aux: w.progress };
+                    }
+                },
+                None => item.kind = 0,
+            }
+        }
         for i in 0..ORBIT_MAX {
             let item = &mut b.orbit[i];
             if i < core.orbit_count {
@@ -1242,6 +1329,8 @@ impl StarSwarmExperiment {
         b.hud.storm = false;
         b.hud.boss = core.boss_bar.map(|(k, f)| (k as u8, f));
         b.hud.chests = core.pending_chests;
+        b.hud.momentum = core.momentum_stacks;
+        b.hud.momentum_left = core.momentum as f32 / MOMENTUM_TICKS as f32;
         // The build list follows the upgrades.
         if self.upgrades_seen != core.up.levels {
             self.upgrades_seen = core.up.levels;
@@ -1262,10 +1351,10 @@ impl StarSwarmExperiment {
             b.cards.clear();
             b.cards_chest = false;
             if let Some(c) = want {
-                for u in c.as_slice() {
+                for (i, u) in c.as_slice().iter().enumerate() {
                     let info = u.info();
                     let lv = core.up.level(*u);
-                    b.cards.push(CardView { name: info.name, desc: info.desc, from: lv, to: lv + 1, rare: info.rare, evo: u.is_evolution() });
+                    b.cards.push(CardView { name: info.name, desc: u.card_text(core.hero, c.rarity[i]), from: lv, to: lv + 1, rarity: c.rarity[i], evo: u.is_evolution() });
                 }
                 b.cards_chest = c.chest;
                 b.focus = 0;
@@ -1276,6 +1365,7 @@ impl StarSwarmExperiment {
             }
             b.card_gen = b.card_gen.wrapping_add(1);
         }
+        b.card_tools = [core.rerolls, core.banishes, core.skips];
         b.cards_ready = want.is_some() && self.t - self.cards_at >= CARD_LOCKOUT;
         b.summary_ready = b.summary.is_some() && self.t - self.over_at >= SUMMARY_LOCKOUT;
     }
@@ -1361,6 +1451,8 @@ impl Experiment for StarSwarmExperiment {
                 KeyCode::ArrowRight | KeyCode::KeyD => host.bridge.brief_action = Some(BriefAction::Level(1)),
                 KeyCode::ArrowUp | KeyCode::KeyW => host.bridge.brief_action = Some(BriefAction::Tier(1)),
                 KeyCode::ArrowDown | KeyCode::KeyS => host.bridge.brief_action = Some(BriefAction::Tier(-1)),
+                KeyCode::KeyQ => host.bridge.brief_action = Some(BriefAction::Loadout(-1)),
+                KeyCode::KeyE => host.bridge.brief_action = Some(BriefAction::Loadout(1)),
                 KeyCode::Enter | KeyCode::Space => host.bridge.brief_action = Some(BriefAction::Start),
                 _ => return false,
             }
@@ -1434,9 +1526,15 @@ impl Experiment for StarSwarmExperiment {
             mario.vel[1] *= 1.0 + stats.jump_bonus as f64;
         }
         self.was_air = air;
-        let pound_land = mario.action == ACT_GROUND_POUND_LAND && self.last_action != ACT_GROUND_POUND_LAND;
-        let rush = matches!(mario.action, ACT_DIVE | ACT_DIVE_SLIDE | ACT_SLIDE_KICK | ACT_SLIDE_KICK_SLIDE | ACT_JUMP_KICK | ACT_LONG_JUMP);
+        // The techniques follow each hero's own moves (`hero_moves`): Ground Quake on Mario's and Banjo's ground pound or
+        // Link's spin attack and jump-slash landing, Dive Strike on Mario's dives and kicks, Link's roll and jump slash and
+        // Banjo's roll, barge and peck.
+        let swing = mario.link.swing;
+        let (pound_land, rush) = hero_moves(self.core.hero, mario.action, self.last_action, mario.action_arg, swing, self.last_swing);
+        let trick = hero_trick(self.core.hero, mario.action, self.last_action, mario.action_arg, self.last_arg);
+        self.last_arg = mario.action_arg;
         self.last_action = mario.action;
+        self.last_swing = swing;
         // Swift Boots: extra distance on top of whatever the physics produced this step.
         if stats.move_bonus > 0.0 {
             let (vx, vz) = if air {
@@ -1446,6 +1544,25 @@ impl Experiment for StarSwarmExperiment {
                 (yaw.sin() * mario.forward_vel.max(0.0), yaw.cos() * mario.forward_vel.max(0.0))
             };
             let k = stats.move_bonus as f64;
+            host.shift_mario([vx * k, 0.0, vz * k]);
+        }
+        if trick {
+            self.core.trick();
+            if self.core.momentum_stacks >= MOMENTUM_MAX {
+                host.toast("FULL MOMENTUM!", 0.8);
+            }
+        }
+        // Momentum: a little more speed per stack, on top of the boots.
+        if self.core.momentum_stacks > 0 && !self.core.paused() {
+            let mario = &host.sim.mario;
+            let air = mario.action & ACT_FLAG_AIR != 0;
+            let (vx, vz) = if air {
+                (mario.vel[0], mario.vel[2])
+            } else {
+                let yaw = angle_to_radians(mario.face_angle[1]);
+                (yaw.sin() * mario.forward_vel.max(0.0), yaw.cos() * mario.forward_vel.max(0.0))
+            };
+            let k = 0.05 * self.core.momentum_stacks as f64;
             host.shift_mario([vx * k, 0.0, vz * k]);
         }
         // Course creatures cannot hurt the player (the swarm does).
@@ -1651,6 +1768,21 @@ impl Experiment for StarSwarmExperiment {
                 self.card_gen_shown = 0;
             }
         }
+        if let Some(act) = host.bridge.card_action.take() {
+            let ready = self.core.choices.is_some() && self.t - self.cards_at >= CARD_LOCKOUT;
+            let done = ready
+                && match act {
+                    CardAction::Reroll => self.core.reroll(),
+                    CardAction::Banish(i) => self.core.banish(i),
+                    CardAction::Skip => self.core.skip(),
+                };
+            if done {
+                host.fx("star_sound", host.sim.mario.pos);
+                self.card_gen_shown = 0;
+                // A new hand: it is shown at once (no second lockout).
+                self.cards_at = self.t - CARD_LOCKOUT;
+            }
+        }
         // Brief flicker while invulnerable.
         let blink = self.core.player.iframes > 0 && !self.core.over && (self.t * 18.0) as i64 % 2 == 0;
         host.set_player_visible(!blink);
@@ -1692,6 +1824,19 @@ impl StarSwarmExperiment {
                 }
                 host.bridge.briefing = Some(self.briefing(host));
             }
+            BriefAction::Loadout(d) => {
+                // Browse every kit, locked ones too (they show their goal); START takes the hero's own if locked.
+                let hero = hero_of(host.bridge.character);
+                let n = swarm_meta::loadouts(hero).len() as i32;
+                let key = swarm_meta::hero_key(hero).to_string();
+                let cur = self.loadout_pick.unwrap_or_else(|| self.meta.loadout_of(hero)) as i32;
+                let next = (cur + d).rem_euclid(n.max(1)) as usize;
+                self.loadout_pick = Some(next);
+                if self.meta.loadout_open(hero, next) {
+                    self.meta.loadout.insert(key, next);
+                }
+                host.bridge.briefing = Some(self.briefing(host));
+            }
             BriefAction::Start => {
                 self.briefing = false;
                 host.bridge.briefing = None;
@@ -1713,6 +1858,29 @@ mod tests {
     use crate::game::runner::GameSim;
     use crate::game::world::CourseRequest;
     use std::path::PathBuf;
+
+    #[test]
+    fn each_heros_own_moves_fire_the_techniques_and_build_momentum() {
+        use jumpman_sim::characters::{BANJO_BARGE, BANJO_ROLL};
+        // Mario: the ground pound's landing quakes, a dive rushes.
+        assert_eq!(hero_moves(Hero::Mario, ACT_GROUND_POUND_LAND, ACT_GROUND_POUND, 0.0, None, None), (true, false));
+        assert_eq!(hero_moves(Hero::Mario, ACT_GROUND_POUND_LAND, ACT_GROUND_POUND_LAND, 0.0, None, None), (false, false), "once per landing");
+        assert!(hero_moves(Hero::Mario, ACT_DIVE, ACT_JUMP, 0.0, None, None).1);
+        // Link: his roll rushes (he has no ground pound).
+        assert!(hero_moves(Hero::Link, ACT_WALKING, ACT_IDLE, 1.0, None, None).1);
+        assert!(!hero_moves(Hero::Link, ACT_GROUND_POUND_LAND, ACT_GROUND_POUND, 0.0, None, None).0);
+        // Banjo: roll and barge rush.
+        assert!(hero_moves(Hero::Banjo, ACT_MOVE_PUNCHING, ACT_WALKING, BANJO_ROLL, None, None).1);
+        assert!(hero_moves(Hero::Banjo, ACT_MOVE_PUNCHING, ACT_WALKING, BANJO_BARGE, None, None).1);
+        // Tricks: once on entering the move.
+        assert!(hero_trick(Hero::Mario, ACT_LONG_JUMP, ACT_WALKING, 0.0, 0.0));
+        assert!(!hero_trick(Hero::Mario, ACT_LONG_JUMP, ACT_LONG_JUMP, 0.0, 0.0));
+        assert!(hero_trick(Hero::Mario, ACT_WALL_KICK_AIR, ACT_JUMP, 0.0, 0.0));
+        assert!(hero_trick(Hero::Link, ACT_WALKING, ACT_WALKING, 1.0, 0.0), "Link's roll starts");
+        assert!(!hero_trick(Hero::Link, ACT_WALKING, ACT_WALKING, 1.0, 1.0));
+        assert!(hero_trick(Hero::Banjo, ACT_MOVE_PUNCHING, ACT_WALKING, BANJO_ROLL, 0.0));
+        assert!(!hero_trick(Hero::Mario, ACT_WALKING, ACT_IDLE, 0.0, 0.0));
+    }
 
     /// The imported data (`JUMPMAN_TEST_ASSETS` points at another import, e.g. one on an external drive).
     fn assets() -> PathBuf {

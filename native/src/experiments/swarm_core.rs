@@ -26,6 +26,8 @@ pub const BOLT_SLOTS: usize = 128;
 pub const ORB_SLOTS: usize = 64;
 pub const GEM_SLOTS: usize = 320;
 pub const RING_SLOTS: usize = 16;
+/// Red ground warnings drawn before a bomber's blast and an elite's or a boss's charge.
+pub const WARN_SLOTS: usize = 12;
 pub const ORBIT_MAX: usize = 6;
 pub const BOOM_SLOTS: usize = 8;
 /// Half the side of the square arena.
@@ -309,6 +311,15 @@ pub fn special_weights(secs: f32) -> [f32; 2] {
 // Weapons, tomes and evolutions (see `SWARM_WEAPONS.md`)
 // ---------------------------------------------------------------------------------------------
 
+/// Rerolls, banishes and skips at the start of a run (a boss kill adds a reroll).
+/// Momentum lasts this long after the last trick (3 s), stacks up to this many times, each this much more damage.
+pub const MOMENTUM_TICKS: u16 = 90;
+pub const MOMENTUM_MAX: u8 = 3;
+pub const MOMENTUM_DAMAGE: f32 = 0.12;
+pub const START_REROLLS: u8 = 3;
+pub const START_BANISHES: u8 = 2;
+pub const START_SKIPS: u8 = 2;
+
 /// Weapons you can carry at once.
 pub const WEAPON_SLOTS: usize = 5;
 /// Level cap of every weapon.
@@ -476,6 +487,17 @@ impl Upgrade {
     pub fn index(self) -> usize {
         self as usize
     }
+    /// The card text for `hero`: the techniques name that hero's own moves.
+    pub fn desc_for(self, hero: Hero) -> &'static str {
+        match (self, hero) {
+            (Upgrade::Quake, Hero::Link) => "Technique: your spin attack and jump-slash landings send out a shockwave that hits harder and wider.",
+            (Upgrade::Quake, Hero::Banjo) => "Technique: Beak Buster and ground-pound shockwave hits harder and wider.",
+            (Upgrade::Dive, Hero::Link) => "Technique: rolls and jump slashes smash foes in your path.",
+            (Upgrade::Dive, Hero::Banjo) => "Technique: rolls, barges and pecks smash foes in your path.",
+            (Upgrade::Earthshaker, Hero::Link) => "Your spin shockwave is huge and rolls a second time.",
+            _ => self.info().desc,
+        }
+    }
     pub fn is_evolution(self) -> bool {
         self.index() >= Upgrade::StarStorm.index()
     }
@@ -506,20 +528,175 @@ impl Upgrade {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// How strong a card's level is (Megabonk-style rarity, our own odds and numbers): every card rolls one; the level it
+/// adds counts [`Rarity::mult`] times. Luck (the Luck Tome) and chests make the better ones likelier.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default, Hash)]
+pub enum Rarity {
+    #[default]
+    Common,
+    Uncommon,
+    Rare,
+    Epic,
+    Legendary,
+}
+
+impl Rarity {
+    pub const ALL: [Rarity; 5] = [Rarity::Common, Rarity::Uncommon, Rarity::Rare, Rarity::Epic, Rarity::Legendary];
+    /// What one level of this rarity is worth, in plain levels. Common is a little under one so that the average card,
+    /// at the base odds, is worth about what a level was before rarity (the tuning holds).
+    pub fn mult(self) -> f32 {
+        match self {
+            Rarity::Common => 1.0,
+            Rarity::Uncommon => 1.15,
+            Rarity::Rare => 1.35,
+            Rarity::Epic => 1.6,
+            Rarity::Legendary => 2.0,
+        }
+    }
+    /// Extra weapon damage a weapon level of this rarity adds (a common level adds none).
+    pub fn weapon_bonus(self) -> f32 {
+        match self {
+            Rarity::Common => 0.0,
+            Rarity::Uncommon => 0.05,
+            Rarity::Rare => 0.1,
+            Rarity::Epic => 0.18,
+            Rarity::Legendary => 0.3,
+        }
+    }
+    /// The rarity as a word in a sentence.
+    pub fn word(self) -> &'static str {
+        match self {
+            Rarity::Common => "Common",
+            Rarity::Uncommon => "Uncommon",
+            Rarity::Rare => "Rare",
+            Rarity::Epic => "Epic",
+            Rarity::Legendary => "Legendary",
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Rarity::Common => "COMMON",
+            Rarity::Uncommon => "UNCOMMON",
+            Rarity::Rare => "RARE",
+            Rarity::Epic => "EPIC",
+            Rarity::Legendary => "LEGENDARY",
+        }
+    }
+    /// Frame colour: grey, green, blue, purple, gold.
+    pub fn rgb(self) -> u32 {
+        match self {
+            Rarity::Common => 0xb8bfcc,
+            Rarity::Uncommon => 0x5fd35a,
+            Rarity::Rare => 0x4fa3ff,
+            Rarity::Epic => 0xb65cff,
+            Rarity::Legendary => 0xffb02e,
+        }
+    }
+    /// Draw weights at `luck` (Luck Tome levels) from a level-up or a chest.
+    pub fn weights(luck: f32, chest: bool) -> [f32; 5] {
+        let up = 1.0 + 0.3 * luck;
+        let mut w = [60.0, 25.0, 10.0 * up, 4.0 * up * up, 1.0 * up * up];
+        if chest {
+            // A chest is never common and is twice as likely to be epic or better.
+            w[0] = 0.0;
+            w[3] *= 2.0;
+            w[4] *= 2.0;
+        }
+        w
+    }
+    pub fn roll(rng: &mut Rng, luck: f32, chest: bool) -> Rarity {
+        let w = Rarity::weights(luck, chest);
+        let total: f32 = w.iter().sum();
+        let mut r = rng.f32() * total;
+        for (i, x) in w.iter().enumerate() {
+            if r < *x {
+                return Rarity::ALL[i];
+            }
+            r -= x;
+        }
+        Rarity::Common
+    }
+}
+
+impl Upgrade {
+    /// The card's text at `rarity` for `hero`: a tome's numbers are the ones this level really adds; a weapon or
+    /// technique above common says how much stronger the level is.
+    pub fn card_text(self, hero: Hero, rarity: Rarity) -> String {
+        if !self.has_rarity() {
+            return self.desc_for(hero).to_string();
+        }
+        let m = rarity.mult();
+        let pct = |base: f32| (base * m).round() as i32;
+        let faster = |k: f32| ((1.0 - k.powf(m)) * 100.0).round() as i32;
+        match self {
+            Upgrade::Damage => format!("All weapons hit {}% harder.", pct(20.0)),
+            Upgrade::FireRate => format!("All weapons recharge {}% faster.", faster(0.88)),
+            Upgrade::Area => format!("Blasts, auras, zones and stars grow {}%.", pct(25.0)),
+            Upgrade::Speed => format!("Run and fly {}% faster.", pct(7.0)),
+            Upgrade::Jump => format!("Jump {}% higher.", pct(10.0)),
+            Upgrade::Vitality => format!("+{} max health and a small heal.", pct(30.0)),
+            Upgrade::Regen => format!("Recover {:.1} health per second.", 0.8 * m),
+            Upgrade::Magnet => format!("Gems fly to you from {}% further.", pct(30.0)),
+            Upgrade::Crit => format!("+{}% chance for double damage, and better cards.", pct(8.0)),
+            Upgrade::Armor => format!("Take {}% less damage.", faster(0.92)),
+            Upgrade::Growth => format!("Gems give {}% more experience.", pct(12.0)),
+            _ if rarity > Rarity::Common => {
+                let extra = if self.is_weapon() { 100.0 * rarity.weapon_bonus() } else { 100.0 * (m - 1.0) };
+                format!("{} {} level: +{}% {}.", self.desc_for(hero), rarity.word(), extra.round() as i32, if self.is_weapon() { "damage" } else { "strength" })
+            }
+            _ => self.desc_for(hero).to_string(),
+        }
+    }
+
+    /// Whether the card rolls a rarity: the ones whose level is a count (one more projectile, one more pierce), the
+    /// one-off Second Chance and the evolutions do not.
+    pub fn has_rarity(self) -> bool {
+        !self.is_evolution() && !matches!(self, Upgrade::Bolts | Upgrade::Pierce | Upgrade::SecondChance)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Upgrades {
     pub levels: [u8; UPGRADE_COUNT],
+    /// What the rarity of the levels taken added on top of one per level (`Rarity::mult - 1`, summed).
+    pub bonus: [f32; UPGRADE_COUNT],
+    /// Banished from the offers for the rest of the run.
+    pub banned: [bool; UPGRADE_COUNT],
 }
 
 impl Default for Upgrades {
     fn default() -> Self {
-        Self { levels: [0; UPGRADE_COUNT] }
+        Self { levels: [0; UPGRADE_COUNT], bonus: [0.0; UPGRADE_COUNT], banned: [false; UPGRADE_COUNT] }
     }
 }
 
 impl Upgrades {
     pub fn level(&self, u: Upgrade) -> u8 {
         self.levels[u.index()]
+    }
+    /// The levels counted with their rarity (a legendary level is worth 2; a weapon's are plain levels).
+    pub fn power(&self, u: Upgrade) -> f32 {
+        if u.is_weapon() {
+            return self.levels[u.index()] as f32;
+        }
+        (self.levels[u.index()] as f32 + self.bonus[u.index()]).max(0.0)
+    }
+    /// A weapon's damage multiplier from the rarity of its levels (1 for plain levels).
+    pub fn weapon_mult(&self, u: Upgrade) -> f32 {
+        if u.is_weapon() { 1.0 + self.bonus[u.index()] } else { 1.0 }
+    }
+    /// Take one level of the given rarity.
+    pub fn take_rarity(&mut self, u: Upgrade, r: Rarity) -> bool {
+        if !self.take(u) {
+            return false;
+        }
+        if u.is_weapon() {
+            // A weapon's level keeps its pattern step; its rarity adds damage on top.
+            self.bonus[u.index()] += r.weapon_bonus();
+        } else if u.has_rarity() {
+            self.bonus[u.index()] += r.mult() - 1.0;
+        }
+        true
     }
     pub fn maxed(&self, u: Upgrade) -> bool {
         self.level(u) >= u.info().max
@@ -543,13 +720,14 @@ impl Upgrades {
         u.requirement().is_some_and(|r| r.iter().all(|(need, lv)| self.level(*need) >= *lv))
     }
     pub fn eligible(&self, u: Upgrade, player_level: u32) -> bool {
-        !self.maxed(u) && player_level >= u.info().min_level && (!u.is_evolution() || self.evolution_ready(u)) && (!u.is_weapon() || self.level(u) > 0 || self.free_slots() > 0)
+        !self.banned[u.index()] && !self.maxed(u) && player_level >= u.info().min_level && (!u.is_evolution() || self.evolution_ready(u)) && (!u.is_weapon() || self.level(u) > 0 || self.free_slots() > 0)
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Choices {
     pub items: [Upgrade; 3],
+    pub rarity: [Rarity; 3],
     pub len: usize,
     /// Opened from a chest rather than a level-up.
     pub chest: bool,
@@ -587,7 +765,7 @@ pub fn roll_choices_ex(rng: &mut Rng, owned: &Upgrades, player_level: u32, chest
             n += 1;
         }
     }
-    let mut out = Choices { items: [Upgrade::Damage; 3], len: 0, chest };
+    let mut out = Choices { items: [Upgrade::Damage; 3], rarity: [Rarity::Common; 3], len: 0, chest };
     // A ready evolution is the best card in the game: it leads most level-ups and every chest.
     if ne > 0 && rng.chance(if chest { 1.0 } else { 0.7 }) {
         out.items[0] = evos[rng.below(ne as u32) as usize];
@@ -677,6 +855,12 @@ pub fn roll_choices_ex(rng: &mut Rng, owned: &Upgrades, player_level: u32, chest
             out.len += 1;
         }
     }
+    // Every card rolls its rarity (the Luck Tome tips the odds).
+    // Test hook: `JUMPMAN_SWARM_LUCK=<n>` adds luck (screenshots of the rare frames).
+    let luck = owned.power(Upgrade::Crit) + std::env::var("JUMPMAN_SWARM_LUCK").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
+    for i in 0..out.len {
+        out.rarity[i] = if out.items[i].has_rarity() { Rarity::roll(rng, luck, chest) } else { Rarity::Common };
+    }
     out
 }
 
@@ -718,6 +902,11 @@ pub struct Stats {
     pub armor: f32,
     pub xp_mult: f32,
     pub dive: u8,
+    /// Ground Quake and Dive Strike levels counted with their rarity.
+    pub quake_pow: f32,
+    pub dive_pow: f32,
+    /// Each weapon's damage multiplier from the rarity of its levels.
+    pub wmul: [f32; UPGRADE_COUNT],
     pub star_storm: bool,
     pub supernova: bool,
     pub earthshaker: bool,
@@ -725,7 +914,8 @@ pub struct Stats {
 }
 
 pub fn derive_stats(u: &Upgrades) -> Stats {
-    let l = |x: Upgrade| u.level(x) as f32;
+    // Tomes count their levels with rarity (`Upgrades::power`); counts and weapon patterns go by plain levels.
+    let l = |x: Upgrade| u.power(x);
     let has = |x: Upgrade| u.level(x) > 0;
     let (boom, strike, whirl) = (u.level(Upgrade::Boomerang) as u32, u.level(Upgrade::Lightning) as u32, u.level(Upgrade::Whirl));
     let (stars, nova, qty) = (u.level(Upgrade::Stars) as u32, u.level(Upgrade::Nova) as u32, u.level(Upgrade::Bolts) as u32);
@@ -762,6 +952,9 @@ pub fn derive_stats(u: &Upgrades) -> Stats {
         armor: 0.92f32.powf(l(Upgrade::Armor)),
         xp_mult: 1.0 + 0.12 * l(Upgrade::Growth),
         dive: u.level(Upgrade::Dive),
+        quake_pow: u.power(Upgrade::Quake),
+        dive_pow: u.power(Upgrade::Dive),
+        wmul: std::array::from_fn(|i| u.weapon_mult(ALL_UPGRADES[i])),
         star_storm: has(Upgrade::StarStorm),
         supernova: has(Upgrade::Supernova),
         earthshaker: has(Upgrade::Earthshaker),
@@ -811,10 +1004,41 @@ impl Enemy {
     pub fn fuse(&self) -> f32 {
         if self.kind == EnemyKind::Bomber && self.state == 1 { 1.0 - self.timer.max(0) as f32 / BOMB_FUSE as f32 } else { 0.0 }
     }
+    /// The red ground warning of the attack this foe is winding up, if it is one the player should see coming: a
+    /// bomber's blast (any bomber), an elite dasher's lunge and a boss's charge.
+    pub fn warning(&self, target: [f32; 2]) -> Option<Warning> {
+        if !self.alive || self.state != 1 {
+            return None;
+        }
+        let (total, reach) = match self.kind {
+            EnemyKind::Bomber => {
+                let radius = if self.elite { 420.0 } else { 310.0 };
+                return Some(Warning { pos: self.pos, end: None, radius, progress: self.fuse() });
+            }
+            EnemyKind::Dasher if self.elite => (12.0, DASH_SPEED * 14.0),
+            EnemyKind::Chomp => (30.0, 40.0 * 26.0),
+            EnemyKind::Tyrant => (26.0, 30.0 * 20.0),
+            _ => return None,
+        };
+        let to = [target[0] - self.pos[0], target[1] - self.pos[1]];
+        let d = (to[0] * to[0] + to[1] * to[1]).sqrt().max(0.001);
+        let end = [self.pos[0] + to[0] / d * reach, self.pos[1] + to[1] / d * reach];
+        Some(Warning { pos: self.pos, end: Some(end), radius: self.radius, progress: (1.0 - self.timer.max(0) as f32 / total).clamp(0.0, 1.0) })
+    }
     /// Animation pose of a ported species, for the view.
     pub fn pose(&self) -> super::foes::Pose {
         foes::pose_of(self)
     }
+}
+
+/// A telegraphed attack: a circle (`end` is `None`) or a lane from `pos` to `end`, `radius` wide; `progress` runs
+/// 0..1 up to the hit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Warning {
+    pub pos: [f32; 2],
+    pub end: Option<[f32; 2]>,
+    pub radius: f32,
+    pub progress: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1286,6 +1510,19 @@ pub struct Swarm {
     pub shrines: Vec<super::swarm_shrines::Shrine>,
     pub pots: Vec<super::swarm_shrines::Pot>,
     pub curses: u32,
+    /// Card-hand tools left this run: draw a new hand, strike a card from the run, or pass on a hand.
+    pub rerolls: u8,
+    pub banishes: u8,
+    pub skips: u8,
+    /// Momentum: a long jump, a wall kick, a flip or a slide (each hero's own) adds a stack, up to
+    /// [`MOMENTUM_MAX`]; each stack is [`MOMENTUM_DAMAGE`] more damage and a little more speed while it lasts.
+    pub momentum: u16,
+    pub momentum_stacks: u8,
+    /// Every card taken: when (run seconds), what, and its rarity (the summary's timeline).
+    pub picks: Vec<(f32, Upgrade, Rarity)>,
+    /// Damage dealt by each upgrade's attacks (the summary's breakdown), and the source of the attack being resolved.
+    pub dmg_by: [f32; UPGRADE_COUNT],
+    pub(super) src: Option<Upgrade>,
     pub rng: Rng,
     pub tick: u32,
     pub player: PlayerState,
@@ -1373,12 +1610,17 @@ impl Swarm {
 
     /// A run for a character on a difficulty, with the rank's perks.
     pub fn start(seed: u64, cap: usize, hero: Hero, tier: Tier, perks: Perks) -> Self {
+        Self::start_with(seed, cap, hero, tier, perks, hero.starters())
+    }
+
+    /// A run that starts with `kit` instead of the hero's own starters (an unlocked loadout).
+    pub fn start_with(seed: u64, cap: usize, hero: Hero, tier: Tier, perks: Perks, kit: &[Upgrade]) -> Self {
         let mut s = Self::with_cap(seed, cap);
         s.hero = hero;
         s.tier = tier;
         s.perks = perks;
         s.up = Upgrades::default();
-        for u in hero.starters() {
+        for u in kit {
             s.up.take(*u);
         }
         s.stats = derive_stats(&s.up);
@@ -1438,6 +1680,14 @@ impl Swarm {
             choices: None,
             pending_levels: 0,
             pending_chests: 0,
+            rerolls: START_REROLLS,
+            banishes: START_BANISHES,
+            skips: START_SKIPS,
+            momentum: 0,
+            momentum_stacks: 0,
+            picks: Vec::new(),
+            dmg_by: [0.0; UPGRADE_COUNT],
+            src: None,
             over: false,
             won: false,
             kills: 0,
@@ -1531,7 +1781,8 @@ impl Swarm {
             return false;
         }
         let u = c.items[index];
-        self.up.take(u);
+        self.up.take_rarity(u, c.rarity[index]);
+        self.picks.push((self.secs(), u, c.rarity[index]));
         let old_max = self.player.max_hp;
         self.refresh_stats();
         if self.stats.max_hp > old_max {
@@ -1546,6 +1797,68 @@ impl Swarm {
         }
         self.offer();
         true
+    }
+
+    /// A movement trick landed (the host tells which): one more momentum stack, and the clock starts over.
+    pub fn trick(&mut self) {
+        if self.over {
+            return;
+        }
+        self.momentum_stacks = (self.momentum_stacks + 1).min(MOMENTUM_MAX);
+        self.momentum = MOMENTUM_TICKS;
+    }
+
+    /// Damage multiplier from momentum.
+    pub fn momentum_mult(&self) -> f32 {
+        1.0 + MOMENTUM_DAMAGE * self.momentum_stacks as f32
+    }
+
+    /// Draw a new hand for the same level-up or chest (one reroll).
+    pub fn reroll(&mut self) -> bool {
+        let Some(c) = self.choices else { return false };
+        if self.rerolls == 0 {
+            return false;
+        }
+        self.rerolls -= 1;
+        self.redeal(c.chest);
+        true
+    }
+
+    /// Strike the card at `index` from the rest of the run and deal a new hand (it costs a banish, not a reroll).
+    pub fn banish(&mut self, index: usize) -> bool {
+        let Some(c) = self.choices else { return false };
+        if self.banishes == 0 || index >= c.len {
+            return false;
+        }
+        self.banishes -= 1;
+        self.up.banned[c.items[index].index()] = true;
+        self.redeal(c.chest);
+        true
+    }
+
+    /// Pass on this hand: no card, a small heal instead.
+    pub fn skip(&mut self) -> bool {
+        let Some(c) = self.choices else { return false };
+        if self.skips == 0 {
+            return false;
+        }
+        self.skips -= 1;
+        self.heal(0.1 * self.player.max_hp);
+        self.choices = None;
+        if c.chest {
+            self.pending_chests = self.pending_chests.saturating_sub(1);
+        } else {
+            self.pending_levels = self.pending_levels.saturating_sub(1);
+        }
+        self.offer();
+        true
+    }
+
+    fn redeal(&mut self, chest: bool) {
+        let c = roll_choices_ex(&mut self.rng, &self.up, self.player.level, chest);
+        if c.len > 0 {
+            self.choices = Some(c);
+        }
     }
 
     /// Roll the next card set when a level-up or a chest is waiting (chests first).
@@ -1582,9 +1895,16 @@ impl Swarm {
 
     pub fn tick(&mut self, f: &PlayerFrame) {
         self.ev = Events::default();
+        self.src = None;
         self.nums.clear();
         if self.paused() {
             return;
+        }
+        if self.momentum > 0 {
+            self.momentum -= 1;
+            if self.momentum == 0 {
+                self.momentum_stacks = 0;
+            }
         }
         // Where the player stood last tick: his path this tick is swept against the foes' bodies (no tunnelling).
         let prev_pos = if self.tick == 0 { f.pos } else { self.player.pos };
@@ -2597,7 +2917,7 @@ impl Swarm {
                         a += (if extra % 2 == 1 { 1.0 } else { -1.0 }) * 0.12 * ((extra + 1) / 2) as f32;
                     }
                     let crit = self.rng.chance(crit_roll);
-                    let dmg = self.stats.damage * self.stats.star_dmg * if crit { 2.0 } else { 1.0 };
+                    let dmg = self.stats.damage * self.stats.star_dmg * self.stats.wmul[Upgrade::Stars.index()] * if crit { 2.0 } else { 1.0 };
                     self.fire_bolt(p, a, dmg, crit);
                 }
                 self.volley_n += 1;
@@ -2605,7 +2925,7 @@ impl Swarm {
                     let phase = self.rng.range(0.0, std::f32::consts::TAU);
                     for k in 0..10 {
                         let a = phase + k as f32 / 10.0 * std::f32::consts::TAU;
-                        self.fire_bolt(p, a, 0.6 * self.stats.damage, false);
+                        self.fire_bolt(p, a, 0.6 * self.stats.damage * self.stats.wmul[Upgrade::Stars.index()], false);
                     }
                 }
                 self.fire_cd = self.stats.interval;
@@ -2622,7 +2942,8 @@ impl Swarm {
                 let sn = self.stats.supernova;
                 self.nova_cd = ((130.0 - 18.0 * lvl) * if sn { 0.7 } else { 1.0 }) as u32;
                 let radius = (380.0 + 50.0 * lvl) * self.stats.area * if sn { 1.6 } else { 1.0 };
-                let dmg = 0.9 * self.stats.damage * (1.0 + 0.25 * lvl) * if sn { 1.5 } else { 1.0 };
+                let dmg = 0.9 * self.stats.damage * (1.0 + 0.25 * lvl) * self.stats.wmul[Upgrade::Nova.index()] * if sn { 1.5 } else { 1.0 };
+                self.src = Some(Upgrade::Nova);
                 self.add_ring(RingKind::Nova, p, radius, 12);
                 self.ev.nova = true;
                 self.area_damage(p, radius, dmg, if sn { 50.0 } else { 0.0 });
@@ -2634,7 +2955,8 @@ impl Swarm {
             if self.whirl_cd == 0 {
                 self.whirl_cd = self.stats.whirl_interval.max(12);
                 let r = self.stats.whirl_radius;
-                let dmg = self.stats.damage * (1.2 + 0.2 * self.stats.whirl as f32);
+                let dmg = self.stats.damage * (1.2 + 0.2 * self.stats.whirl as f32) * self.stats.wmul[Upgrade::Whirl.index()];
+                self.src = Some(Upgrade::Whirl);
                 self.add_ring(RingKind::Slash, p, r, 7);
                 self.ev.slash = true;
                 self.area_damage(p, r, dmg, 45.0);
@@ -2676,7 +2998,8 @@ impl Swarm {
         let base = (best.1[1] - p[1]).atan2(best.1[0] - p[0]);
         let n = self.stats.boomerangs as usize;
         let size = if self.stats.comet { 1.5 } else { 1.0 };
-        let dmg = 0.9 * self.stats.damage * (1.0 + 0.15 * self.up.level(Upgrade::Boomerang) as f32);
+        let dmg = 0.9 * self.stats.damage * (1.0 + 0.15 * self.up.level(Upgrade::Boomerang) as f32) * self.stats.wmul[Upgrade::Boomerang.index()];
+        self.src = Some(Upgrade::Boomerang);
         for k in 0..n {
             let spread = if n == 1 { 0.0 } else { (k as f32 / (n - 1) as f32 - 0.5) * 1.1 };
             let a = base + spread;
@@ -2751,7 +3074,8 @@ impl Swarm {
                     continue;
                 }
                 let crit = self.rng.chance(self.stats.crit);
-                let dmg = 2.6 * self.stats.damage * if crit { 2.0 } else { 1.0 };
+                let dmg = 2.6 * self.stats.damage * self.stats.wmul[Upgrade::Lightning.index()] * if crit { 2.0 } else { 1.0 };
+                self.src = Some(Upgrade::Lightning);
                 let at = self.enemies[i].pos;
                 if (struck as usize) < NUM_STRIKES {
                     self.ev.strike_pos[struck as usize] = at;
@@ -2784,8 +3108,9 @@ impl Swarm {
         if !rushing || self.stats.dive == 0 || self.tick % 3 != 0 {
             return;
         }
-        let lvl = self.stats.dive as f32;
+        let lvl = self.stats.dive_pow;
         let dmg = self.stats.damage * (1.4 + 0.7 * lvl);
+        self.src = Some(Upgrade::Dive);
         let p = self.player.pos;
         self.ev.rush_hit = true;
         self.area_damage(p, (200.0 + 20.0 * lvl) * self.stats.area.sqrt(), dmg, 60.0);
@@ -2840,6 +3165,7 @@ impl Swarm {
                     self.bolt_blast(b.pos, b.blast, b.dmg, b.kind);
                     break;
                 }
+                self.src = Some(b.kind.source());
                 self.damage_enemy_ex(i, b.dmg, b.crit);
                 let e = &mut self.enemies[i];
                 if e.alive && !e.kind.is_boss() && b.kind != BoltKind::Beam {
@@ -2869,7 +3195,8 @@ impl Swarm {
         let p = self.player.pos;
         let radius = ORBIT_RADIUS * self.stats.area.sqrt();
         let hit_r = 62.0 * self.stats.area.sqrt();
-        let dmg = 0.6 * self.stats.damage;
+        let dmg = 0.6 * self.stats.damage * self.stats.wmul[Upgrade::Orbit.index()];
+        self.src = Some(Upgrade::Orbit);
         let mut near = std::mem::take(&mut self.near);
         for e in self.enemies.iter_mut().filter(|e| e.alive) {
             e.orbit_cd = e.orbit_cd.saturating_sub(1);
@@ -2896,7 +3223,8 @@ impl Swarm {
     }
 
     fn quake(&mut self) {
-        let lvl = self.stats.quake as f32;
+        let lvl = self.stats.quake_pow;
+        self.src = Some(Upgrade::Quake);
         let es = self.stats.earthshaker;
         let radius = (420.0 + 80.0 * lvl) * if es { 1.6 } else { 1.0 };
         let dmg = self.stats.damage * (2.2 + 0.8 * lvl);
@@ -2917,6 +3245,7 @@ impl Swarm {
         self.echo.0 -= 1;
         if self.echo.0 == 0 {
             let (_, c, r, d) = self.echo;
+            self.src = Some(Upgrade::Quake);
             self.add_ring(RingKind::Quake, c, r, 10);
             self.ev.quake = true;
             self.area_damage(c, r, d, 80.0);
@@ -2985,7 +3314,11 @@ impl Swarm {
         }
         let tyrant = e.kind == EnemyKind::Tyrant;
         let dmg = if tyrant && self.tyrant_shield > 0 { dmg * TYRANT_SHIELD_LEAK } else { dmg };
-        e.hp -= dmg * if e.freeze > 0 { arms::SHATTER } else { 1.0 };
+        let dmg = dmg * if e.freeze > 0 { arms::SHATTER } else { 1.0 } * (1.0 + MOMENTUM_DAMAGE * self.momentum_stacks as f32);
+        if let Some(src) = self.src {
+            self.dmg_by[src.index()] += dmg.min(e.hp.max(0.0));
+        }
+        e.hp -= dmg;
         if tyrant {
             self.tyrant_gates(i);
         }
@@ -3016,8 +3349,12 @@ impl Swarm {
         }
         // Shatter: frozen foes take extra damage from everything.
         let dmg = if e.freeze > 0 { dmg * arms::SHATTER } else { dmg };
+        let dmg = dmg * (1.0 + MOMENTUM_DAMAGE * self.momentum_stacks as f32);
         let tyrant = e.kind == EnemyKind::Tyrant;
         let dmg = if tyrant && self.tyrant_shield > 0 { dmg * TYRANT_SHIELD_LEAK } else { dmg };
+        if let Some(src) = self.src {
+            self.dmg_by[src.index()] += dmg.min(e.hp.max(0.0));
+        }
         e.hp -= dmg;
         e.flash = 4;
         let at = e.pos;
@@ -3051,6 +3388,8 @@ impl Swarm {
             EnemyKind::King | EnemyKind::Chomp | EnemyKind::Tyrant => {
                 self.ev.boss_killed = true;
                 self.lull_until = self.tick + LULL_TICKS;
+                // A boss pays a reroll.
+                self.rerolls = self.rerolls.saturating_add(1);
                 for k in 0..5 {
                     let a = k as f32 * 1.2566;
                     self.drop_gem(GemKind::Xp, [pos[0] + a.cos() * 140.0, pos[1] + a.sin() * 140.0], xp / 5);
@@ -3349,6 +3688,125 @@ mod tests {
 
     fn frame_at(x: f32, z: f32) -> PlayerFrame {
         PlayerFrame { pos: [x, z], height: 0.0, pound_land: false, ..Default::default() }
+    }
+
+    fn perks1() -> Perks {
+        Perks { damage: 1.0, max_hp: 0.0, xp: 1.0 }
+    }
+
+    #[test]
+    fn rarity_odds_climb_with_luck_and_chests_and_scale_the_card() {
+        let w0 = Rarity::weights(0.0, false);
+        let w5 = Rarity::weights(5.0, false);
+        let share = |w: [f32; 5], i: usize| w[i] / w.iter().sum::<f32>();
+        assert!(share(w5, 4) > share(w0, 4) && share(w5, 0) < share(w0, 0), "luck makes legendaries likelier");
+        assert_eq!(Rarity::weights(0.0, true)[0], 0.0, "a chest never deals a common");
+        let mut rng = Rng::new(9);
+        let n = 20000;
+        let mut count = [0u32; 5];
+        for _ in 0..n {
+            count[Rarity::roll(&mut rng, 0.0, false) as usize] += 1;
+        }
+        assert!(count[0] > count[1] && count[1] > count[2] && count[2] > count[3] && count[3] > count[4] && count[4] > 0, "{count:?}");
+        // Rarer is stronger, on the card and in the stats.
+        let (mut a, mut b) = (Upgrades::default(), Upgrades::default());
+        a.take_rarity(Upgrade::Damage, Rarity::Common);
+        b.take_rarity(Upgrade::Damage, Rarity::Legendary);
+        assert!(derive_stats(&b).damage > derive_stats(&a).damage);
+        a.take_rarity(Upgrade::Stars, Rarity::Common);
+        b.take_rarity(Upgrade::Stars, Rarity::Legendary);
+        assert_eq!(a.level(Upgrade::Stars), b.level(Upgrade::Stars), "a weapon's rarity adds damage, not levels");
+        assert!(b.weapon_mult(Upgrade::Stars) > a.weapon_mult(Upgrade::Stars));
+        assert_ne!(Upgrade::Damage.card_text(Hero::Mario, Rarity::Common), Upgrade::Damage.card_text(Hero::Mario, Rarity::Legendary));
+        for u in ALL_UPGRADES {
+            for r in [Rarity::Common, Rarity::Legendary] {
+                assert!(u.card_text(Hero::Link, r).is_ascii(), "{:?}", u);
+            }
+        }
+    }
+
+    #[test]
+    fn a_hand_can_be_rerolled_banished_or_skipped_while_they_last() {
+        let mut s = Swarm::start(5, 160, Hero::Mario, super::super::swarm_meta::tier(0), perks1());
+        s.add_xp(xp_to_next(s.player.level));
+        let first = s.choices.expect("a level-up hand");
+        assert!(s.reroll());
+        assert_eq!(s.rerolls, START_REROLLS - 1);
+        assert!(s.choices.is_some());
+        let gone = s.choices.unwrap().items[0];
+        assert!(s.banish(0));
+        assert!(s.up.banned[gone.index()]);
+        assert!(!s.choices.unwrap().as_slice().contains(&gone), "a banished card leaves the hand");
+        for _ in 0..40 {
+            s.reroll();
+            s.rerolls = 3;
+            assert!(!s.choices.unwrap().as_slice().contains(&gone), "... and never comes back");
+        }
+        s.player.hp = s.player.max_hp * 0.5;
+        let hp = s.player.hp;
+        assert!(s.skip());
+        assert!(s.choices.is_none() && s.player.hp > hp, "a skip heals instead");
+        s.skips = 0;
+        s.add_xp(xp_to_next(s.player.level));
+        assert!(!s.skip(), "no skips left");
+        s.rerolls = 0;
+        assert!(!s.reroll());
+        let _ = first;
+    }
+
+    #[test]
+    fn momentum_stacks_from_tricks_and_runs_out() {
+        let mut s = Swarm::start(5, 160, Hero::Mario, super::super::swarm_meta::tier(0), perks1());
+        assert_eq!(s.momentum_mult(), 1.0);
+        for _ in 0..5 {
+            s.trick();
+        }
+        assert_eq!(s.momentum_stacks, MOMENTUM_MAX);
+        assert!((s.momentum_mult() - (1.0 + MOMENTUM_DAMAGE * MOMENTUM_MAX as f32)).abs() < 1e-6);
+        let f = frame_at(0.0, 0.0);
+        for _ in 0..MOMENTUM_TICKS {
+            s.tick(&f);
+        }
+        assert_eq!((s.momentum, s.momentum_stacks), (0, 0));
+    }
+
+    #[test]
+    fn bombers_and_charging_bosses_warn_on_the_ground_first() {
+        let mut s = Swarm::start(5, 160, Hero::Mario, super::super::swarm_meta::tier(0), perks1());
+        let b = s.spawn_at(EnemyKind::Bomber, [200.0, 0.0], 0.0).unwrap();
+        assert!(s.enemies[b].warning([0.0, 0.0]).is_none(), "nothing until the fuse is lit");
+        s.enemies[b].state = 1;
+        s.enemies[b].timer = BOMB_FUSE / 2;
+        let w = s.enemies[b].warning([0.0, 0.0]).unwrap();
+        assert!(w.end.is_none() && w.radius > 300.0 && (w.progress - 0.5).abs() < 0.05);
+        let c = s.spawn_at(EnemyKind::Chomp, [1000.0, 0.0], 0.0).unwrap();
+        s.enemies[c].state = 1;
+        s.enemies[c].timer = 30;
+        let w = s.enemies[c].warning([0.0, 0.0]).unwrap();
+        let end = w.end.unwrap();
+        assert!(end[0] < 1000.0 && end[1].abs() < 1.0 && w.progress < 0.05, "the lane points at the player: {end:?}");
+        let d = s.spawn_at(EnemyKind::Dasher, [300.0, 0.0], 0.0).unwrap();
+        s.enemies[d].state = 1;
+        s.enemies[d].elite = false;
+        assert!(s.enemies[d].warning([0.0, 0.0]).is_none(), "plain dashers are too many to mark");
+        s.enemies[d].elite = true;
+        assert!(s.enemies[d].warning([0.0, 0.0]).is_some());
+    }
+
+    #[test]
+    fn damage_is_booked_to_the_weapon_that_dealt_it() {
+        let mut s = Swarm::start(5, 160, Hero::Mario, super::super::swarm_meta::tier(0), perks1());
+        let f = frame_at(0.0, 0.0);
+        for _ in 0..30 * 40 {
+            s.tick(&f);
+            s.player.hp = s.player.max_hp;
+            if s.choices.is_some() {
+                s.pick(0);
+            }
+        }
+        assert!(s.kills > 0);
+        assert!(s.dmg_by[Upgrade::Stars.index()] > 0.0, "{:?}", s.dmg_by);
+        assert!(!s.picks.is_empty() && s.picks.windows(2).all(|w| w[0].0 <= w[1].0), "picks are kept in order");
     }
 
     #[test]
@@ -4213,7 +4671,7 @@ mod tests {
                 None => 0.0,
             };
             s.tick(&PlayerFrame { pos, height, pound_land: pounds && t % 240 == 0 && height == 0.0, ..Default::default() });
-            let mut picked: [(Choices, usize); 8] = [(Choices { items: [Upgrade::Damage; 3], len: 0, chest: false }, 0); 8];
+            let mut picked: [(Choices, usize); 8] = [(Choices { items: [Upgrade::Damage; 3], rarity: [Rarity::Common; 3], len: 0, chest: false }, 0); 8];
             let mut np = 0;
             while s.choices.is_some() {
                 let c = s.choices.unwrap();

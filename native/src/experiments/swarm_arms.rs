@@ -56,6 +56,18 @@ pub enum BoltKind {
     Beam = 3,
 }
 
+impl BoltKind {
+    /// The upgrade whose attack this is (for the damage breakdown).
+    pub fn source(self) -> Upgrade {
+        match self {
+            BoltKind::Star => Upgrade::Stars,
+            BoltKind::Fire => Upgrade::Fireball,
+            BoltKind::Missile => Upgrade::Missiles,
+            BoltKind::Beam => Upgrade::Sword,
+        }
+    }
+}
+
 /// Everything a new bolt needs.
 #[derive(Clone, Copy, Debug)]
 pub struct BoltSpec {
@@ -73,6 +85,10 @@ pub struct BoltSpec {
 impl Swarm {
     fn lvl(&self, u: Upgrade) -> f32 {
         self.up.level(u) as f32
+    }
+    /// A weapon's damage multiplier from the rarity of its levels.
+    fn wm(&self, u: Upgrade) -> f32 {
+        self.stats.wmul[u.index()]
     }
 
     /// The live foe nearest to `p` within `max` units.
@@ -118,15 +134,19 @@ impl Swarm {
     /// Every new weapon's firing, once a tick.
     pub(super) fn attack_arms(&mut self) {
         if self.stats.sword > 0 {
+            self.src = Some(Upgrade::Sword);
             self.sword();
         }
         if self.up.level(Upgrade::Flame) > 0 {
+            self.src = Some(Upgrade::Flame);
             self.flame();
         }
         if self.up.level(Upgrade::Fireball) > 0 {
+            self.src = Some(Upgrade::Fireball);
             self.fireball();
         }
         if self.up.level(Upgrade::Frost) > 0 {
+            self.src = Some(Upgrade::Frost);
             self.frost();
         }
         if self.up.level(Upgrade::Poison) > 0 {
@@ -136,6 +156,7 @@ impl Swarm {
             self.black_hole();
         }
         if self.up.level(Upgrade::Missiles) > 0 {
+            self.src = Some(Upgrade::Missiles);
             self.missiles();
         }
     }
@@ -162,7 +183,7 @@ impl Swarm {
         let spin = self.sword_n % 3 == 0;
         self.sword_cd = (((38.0 - 3.0 * (l - 1.0)) * self.stats.cd) as u32).max(9);
         let crit = self.rng.chance(self.stats.crit);
-        let mut dmg = self.stats.damage * (2.0 + 0.4 * (l - 1.0)) * if crit { 2.0 } else { 1.0 };
+        let mut dmg = self.stats.damage * (2.0 + 0.4 * (l - 1.0)) * self.wm(Upgrade::Sword) * if crit { 2.0 } else { 1.0 };
         self.ev.slash = true;
         if crit {
             self.ev.crit = true;
@@ -182,7 +203,7 @@ impl Swarm {
             }
         }
         if self.up.level(Upgrade::MasterSword) > 0 {
-            let spec = BoltSpec { kind: BoltKind::Beam, dmg: 0.9 * self.stats.damage * (1.0 + 0.2 * l), speed: 46.0, life: 36, pierce: 6, radius: 95.0 * self.stats.area.sqrt(), blast: 0.0, crit: false, aim: u16::MAX };
+            let spec = BoltSpec { kind: BoltKind::Beam, dmg: 0.9 * self.stats.damage * (1.0 + 0.2 * l) * self.wm(Upgrade::Sword), speed: 46.0, life: 36, pierce: 6, radius: 95.0 * self.stats.area.sqrt(), blast: 0.0, crit: false, aim: u16::MAX };
             self.spawn_bolt(p, dir, spec);
         }
     }
@@ -237,7 +258,7 @@ impl Swarm {
         let inferno = self.up.level(Upgrade::Inferno) > 0;
         let radius = (150.0 + 12.0 * l) * self.stats.area.sqrt() * if inferno { 1.4 } else { 1.0 };
         let life = ((70.0 + 10.0 * l) * if inferno { 1.5 } else { 1.0 }) as u16;
-        self.add_zone(ZoneKind::Fire, p, radius, life, self.stats.damage * (0.25 + 0.08 * l), 0.0, 0.0);
+        self.add_zone(ZoneKind::Fire, p, radius, life, self.stats.damage * (0.25 + 0.08 * l) * self.wm(Upgrade::Flame), 0.0, 0.0);
     }
 
     /// Fire Staff: explosive fireballs at the nearest foes.
@@ -274,7 +295,7 @@ impl Swarm {
             let t = self.enemies[best[k % found].1 as usize].pos;
             let a = (t[1] - p[1]).atan2(t[0] - p[0]) + if k >= found { 0.15 * (k - found + 1) as f32 } else { 0.0 };
             let crit = self.rng.chance(self.stats.crit);
-            let spec = BoltSpec { kind: BoltKind::Fire, dmg: self.stats.damage * (1.5 + 0.25 * l) * if crit { 2.0 } else { 1.0 }, speed: 27.0, life: 56, pierce: 0, radius: 55.0 * self.stats.area.sqrt(), blast: (170.0 + 18.0 * l) * self.stats.area.sqrt(), crit, aim: u16::MAX };
+            let spec = BoltSpec { kind: BoltKind::Fire, dmg: self.stats.damage * (1.5 + 0.25 * l) * self.wm(Upgrade::Fireball) * if crit { 2.0 } else { 1.0 }, speed: 27.0, life: 56, pierce: 0, radius: 55.0 * self.stats.area.sqrt(), blast: (170.0 + 18.0 * l) * self.stats.area.sqrt(), crit, aim: u16::MAX };
             self.spawn_bolt(p, a, spec);
         }
         self.ev.fired = true;
@@ -282,6 +303,7 @@ impl Swarm {
 
     /// A fireball or missile goes off: area damage; fire also ignites (and with Inferno leaves flames).
     pub(super) fn bolt_blast(&mut self, at: [f32; 2], r: f32, dmg: f32, kind: BoltKind) {
+        self.src = Some(kind.source());
         self.add_ring(RingKind::Blast, at, r, 9);
         self.ev.blast = true;
         self.ev.blast_pos = at;
@@ -329,7 +351,7 @@ impl Swarm {
         self.add_ring(RingKind::Frost, p, radius, 12);
         self.ev.nova = true;
         let ticks = 42 + 8 * l as u32;
-        let dmg = self.stats.damage * (0.6 + 0.12 * l);
+        let dmg = self.stats.damage * (0.6 + 0.12 * l) * self.wm(Upgrade::Frost);
         for k in 0..self.alive_idx.len() {
             let i = self.alive_idx[k] as usize;
             let e = &mut self.enemies[i];
@@ -370,10 +392,10 @@ impl Swarm {
         };
         self.poison_cd = (((118.0 - 9.0 * l) * self.stats.cd) as u32).max(30);
         let radius = (210.0 + 22.0 * l) * self.stats.area.sqrt();
-        self.add_zone(ZoneKind::Poison, at, radius, (120.0 + 20.0 * l) as u16, self.stats.damage * (0.3 + 0.09 * l), 0.0, 0.0);
+        self.add_zone(ZoneKind::Poison, at, radius, (120.0 + 20.0 * l) as u16, self.stats.damage * (0.3 + 0.09 * l) * self.wm(Upgrade::Poison), 0.0, 0.0);
         if l >= 4.0 {
             let a = self.rng.range(0.0, TAU);
-            self.add_zone(ZoneKind::Poison, [at[0] + a.cos() * radius * 1.2, at[1] + a.sin() * radius * 1.2], radius * 0.8, (100.0 + 20.0 * l) as u16, self.stats.damage * (0.3 + 0.09 * l), 0.0, 0.0);
+            self.add_zone(ZoneKind::Poison, [at[0] + a.cos() * radius * 1.2, at[1] + a.sin() * radius * 1.2], radius * 0.8, (100.0 + 20.0 * l) as u16, self.stats.damage * (0.3 + 0.09 * l) * self.wm(Upgrade::Poison), 0.0, 0.0);
         }
     }
 
@@ -414,8 +436,8 @@ impl Swarm {
         self.grav_cd = (((260.0 - 18.0 * l) * self.stats.cd) as u32).max(80);
         let radius = (300.0 + 30.0 * l) * self.stats.area.sqrt() * if sing { 1.4 } else { 1.0 };
         let life = ((70.0 + 8.0 * l) * if sing { 1.3 } else { 1.0 }) as u16;
-        let boom = self.stats.damage * (3.0 + 0.6 * l) * if sing { 2.0 } else { 1.0 };
-        self.add_zone(ZoneKind::Gravity, best.1, radius, life, self.stats.damage * (0.35 + 0.07 * l), (9.0 + l) * if sing { 1.8 } else { 1.0 }, boom);
+        let boom = self.stats.damage * (3.0 + 0.6 * l) * self.wm(Upgrade::Gravity) * if sing { 2.0 } else { 1.0 };
+        self.add_zone(ZoneKind::Gravity, best.1, radius, life, self.stats.damage * (0.35 + 0.07 * l) * self.wm(Upgrade::Gravity), (9.0 + l) * if sing { 1.8 } else { 1.0 }, boom);
     }
 
     // ---- missiles --------------------------------------------------------------------------
@@ -437,7 +459,7 @@ impl Swarm {
         for k in 0..n.min(8) {
             let a = self.rng.range(0.0, TAU);
             let crit = self.rng.chance(self.stats.crit);
-            let spec = BoltSpec { kind: BoltKind::Missile, dmg: self.stats.damage * (1.4 + 0.2 * l) * if crit { 2.0 } else { 1.0 }, speed: 15.0 + k as f32, life: 90, pierce: self.stats.pierce, radius: 48.0 * self.stats.area.sqrt(), blast: (140.0 + 12.0 * l) * self.stats.area.sqrt(), crit, aim: u16::MAX };
+            let spec = BoltSpec { kind: BoltKind::Missile, dmg: self.stats.damage * (1.4 + 0.2 * l) * self.wm(Upgrade::Missiles) * if crit { 2.0 } else { 1.0 }, speed: 15.0 + k as f32, life: 90, pierce: self.stats.pierce, radius: 48.0 * self.stats.area.sqrt(), blast: (140.0 + 12.0 * l) * self.stats.area.sqrt(), crit, aim: u16::MAX };
             self.spawn_bolt(p, a, spec);
         }
     }
@@ -476,6 +498,12 @@ impl Swarm {
             }
             self.zones[zi].age += 1;
             let z = self.zones[zi];
+            // Fire zones come from the Flamewalker (an Inferno fireball's flames count for it too).
+            self.src = Some(match z.kind {
+                ZoneKind::Fire => Upgrade::Flame,
+                ZoneKind::Poison => Upgrade::Poison,
+                ZoneKind::Gravity => Upgrade::Gravity,
+            });
             let pulse = (self.tick + zi as u32) % STATUS_PERIOD == 0;
             if z.kind == ZoneKind::Gravity || pulse {
                 self.grid.near(z.pos, z.radius + self.grid.max_r + 60.0, &mut near);
@@ -556,10 +584,14 @@ impl Swarm {
                     }
                 }
             }
+            // Burning is the fire weapons' (the Fire Staff lights foes, and so does the Flamewalker: credit the staff when
+            // it is carried); poison is the flask's.
             if e.burn > 0 {
+                self.src = Some(if self.up.level(Upgrade::Fireball) > 0 { Upgrade::Fireball } else { Upgrade::Flame });
                 self.damage_quiet(i, burn);
             }
             if e.poison > 0 && self.enemies[i].alive {
+                self.src = Some(Upgrade::Poison);
                 self.damage_quiet(i, poison);
             }
         }

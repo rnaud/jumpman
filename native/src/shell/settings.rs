@@ -52,6 +52,24 @@ impl Effects {
     }
 }
 
+// How strongly the player's own minigame effects (weapon rings, zones, shots) are drawn: lower keeps the foes readable.
+choice_enum!(EffectsOpacity { Full = "100" => "100%", Most = "75" => "75%", Half = "50" => "50%", Faint = "30" => "30%" });
+
+impl EffectsOpacity {
+    pub fn factor(self) -> f32 {
+        match self {
+            EffectsOpacity::Full => 1.0,
+            EffectsOpacity::Most => 0.75,
+            EffectsOpacity::Half => 0.5,
+            EffectsOpacity::Faint => 0.3,
+        }
+    }
+}
+
+fn default_opacity() -> EffectsOpacity {
+    EffectsOpacity::Full
+}
+
 fn default_effects() -> Effects {
     Effects::platform_default()
 }
@@ -136,11 +154,14 @@ pub struct Settings {
     /// Minigame effect quality (Star Swarm weapons, Gem Clash attacks...). Applies live.
     #[serde(default = "default_effects")]
     pub effects: Effects,
+    /// "EFFECTS OPACITY": the player's own minigame effects drawn at this strength. Applies live.
+    #[serde(default = "default_opacity")]
+    pub effects_opacity: EffectsOpacity,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { display: DisplaySettings::default(), muted: false, character: "sm64".into(), course: "castle_grounds".into(), act: 1, show_fps: false, uncap_fps: false, lighting: Lighting::Standard, camera: CameraStyle::Original, classic_intro: false, show_hints: false, effects: Effects::platform_default() }
+        Self { display: DisplaySettings::default(), muted: false, character: "sm64".into(), course: "castle_grounds".into(), act: 1, show_fps: false, uncap_fps: false, lighting: Lighting::Standard, camera: CameraStyle::Original, classic_intro: false, show_hints: false, effects: Effects::platform_default(), effects_opacity: EffectsOpacity::Full }
     }
 }
 
@@ -201,6 +222,9 @@ impl Settings {
         if let Some(e) = get(&value, "effects").and_then(|v| serde_json::from_value(v).ok()) {
             out.effects = e;
         }
+        if let Some(e) = get(&value, "effects_opacity").and_then(|v| serde_json::from_value(v).ok()) {
+            out.effects_opacity = e;
+        }
         out
     }
 
@@ -242,7 +266,7 @@ mod tests {
 
     #[test]
     fn round_trips() {
-        let s = Settings { display: DisplaySettings::MODERN, muted: true, character: "banjo".into(), course: "bob".into(), act: 3, show_fps: true, uncap_fps: true, lighting: Lighting::Enhanced, camera: CameraStyle::FreeOrbit, classic_intro: true, show_hints: true, effects: Effects::Off };
+        let s = Settings { display: DisplaySettings::MODERN, muted: true, character: "banjo".into(), course: "bob".into(), act: 3, show_fps: true, uncap_fps: true, lighting: Lighting::Enhanced, camera: CameraStyle::FreeOrbit, classic_intro: true, show_hints: true, effects: Effects::Off, effects_opacity: EffectsOpacity::Half };
         assert_eq!(Settings::from_json(&s.to_json()), s);
     }
 

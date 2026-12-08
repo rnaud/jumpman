@@ -244,6 +244,7 @@ pub fn settings(skin: &mut Skin, p: &mut ChildSpawnerCommands, m: &Metrics, s: &
         cycle(skin, c, inner, "CAMERA", DisplayKey::Camera, s.camera.label());
         skin.paragraph(c, &crate::lighting::ray_tracing_note(), 1, SKY, inner);
         cycle(skin, c, inner, "MINIGAME EFFECTS", DisplayKey::Effects, s.effects.label());
+        cycle(skin, c, inner, "EFFECTS OPACITY", DisplayKey::EffectsOpacity, s.effects_opacity.label());
                 }
                 "AUDIO, SCREEN AND PERFORMANCE" => {
         skin.heading(c, "AUDIO, SCREEN AND PERFORMANCE");

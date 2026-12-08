@@ -66,17 +66,30 @@ pub struct Hud {
     pub boss: Option<(u8, f32)>,
     /// Chests waiting to be opened (their cards come after the current ones).
     pub chests: u32,
+    /// Momentum stacks (0 = none) and the share of their time left.
+    pub momentum: u8,
+    pub momentum_left: f32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CardView {
     pub name: &'static str,
-    pub desc: &'static str,
+    pub desc: String,
     pub from: u8,
     pub to: u8,
-    pub rare: bool,
-    /// An evolution: the best card in the game.
+    /// How strong this copy of the card is (its frame colour).
+    pub rarity: Rarity,
+    /// An evolution: the best card in the game (its own gold look, no rarity).
     pub evo: bool,
+}
+
+/// What the player can do with a hand instead of picking a card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardAction {
+    Reroll,
+    /// Strike the focused card from the run.
+    Banish(usize),
+    Skip,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -114,6 +127,7 @@ pub struct NumItem {
 pub enum BriefAction {
     Level(i32),
     Tier(i32),
+    Loadout(i32),
     Start,
 }
 
@@ -133,6 +147,12 @@ pub struct Briefing {
     pub bits: u32,
     pub next_bits: u32,
     pub hero: &'static str,
+    /// The starting kit picked: its name, what it holds, how many there are, and the goal if it is still locked.
+    pub loadout: usize,
+    pub loadout_count: usize,
+    pub loadout_name: &'static str,
+    pub loadout_blurb: &'static str,
+    pub loadout_goal: Option<&'static str>,
 }
 
 #[derive(Resource, Default)]
@@ -148,8 +168,15 @@ pub struct SwarmBridge {
     pub focus: usize,
     /// Set by the UI; the experiment applies it.
     pub pick: Option<usize>,
+    /// Rerolls, banishes and skips left this run.
+    pub card_tools: [u8; 3],
+    /// Set by the UI: reroll, banish or skip the hand.
+    pub card_action: Option<CardAction>,
     pub summary: Option<Summary>,
     pub summary_ready: bool,
+    /// The summary's breakdown: damage by weapon (most first) and the cards taken (when, what, rarity, evolution).
+    pub damage: Vec<(&'static str, f32)>,
+    pub timeline: Vec<(f32, &'static str, Rarity, bool)>,
     pub retry: bool,
     /// The summary's CHANGE LEVEL button: back to the briefing.
     pub change_setup: bool,
@@ -191,7 +218,7 @@ impl SwarmBridge {
         fill(&mut self.bolts, BOLT_SLOTS);
         fill(&mut self.orbs, ORB_SLOTS);
         fill(&mut self.gems, GEM_SLOTS);
-        fill(&mut self.rings, RING_SLOTS + ZONE_SLOTS);
+        fill(&mut self.rings, RING_SLOTS + ZONE_SLOTS + WARN_SLOTS);
         fill(&mut self.orbit, ORBIT_MAX);
         fill(&mut self.booms, BOOM_SLOTS);
         fill(&mut self.beacons, super::swarm::BEACON_SLOTS);
@@ -206,6 +233,7 @@ impl SwarmBridge {
         self.card_gen = self.card_gen.wrapping_add(1);
         self.summary = None;
         self.pick = None;
+        self.card_action = None;
         self.retry = false;
         self.change_setup = false;
         self.focus = 0;
@@ -262,7 +290,7 @@ impl Plugin for SwarmViewPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<SwarmBridge>().init_resource::<super::swarm_icons::SwarmIcons>().init_resource::<Pools>().init_resource::<UiState>().add_systems(Update, track_character).add_systems(
             Update,
-            (prof_begin, super::swarm_fx::gallery.run_if(crate::experiments::brawl_fx::gallery_on), sync_render, super::swarm_fx::style.run_if(crate::fx::n64::enabled), prof_render_done, manage_ui, update_hud, update_hud_extra, update_nums, card_input, brief_input, summary_input, style_cards, overlay_display, prof_ui_done).chain().after(super::run_frame).run_if(|b: Res<SwarmBridge>| b.active),
+            (prof_begin, super::swarm_fx::gallery.run_if(crate::experiments::brawl_fx::gallery_on), sync_render, super::swarm_fx::style.run_if(crate::fx::n64::enabled), prof_render_done, manage_ui, update_hud, update_momentum, update_hud_extra, update_nums, card_input, brief_input, summary_input, style_cards, overlay_display, prof_ui_done).chain().after(super::run_frame).run_if(|b: Res<SwarmBridge>| b.active),
         );
         app.init_resource::<super::swarm_fx::SwarmFx>().add_systems(Update, super::swarm_fx::reset.after(super::run_frame).run_if(|b: Res<SwarmBridge>| !b.active));
         app.add_plugins((super::swarm_chest_view::ChestViewPlugin, super::swarm_shrine_view::ShrineViewPlugin));
@@ -397,7 +425,7 @@ fn sync_render(
         pools.bolt = vec![None; BOLT_SLOTS];
         pools.orb = vec![None; ORB_SLOTS];
         pools.gem = vec![None; GEM_SLOTS];
-        pools.ring = (0..RING_SLOTS + ZONE_SLOTS).map(|_| None).collect();
+        pools.ring = (0..RING_SLOTS + ZONE_SLOTS + WARN_SLOTS).map(|_| None).collect();
         pools.orbit = vec![None; ORBIT_MAX];
         pools.boom = vec![None; BOOM_SLOTS];
         pools.post = vec![None; super::swarm::RING_POSTS];
@@ -557,7 +585,7 @@ fn sync_render(
         // Rings are outlines; zones are filled discs; a sword swing is a pie slice.
         let shape: u8 = match item.kind {
             7 => 2,
-            10..=12 => 1,
+            10..=12 | 14 => 1,
             _ => 0,
         };
         let mesh_of = |s: u8| match s {
@@ -567,7 +595,7 @@ fn sync_render(
         };
         // Every ring, zone and slice drapes over the floor (one in mid-air stays flat).
         // Same heights as the flat ones had: rings 10 units up, zones stacked 4 + half a unit per slot so overlaps do not fight.
-        let lift = if i >= RING_SLOTS { (4.0 + (i - RING_SLOTS) as f32 * 0.5) * SCALE } else { 10.0 * SCALE };
+        let lift = if i >= RING_SLOTS + ZONE_SLOTS { 7.0 * SCALE } else if i >= RING_SLOTS { (4.0 + (i - RING_SLOTS) as f32 * 0.5) * SCALE } else { 10.0 * SCALE };
         let (e, mat, have) = pools.ring[i].get_or_insert_with(|| {
             let mat = unlit_add(&mut materials);
             let e = hidden(&mut commands, (Mesh3d(mesh_of(shape)), MeshMaterial3d(mat.clone())));
@@ -588,7 +616,7 @@ fn sync_render(
                     6 => [1.0, 0.5, 0.15],
                     7 => [0.9, 0.97, 1.0],
                     8 => [0.55, 0.85, 1.0],
-                    9 => [1.0, 0.18, 0.12],
+                    9 | 13 | 14 => [1.0, 0.18, 0.12],
                     10 => [1.0, 0.42, 0.1],
                     11 => [0.45, 0.9, 0.25],
                     12 => [0.5, 0.2, 0.85],
@@ -604,8 +632,17 @@ fn sync_render(
         }
         let rot = Quat::from_rotation_y(item.yaw) * Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
         place(&mut q, *e, item, rot);
+        // A charge lane: `scale` is its half length, its width a third of that (the disc stretched along its heading).
+        if item.kind == 14 {
+            if let Ok((mut tf, _)) = q.get_mut(*e) {
+                tf.scale = Vec3::new(item.scale * LANE_WIDTH, item.scale, 1.0);
+            }
+        }
     }
 }
+
+/// A charge lane's half width as a share of its half length.
+pub const LANE_WIDTH: f32 = 0.3;
 
 fn unlit_add(materials: &mut Assets<StandardMaterial>) -> Handle<StandardMaterial> {
     materials.add(StandardMaterial { base_color: Color::srgba(1.0, 1.0, 1.0, 0.8), unlit: true, alpha_mode: AlphaMode::Blend, cull_mode: None, ..default() })
@@ -649,6 +686,8 @@ struct HpText;
 struct XpFill;
 #[derive(Component)]
 struct LevelText;
+#[derive(Component)]
+struct MomentumText;
 #[derive(Component)]
 struct HintText;
 #[derive(Component)]
@@ -744,6 +783,7 @@ fn spawn_hud(commands: &mut Commands, a: &UiAssets, area: &SafeArea) -> Entity {
         p.spawn(Node { align_items: AlignItems::Baseline, column_gap: Val::Px(14.0), ..default() }).with_children(|r| {
             r.spawn((TimerText, Text::new("0:00"), font(&a.display, 30.0), TextColor(Color::WHITE), TextShadow { offset: Vec2::new(0.0, 3.0), color: NAVY }));
             r.spawn((KillText, text(a, "0 KOs", 14.0, GOLD_HI)));
+            r.spawn((MomentumText, text(a, "", 14.0, hex(0x7ff0ff))));
         });
         // Health bar with its number on top.
         p.spawn(Node { width: Val::Px(250.0), height: Val::Px(20.0), margin: UiRect::top(Val::Px(2.0)), ..default() }).with_children(|h| {
@@ -773,15 +813,27 @@ fn spawn_hud(commands: &mut Commands, a: &UiAssets, area: &SafeArea) -> Entity {
 
 const HINT: &str = "Weapons fire by themselves - keep moving! Explore the whole level: chests hide in nooks, caves and on high ledges, and the Star Tyrant comes at 7:00. Jump, then ground-pound for a quake; dives hurt foes too.";
 
-fn rarity(rare: bool) -> Color {
-    if rare { hex(0xd36cff) } else { hex(0x5aa0ff) }
+fn rarity_color(r: Rarity) -> Color {
+    hex(r.rgb())
 }
+
+fn card_color(c: &CardView) -> Color {
+    if c.evo { evo_color() } else { rarity_color(c.rarity) }
+}
+
+/// Epic and legendary cards glow in their colour.
+fn card_glow(c: &CardView) -> Option<Color> {
+    (c.evo || c.rarity >= Rarity::Epic).then(|| card_color(c).with_alpha(0.75))
+}
+
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+struct ToolButton(u8);
 
 fn evo_color() -> Color {
     hex(0xffb13a)
 }
 
-fn spawn_cards(commands: &mut Commands, a: &UiAssets, area: &SafeArea, cards: &[CardView], level: u32, window_w: f32, chest: bool, icons: &super::swarm_icons::SwarmIcons) -> Entity {
+fn spawn_cards(commands: &mut Commands, a: &UiAssets, area: &SafeArea, cards: &[CardView], tools: [u8; 3], level: u32, window_w: f32, chest: bool, icons: &super::swarm_icons::SwarmIcons) -> Entity {
     // Keep clear of the touch stick (left) and buttons (right) on phones.
     let card_w = ((window_w - area.left.max(52.0) - area.right.max(52.0) - 2.0 * 112.0) / 3.0 - 12.0).clamp(120.0, 214.0);
     let mut node = root_node(area);
@@ -802,16 +854,16 @@ fn spawn_cards(commands: &mut Commands, a: &UiAssets, area: &SafeArea, cards: &[
                 row.spawn((
                     Button,
                     CardIdx(i),
-                    Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), min_width: Val::Px(0.0), max_width: Val::Px(card_w), height: Val::Px(184.0), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, padding: UiRect::all(Val::Px(7.0)), row_gap: Val::Px(2.0), border: UiRect::all(Val::Px(4.0)), ..default() },
+                    Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), min_width: Val::Px(0.0), max_width: Val::Px(card_w), height: Val::Px(198.0), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, padding: UiRect::all(Val::Px(7.0)), row_gap: Val::Px(2.0), border: UiRect::all(Val::Px(4.0)), ..default() },
                     BackgroundColor(NAVY_2),
-                    BorderColor::from(if c.evo { evo_color() } else { rarity(c.rare) }),
+                    BorderColor::from(card_color(c)),
                     BorderRadius::all(Val::Px(16.0)),
-                    BoxShadow::new(Color::srgba(0.0, 0.0, 0.0, 0.5), Val::Px(0.0), Val::Px(5.0), Val::Px(0.0), Val::Px(2.0)),
+                    BoxShadow::new(card_glow(c).unwrap_or(Color::srgba(0.0, 0.0, 0.0, 0.5)), Val::Px(0.0), Val::Px(if card_glow(c).is_some() { 0.0 } else { 5.0 }), Val::Px(if card_glow(c).is_some() { 3.0 } else { 0.0 }), Val::Px(if card_glow(c).is_some() { 14.0 } else { 2.0 })),
                 ))
                 .with_children(|k| {
                     k.spawn(Node { width: Val::Percent(100.0), justify_content: JustifyContent::SpaceBetween, ..default() }).with_children(|t| {
                         t.spawn(text(a, &format!("[{}]", i + 1), 11.0, GOLD_HI));
-                        t.spawn(text(a, if c.evo { "EVOLUTION" } else if c.rare { "RARE" } else { "" }, 11.0, if c.evo { evo_color() } else { hex(0xe9b6ff) }));
+                        t.spawn(text(a, if c.evo { "EVOLUTION" } else { c.rarity.name() }, 11.0, card_color(c)));
                     });
                     // The upgrade's icon, framed in its category's colour, and the category under it.
                     let up = super::swarm_icons::upgrade_named(c.name);
@@ -836,21 +888,34 @@ fn spawn_cards(commands: &mut Commands, a: &UiAssets, area: &SafeArea, cards: &[
                     } else {
                         k.spawn(text(a, if c.from == 0 { "NEW" } else { "MAX" }, 12.0, hex(0x9fe0ff)));
                     }
-                    k.spawn((Text::new(clean(c.desc.to_string())), font(&a.body, 12.0), TextColor(Color::WHITE), TextLayout::justify(Justify::Center), Node { width: Val::Percent(100.0), ..default() }));
+                    k.spawn((Text::new(clean(c.desc.clone())), font(&a.body, 12.0), TextColor(Color::WHITE), TextLayout::justify(Justify::Center), Node { width: Val::Percent(100.0), ..default() }));
                 });
             }
         });
-        crate::hints::note("Tap a card, or press 1 / 2 / 3");
-        p.spawn((crate::hints::ControlHint, text(a, "Tap a card, or press 1 / 2 / 3", 11.0, CREAM.with_alpha(0.8))));
+        // Reroll the hand, banish the focused card for the run, or skip for a small heal.
+        p.spawn(Node { column_gap: Val::Px(8.0), margin: UiRect::top(Val::Px(2.0)), ..default() }).with_children(|r| {
+            for (i, (label, kind)) in [("REROLL", ButtonKind::Blue), ("BANISH", ButtonKind::Red), ("SKIP", ButtonKind::Green)].into_iter().enumerate() {
+                let left = tools[i];
+                let mut b = button(r, a, ButtonSpec::new(kind, Val::Px(116.0), Val::Px(34.0), 13.0), &format!("{label} x{left}"));
+                b.insert(ToolButton(i as u8));
+                if left == 0 {
+                    b.insert(Visibility::Hidden);
+                }
+            }
+        });
+        let hint = "Tap a card or press 1 / 2 / 3   R reroll   X banish   Z skip";
+        crate::hints::note(hint);
+        p.spawn((crate::hints::ControlHint, text(a, hint, 11.0, CREAM.with_alpha(0.8))));
     });
     root
 }
 
-fn spawn_summary(commands: &mut Commands, a: &UiAssets, area: &SafeArea, s: &Summary) -> Entity {
+fn spawn_summary(commands: &mut Commands, a: &UiAssets, area: &SafeArea, s: &Summary, damage: &[(&'static str, f32)], picks: &[(f32, &'static str, Rarity, bool)]) -> Entity {
     let mut node = root_node(area);
     node.justify_content = JustifyContent::Center;
     let root = commands.spawn((XpEntity, Overlay, SummaryRoot, GlobalZIndex(22), node, BackgroundColor(Color::srgba(0.06, 0.0, 0.08, 0.6)))).id();
     commands.entity(root).with_children(|p| {
+        p.spawn(Node { column_gap: Val::Px(12.0), row_gap: Val::Px(8.0), align_items: AlignItems::Center, justify_content: JustifyContent::Center, flex_wrap: FlexWrap::Wrap, max_width: Val::Percent(98.0), ..default() }).with_children(|p| {
         panel(p, a, Node { padding: UiRect::axes(Val::Px(30.0), Val::Px(14.0)), row_gap: Val::Px(6.0), width: Val::Px(400.0), align_items: AlignItems::Center, ..default() }).with_children(|c| {
             kicker(c, a, &format!("{} - {}", s.level_name, s.tier_name));
             let (title, color) = if s.won { ("TYRANT SLAIN!", GOLD) } else if s.new_best { ("NEW BEST!", GOLD) } else { ("RUN OVER", RED_HI) };
@@ -885,8 +950,56 @@ fn spawn_summary(commands: &mut Commands, a: &UiAssets, area: &SafeArea, s: &Sum
                 }
             });
         });
+        if !damage.is_empty() || !picks.is_empty() {
+            summary_details(p, a, damage, picks);
+        }
+        });
     });
     root
+}
+
+/// The run's breakdown: damage by weapon (bars) and every card taken, in order, in its rarity's colour.
+fn summary_details(p: &mut ChildSpawnerCommands, a: &UiAssets, damage: &[(&'static str, f32)], picks: &[(f32, &'static str, Rarity, bool)]) {
+    panel(p, a, Node { padding: UiRect::axes(Val::Px(18.0), Val::Px(12.0)), row_gap: Val::Px(4.0), width: Val::Px(330.0), flex_direction: FlexDirection::Column, ..default() }).with_children(|c| {
+        kicker(c, a, "DAMAGE BY WEAPON");
+        let total: f32 = damage.iter().map(|d| d.1).sum::<f32>().max(1.0);
+        let top = damage.first().map_or(1.0, |d| d.1).max(1.0);
+        for (name, dmg) in damage.iter().take(6) {
+            let up = super::swarm_icons::upgrade_named(name);
+            let col = hex(up.map(super::swarm_icons::category).map_or(0x9fe0ff, super::swarm_icons::category_rgb));
+            c.spawn(Node { width: Val::Percent(100.0), justify_content: JustifyContent::SpaceBetween, ..default() }).with_children(|r| {
+                r.spawn(text(a, &clean(name.to_string()), 11.0, CREAM));
+                r.spawn(text(a, &format!("{}  {:.0}%", compact(*dmg), 100.0 * dmg / total), 11.0, Color::WHITE));
+            });
+            c.spawn((Node { width: Val::Percent(100.0), height: Val::Px(6.0), ..default() }, BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.08)), BorderRadius::all(Val::Px(3.0)))).with_children(|b| {
+                b.spawn((Node { width: Val::Percent(100.0 * dmg / top), height: Val::Percent(100.0), ..default() }, BackgroundColor(col), BorderRadius::all(Val::Px(3.0))));
+            });
+        }
+        if !picks.is_empty() {
+            c.spawn(Node { height: Val::Px(4.0), ..default() });
+            kicker(c, a, "CARDS TAKEN");
+            c.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: Val::Px(4.0), row_gap: Val::Px(4.0), width: Val::Percent(100.0), ..default() }).with_children(|w| {
+                let skip = picks.len().saturating_sub(PICKS_SHOWN);
+                if skip > 0 {
+                    w.spawn(text(a, &format!("+{skip} earlier"), 9.0, CREAM.with_alpha(0.7)));
+                }
+                for (secs, name, r, evo) in &picks[skip..] {
+                    let col = if *evo { evo_color() } else { rarity_color(*r) };
+                    w.spawn((Node { padding: UiRect::axes(Val::Px(5.0), Val::Px(1.0)), border: UiRect::all(Val::Px(1.0)), ..default() }, BackgroundColor(col.with_alpha(0.16)), BorderColor::all(col), BorderRadius::all(Val::Px(6.0)))).with_children(|t| {
+                        t.spawn(text(a, &format!("{} {}", clock(*secs), clean(name.trim_start_matches("EVOLVE: ").to_string())), 9.0, col));
+                    });
+                }
+            });
+        }
+    });
+}
+
+/// Cards listed on the summary (the latest ones).
+const PICKS_SHOWN: usize = 24;
+
+/// 12345 as "12.3k".
+fn compact(v: f32) -> String {
+    if v >= 1.0e6 { format!("{:.1}M", v / 1.0e6) } else if v >= 1.0e4 { format!("{:.0}k", v / 1.0e3) } else if v >= 1.0e3 { format!("{:.1}k", v / 1.0e3) } else { format!("{v:.0}") }
 }
 
 fn spawn_briefing(commands: &mut Commands, a: &UiAssets, area: &SafeArea, b: &Briefing) -> Entity {
@@ -926,11 +1039,27 @@ fn spawn_briefing(commands: &mut Commands, a: &UiAssets, area: &SafeArea, b: &Br
             c.spawn(text(a, &format!("Best here {}   Wins {}", clock(b.best_secs), b.wins), 14.0, GOLD_HI));
             let rank_line = if b.next_bits == 0 { format!("RANK {} (MAX)   {} star bits", b.rank, b.bits) } else { format!("RANK {}   {} / {} star bits to the next rank", b.rank, b.bits, b.next_bits) };
             c.spawn(text(a, &rank_line, 12.0, hex(0x9fe0ff)));
-            c.spawn(text(a, &format!("You start with: {}", b.hero), 12.0, CREAM));
+            if b.loadout_count <= 1 {
+                c.spawn(text(a, &format!("You start with: {}", b.hero), 12.0, CREAM));
+            }
+            // The starting kit: the hero's own, or one a goal with this hero unlocked.
+            if b.loadout_count > 1 {
+                c.spawn(Node { width: Val::Percent(100.0), align_items: AlignItems::Center, justify_content: JustifyContent::SpaceBetween, column_gap: Val::Px(8.0), ..default() }).with_children(|r| {
+                    let mut l = button(r, a, ButtonSpec::new(ButtonKind::Blue, Val::Px(40.0), Val::Px(34.0), 18.0), "<");
+                    l.insert(BriefButton(BriefAction::Loadout(-1)));
+                    r.spawn(Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Center, flex_grow: 1.0, ..default() }).with_children(|m| {
+                        let locked = b.loadout_goal.is_some();
+                        m.spawn(text(a, &format!("START KIT {} / {}: {}{}", b.loadout + 1, b.loadout_count, b.loadout_name, if locked { " (LOCKED)" } else { "" }), 14.0, if locked { CREAM.with_alpha(0.55) } else { GOLD_HI }));
+                        m.spawn(text(a, b.loadout_goal.unwrap_or(b.loadout_blurb), 11.0, if locked { hex(0xff9a8a) } else { CREAM }));
+                    });
+                    let mut rb = button(r, a, ButtonSpec::new(ButtonKind::Blue, Val::Px(40.0), Val::Px(34.0), 18.0), ">");
+                    rb.insert(BriefButton(BriefAction::Loadout(1)));
+                });
+            }
             let mut go = button(c, a, ButtonSpec::new(ButtonKind::Gold, Val::Px(220.0), Val::Px(48.0), 22.0), "START");
             go.insert(BriefButton(BriefAction::Start));
-            crate::hints::note("Left / Right: battlefield   Up / Down: difficulty   Enter: start");
-            c.spawn((crate::hints::ControlHint, text(a, "Left / Right: battlefield   Up / Down: difficulty   Enter: start", 11.0, CREAM.with_alpha(0.8))));
+            crate::hints::note("Left / Right: battlefield   Up / Down: difficulty   Q / E: start kit   Enter: start");
+            c.spawn((crate::hints::ControlHint, text(a, "Left / Right: battlefield   Up / Down: difficulty   Q / E: start kit   Enter: start", 11.0, CREAM.with_alpha(0.8))));
         });
     });
     root
@@ -957,6 +1086,12 @@ fn brief_input(mut bridge: ResMut<SwarmBridge>, buttons: Query<(&Interaction, &B
         }
         if pad.just_pressed(GamepadButton::DPadDown) {
             bridge.brief_action = Some(BriefAction::Tier(-1));
+        }
+        if pad.just_pressed(GamepadButton::LeftTrigger) {
+            bridge.brief_action = Some(BriefAction::Loadout(-1));
+        }
+        if pad.just_pressed(GamepadButton::RightTrigger) {
+            bridge.brief_action = Some(BriefAction::Loadout(1));
         }
         if pad.just_pressed(GamepadButton::South) {
             bridge.brief_action = Some(BriefAction::Start);
@@ -1181,10 +1316,10 @@ fn manage_ui(
     match (ui.cards, want_cards) {
         (Some((e, gen)), true) if gen != bridge.card_gen => {
             commands.entity(e).despawn();
-            ui.cards = Some((spawn_cards(&mut commands, &a, &area, &bridge.cards, bridge.hud.level, windows.single().map_or(874.0, |w| w.width()), bridge.cards_chest, &icons), bridge.card_gen));
+            ui.cards = Some((spawn_cards(&mut commands, &a, &area, &bridge.cards, bridge.card_tools, bridge.hud.level, windows.single().map_or(874.0, |w| w.width()), bridge.cards_chest, &icons), bridge.card_gen));
         }
         (None, true) => {
-            ui.cards = Some((spawn_cards(&mut commands, &a, &area, &bridge.cards, bridge.hud.level, windows.single().map_or(874.0, |w| w.width()), bridge.cards_chest, &icons), bridge.card_gen));
+            ui.cards = Some((spawn_cards(&mut commands, &a, &area, &bridge.cards, bridge.card_tools, bridge.hud.level, windows.single().map_or(874.0, |w| w.width()), bridge.cards_chest, &icons), bridge.card_gen));
         }
         (Some((e, _)), false) => {
             commands.entity(e).despawn();
@@ -1205,12 +1340,28 @@ fn manage_ui(
         _ => {}
     }
     match (ui.summary, bridge.summary) {
-        (None, Some(s)) => ui.summary = Some(spawn_summary(&mut commands, &a, &area, &s)),
+        (None, Some(s)) => ui.summary = Some(spawn_summary(&mut commands, &a, &area, &s, &bridge.damage, &bridge.timeline)),
         (Some(e), None) => {
             commands.entity(e).despawn();
             ui.summary = None;
         }
         _ => {}
+    }
+}
+
+/// Momentum: "MOMENTUM x2", blinking in its last second.
+fn update_momentum(bridge: Res<SwarmBridge>, time: Res<Time>, mut q: Query<(&mut Text, &mut TextColor), With<MomentumText>>) {
+    let h = bridge.hud;
+    for (mut t, mut c) in &mut q {
+        let s = if h.momentum > 0 { format!("MOMENTUM x{}", h.momentum) } else { String::new() };
+        if t.0 != s {
+            t.0 = s;
+        }
+        let blink = h.momentum_left < 0.34 && (time.elapsed_secs() * 10.0) as i32 % 2 == 0;
+        let col = if blink { hex(0x7ff0ff).with_alpha(0.35) } else if h.momentum >= MOMENTUM_MAX { hex(0xffe066) } else { hex(0x7ff0ff) };
+        if c.0 != col {
+            c.0 = col;
+        }
     }
 }
 
@@ -1272,6 +1423,7 @@ fn update_hud(
 fn card_input(
     mut bridge: ResMut<SwarmBridge>,
     cards: Query<(&Interaction, &CardIdx), Changed<Interaction>>,
+    tools: Query<(&Interaction, &ToolButton), Changed<Interaction>>,
     keys: Res<ButtonInput<KeyCode>>,
     pads: Query<&Gamepad>,
     state: Res<AppState>,
@@ -1286,10 +1438,29 @@ fn card_input(
         }
     }
     let (mut left, mut right, mut confirm) = (keys.just_pressed(KeyCode::ArrowLeft) || keys.just_pressed(KeyCode::KeyA), keys.just_pressed(KeyCode::ArrowRight) || keys.just_pressed(KeyCode::KeyD), keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space));
+    let mut tool = [keys.just_pressed(KeyCode::KeyR), keys.just_pressed(KeyCode::KeyX), keys.just_pressed(KeyCode::KeyZ)];
     for pad in &pads {
         left |= pad.just_pressed(GamepadButton::DPadLeft);
         right |= pad.just_pressed(GamepadButton::DPadRight);
         confirm |= pad.just_pressed(GamepadButton::South);
+        tool[0] |= pad.just_pressed(GamepadButton::West);
+        tool[1] |= pad.just_pressed(GamepadButton::North);
+        tool[2] |= pad.just_pressed(GamepadButton::East);
+    }
+    for (i, t) in &tools {
+        if *i == Interaction::Pressed {
+            tool[t.0 as usize] = true;
+        }
+    }
+    let focus = bridge.focus.min(n - 1);
+    for (i, on) in tool.into_iter().enumerate() {
+        if on && bridge.card_tools[i] > 0 {
+            bridge.card_action = Some(match i {
+                0 => CardAction::Reroll,
+                1 => CardAction::Banish(focus),
+                _ => CardAction::Skip,
+            });
+        }
     }
     if left {
         bridge.focus = (bridge.focus + n - 1) % n;
@@ -1327,12 +1498,31 @@ fn summary_input(bridge: ResMut<SwarmBridge>, buttons: Query<(&Interaction, &Sum
     }
 }
 
-fn style_cards(bridge: Res<SwarmBridge>, mut cards: Query<(&CardIdx, &mut BorderColor, &mut BackgroundColor, &Interaction)>) {
-    for (idx, mut border, mut bg, interaction) in &mut cards {
-        let rare = bridge.cards.get(idx.0).is_some_and(|c| c.rare);
-        let evo = bridge.cards.get(idx.0).is_some_and(|c| c.evo);
+fn style_cards(bridge: Res<SwarmBridge>, time: Res<Time>, mut born: Local<(u32, f32)>, mut cards: Query<(&CardIdx, &mut BorderColor, &mut BackgroundColor, &mut BoxShadow, &Interaction)>) {
+    let now = time.elapsed_secs();
+    if born.0 != bridge.card_gen {
+        *born = (bridge.card_gen, now);
+    }
+    let age = now - born.1;
+    for (idx, mut border, mut bg, mut shadow, interaction) in &mut cards {
+        let Some(c) = bridge.cards.get(idx.0) else { continue };
         let focused = idx.0 == bridge.focus || *interaction == Interaction::Hovered;
-        let b = if focused && bridge.cards_ready { GOLD_HI } else if evo { evo_color() } else { rarity(rare) };
+        let b = if focused && bridge.cards_ready { GOLD_HI } else { card_color(c) };
+        // The glow: a flourish as the hand appears (stronger the rarer the card), then epic and
+        // legendary keep glowing, legendary with a slow pulse.
+        let tier = if c.evo { 4.0 } else { c.rarity as u8 as f32 };
+        let flash = (1.0 - age / 0.6).clamp(0.0, 1.0) * (tier / 4.0);
+        let steady = if card_glow(c).is_some() { if c.rarity == Rarity::Legendary || c.evo { 0.75 + 0.25 * (now * 4.0).sin() } else { 0.6 } } else { 0.0 };
+        let g = flash.max(steady);
+        if let Some(s) = shadow.0.first_mut() {
+            let (col, spread, blur, y) = if g > 0.01 { (card_color(c).with_alpha(0.85 * g), 2.0 + 8.0 * g, 6.0 + 18.0 * g, 0.0) } else { (Color::srgba(0.0, 0.0, 0.0, 0.5), 0.0, 2.0, 5.0) };
+            if s.color != col {
+                s.color = col;
+                s.spread_radius = Val::Px(spread);
+                s.blur_radius = Val::Px(blur);
+                s.y_offset = Val::Px(y);
+            }
+        }
         let f = if !bridge.cards_ready { hex(0x101a44) } else if focused { hex(0x24409a) } else { NAVY_2 };
         if border.top != b {
             *border = BorderColor::all(b);
@@ -1362,9 +1552,9 @@ mod tests {
         let mut b = SwarmBridge::default();
         b.pick = Some(1);
         b.retry = true;
-        b.cards.push(CardView { name: "x", desc: "y", from: 0, to: 1, rare: false, evo: false });
+        b.cards.push(CardView { name: "x", desc: "y".into(), from: 0, to: 1, rarity: Rarity::Common, evo: false });
         b.reset();
-        assert_eq!((b.enemies.len(), b.bolts.len(), b.orbs.len(), b.gems.len(), b.rings.len(), b.orbit.len()), (ENEMY_SLOTS, BOLT_SLOTS, ORB_SLOTS, GEM_SLOTS, RING_SLOTS + ZONE_SLOTS, ORBIT_MAX));
+        assert_eq!((b.enemies.len(), b.bolts.len(), b.orbs.len(), b.gems.len(), b.rings.len(), b.orbit.len()), (ENEMY_SLOTS, BOLT_SLOTS, ORB_SLOTS, GEM_SLOTS, RING_SLOTS + ZONE_SLOTS + WARN_SLOTS, ORBIT_MAX));
         assert_eq!((b.booms.len(), b.beacons.len(), b.posts.len()), (BOOM_SLOTS, super::super::swarm::BEACON_SLOTS, super::super::swarm::RING_POSTS));
         assert!(b.cards.is_empty() && b.pick.is_none() && !b.retry && b.summary.is_none());
         assert!(b.enemies.iter().all(|e| e.kind == 0));
@@ -1393,7 +1583,7 @@ mod pad_tests {
     use crate::last_input::testing::*;
 
     fn card(name: &'static str) -> CardView {
-        CardView { name, desc: "", from: 0, to: 1, rare: false, evo: false }
+        CardView { name, desc: String::new(), from: 0, to: 1, rarity: Rarity::Rare, evo: false }
     }
 
     #[test]

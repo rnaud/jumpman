@@ -551,6 +551,8 @@ pub enum DisplayKey {
     Camera,
     /// Minigame effect quality (`settings::Effects`: Off / Low / High), not part of `DisplaySettings`.
     Effects,
+    /// Strength of the player's own minigame effects (`settings::EffectsOpacity`).
+    EffectsOpacity,
 }
 
 /// What the character select is choosing a character for: a course (with `ShellUi::course` / `act`) or a mode.
@@ -1339,6 +1341,9 @@ fn apply_display(
 fn apply_effects_quality(settings: Res<Settings>) {
     if settings.is_changed() && std::env::var_os("JUMPMAN_FX_QUALITY").is_none() {
         crate::fx::n64::set_quality(settings.effects.to_fx());
+    }
+    if settings.is_changed() {
+        crate::fx::n64::set_opacity(settings.effects_opacity.factor());
     }
 }
 

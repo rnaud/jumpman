@@ -82,6 +82,17 @@ pub fn quality() -> Quality {
 }
 
 /// Change the tier at run time (the next frame re-tints every material).
+/// The "EFFECTS OPACITY" setting (0.3..1, as thousandths): minigames scale the player's own effects by it.
+static OPACITY: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(1000);
+
+pub fn set_opacity(f: f32) {
+    OPACITY.store((f.clamp(0.0, 1.0) * 1000.0) as u16, Ordering::Relaxed);
+}
+
+pub fn opacity() -> f32 {
+    OPACITY.load(Ordering::Relaxed) as f32 / 1000.0
+}
+
 pub fn set_quality(q: Quality) {
     QUALITY.store(q as u8, Ordering::Relaxed);
 }

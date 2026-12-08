@@ -1,7 +1,87 @@
 //! Star Swarm, run-to-run progression: difficulty tiers, per-level records, "star bits" earned
 //! every run and the ranks they buy. Pure data and arithmetic (no engine), so it is unit-tested
 //! here; `swarm.rs` loads and saves it as `swarm.json` next to the save files.
+use super::swarm_core::{Hero, Upgrade};
 use std::collections::BTreeMap;
+
+/// A starting kit: the hero's own (always open) or one a goal with that hero unlocks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Loadout {
+    pub name: &'static str,
+    /// What it starts with, in words (the briefing shows it).
+    pub blurb: &'static str,
+    pub kit: &'static [Upgrade],
+    pub goal: Goal,
+}
+
+/// What opens a loadout: nothing, surviving this long with the hero, or winning with the hero.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Goal {
+    Open,
+    Survive(f32),
+    Win,
+}
+
+/// Each hero's loadouts: the first is the hero's own kit, then one for surviving 5:00 with them and one for a win.
+pub fn loadouts(hero: Hero) -> &'static [Loadout] {
+    use Upgrade as U;
+    const PLAIN: &[Loadout] = &[Loadout { name: "STAR SHOT", blurb: "Star shots", kit: &[U::Stars], goal: Goal::Open }];
+    const MARIO: &[Loadout] = &[
+        Loadout { name: "SUPER STAR", blurb: "Star shots, Dive Strike, Ground Quake", kit: &[U::Stars, U::Stars, U::Stars, U::Dive, U::Quake], goal: Goal::Open },
+        Loadout { name: "FIRE FLOWER", blurb: "Fire Staff, Flamewalker, Dive Strike, Ground Quake", kit: &[U::Fireball, U::Fireball, U::Flame, U::Dive, U::Quake], goal: Goal::Survive(300.0) },
+        Loadout { name: "THUNDER", blurb: "Thunder Strike, star shots, Dive Strike, Ground Quake", kit: &[U::Lightning, U::Lightning, U::Stars, U::Dive, U::Quake], goal: Goal::Win },
+    ];
+    const LINK: &[Loadout] = &[
+        Loadout { name: "HERO SWORD", blurb: "The sword", kit: &[U::Sword, U::Sword], goal: Goal::Open },
+        Loadout { name: "ICE ROD", blurb: "The sword, Frost Ring", kit: &[U::Sword, U::Frost, U::Frost], goal: Goal::Survive(300.0) },
+        Loadout { name: "SPIN MASTER", blurb: "The sword, Spin Slash", kit: &[U::Sword, U::Sword, U::Whirl, U::Whirl], goal: Goal::Win },
+    ];
+    const BANJO: &[Loadout] = &[
+        Loadout { name: "BOOMERANG", blurb: "Star shots, boomerang", kit: &[U::Stars, U::Stars, U::Boomerang, U::Boomerang], goal: Goal::Open },
+        Loadout { name: "EGG BARRAGE", blurb: "Star shots, Homing Missiles", kit: &[U::Stars, U::Missiles, U::Missiles], goal: Goal::Survive(300.0) },
+        Loadout { name: "BEAK BUSTER", blurb: "Boomerang, Ground Quake, Dive Strike", kit: &[U::Boomerang, U::Boomerang, U::Quake, U::Dive], goal: Goal::Win },
+    ];
+    match hero {
+        Hero::Plain => PLAIN,
+        Hero::Mario => MARIO,
+        Hero::Link => LINK,
+        Hero::Banjo => BANJO,
+    }
+}
+
+pub fn hero_key(hero: Hero) -> &'static str {
+    match hero {
+        Hero::Plain => "plain",
+        Hero::Mario => "mario",
+        Hero::Link => "link",
+        Hero::Banjo => "banjo",
+    }
+}
+
+/// What a hero has done across runs (the loadout goals read it).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct HeroRecord {
+    pub best_secs: f32,
+    pub wins: u32,
+}
+
+impl Goal {
+    pub fn met(self, r: HeroRecord) -> bool {
+        match self {
+            Goal::Open => true,
+            Goal::Survive(s) => r.best_secs >= s || r.wins > 0,
+            Goal::Win => r.wins > 0,
+        }
+    }
+    /// The goal in words, for a locked loadout.
+    pub fn text(self) -> &'static str {
+        match self {
+            Goal::Open => "",
+            Goal::Survive(_) => "Survive 5:00 with this hero to unlock",
+            Goal::Win => "Slay the Star Tyrant with this hero to unlock",
+        }
+    }
+}
 
 pub const TIERS: usize = 3;
 pub const MAX_RANK: u32 = 10;
@@ -77,6 +157,9 @@ pub struct Meta {
     /// The battlefield and difficulty picked last, so the mode opens on them again.
     pub last_level: String,
     pub last_tier: usize,
+    /// Per hero (by [`hero_key`]): best time and wins, and the loadout picked last.
+    pub heroes: BTreeMap<String, HeroRecord>,
+    pub loadout: BTreeMap<String, usize>,
 }
 
 /// What one finished run earned.
@@ -101,6 +184,32 @@ impl Meta {
 
     pub fn tier_unlocked(&self, i: usize) -> bool {
         i == 0 || (i < TIERS && self.wins_by_tier[i - 1] > 0)
+    }
+
+    pub fn hero(&self, hero: Hero) -> HeroRecord {
+        self.heroes.get(hero_key(hero)).copied().unwrap_or_default()
+    }
+
+    pub fn loadout_open(&self, hero: Hero, i: usize) -> bool {
+        loadouts(hero).get(i).is_some_and(|l| l.goal.met(self.hero(hero)))
+    }
+
+    /// The loadout picked for a hero (the first if the pick is gone or locked).
+    pub fn loadout_of(&self, hero: Hero) -> usize {
+        let i = self.loadout.get(hero_key(hero)).copied().unwrap_or(0);
+        if self.loadout_open(hero, i) { i } else { 0 }
+    }
+
+    /// Book a finished run for the hero; returns the loadouts it unlocked. `cheated` runs change nothing.
+    pub fn finish_hero(&mut self, hero: Hero, secs: f32, won: bool, cheated: bool) -> Vec<&'static str> {
+        if cheated {
+            return Vec::new();
+        }
+        let before: Vec<bool> = (0..loadouts(hero).len()).map(|i| self.loadout_open(hero, i)).collect();
+        let r = self.heroes.entry(hero_key(hero).to_string()).or_default();
+        r.best_secs = r.best_secs.max(secs);
+        r.wins += won as u32;
+        loadouts(hero).iter().enumerate().filter(|(i, _)| !before[*i] && self.loadout_open(hero, *i)).map(|(_, l)| l.name).collect()
     }
 
     pub fn record(&self, level: &str) -> LevelRecord {
@@ -133,7 +242,8 @@ impl Meta {
 
     pub fn to_json(&self) -> serde_json::Value {
         let levels: serde_json::Map<String, serde_json::Value> = self.levels.iter().map(|(k, r)| (k.clone(), serde_json::json!({ "best_secs": r.best_secs, "wins": r.wins, "runs": r.runs }))).collect();
-        serde_json::json!({ "bits": self.bits, "runs": self.runs, "wins": self.wins, "kills": self.kills, "wins_by_tier": self.wins_by_tier, "levels": levels, "last_level": self.last_level, "last_tier": self.last_tier })
+        let heroes: serde_json::Map<String, serde_json::Value> = self.heroes.iter().map(|(k, r)| (k.clone(), serde_json::json!({ "best_secs": r.best_secs, "wins": r.wins }))).collect();
+        serde_json::json!({ "bits": self.bits, "runs": self.runs, "wins": self.wins, "kills": self.kills, "wins_by_tier": self.wins_by_tier, "levels": levels, "last_level": self.last_level, "last_tier": self.last_tier, "heroes": heroes, "loadout": self.loadout })
     }
 
     /// Read a saved file; the old format (a single `best_secs`) becomes the Bob-omb Battlefield record.
@@ -154,6 +264,16 @@ impl Meta {
         }
         m.last_level = v["last_level"].as_str().unwrap_or("").to_string();
         m.last_tier = n(&v["last_tier"]) as usize;
+        if let Some(map) = v["heroes"].as_object() {
+            for (k, r) in map {
+                m.heroes.insert(k.clone(), HeroRecord { best_secs: r["best_secs"].as_f64().unwrap_or(0.0) as f32, wins: n(&r["wins"]) });
+            }
+        }
+        if let Some(map) = v["loadout"].as_object() {
+            for (k, i) in map {
+                m.loadout.insert(k.clone(), n(i) as usize);
+            }
+        }
         if let Some(old) = v["best_secs"].as_f64() {
             m.levels.entry("bob".into()).or_insert(LevelRecord { best_secs: old as f32, wins: 0, runs: 0 });
         }
@@ -209,5 +329,31 @@ mod tests {
         let old = Meta::from_json(&serde_json::json!({ "best_secs": 211.0 }));
         assert_eq!(old.record("bob").best_secs, 211.0);
         assert_eq!(Meta::from_json(&serde_json::json!(null)), Meta::default());
+        m.finish_hero(Hero::Link, 320.0, false, false);
+        m.loadout.insert("link".into(), 1);
+        assert_eq!(Meta::from_json(&m.to_json()), m);
+    }
+
+    #[test]
+    fn loadouts_open_by_hero_goals_and_only_offer_what_the_hero_can_use() {
+        let mut m = Meta::default();
+        for h in [Hero::Mario, Hero::Link, Hero::Banjo] {
+            assert!(m.loadout_open(h, 0) && !m.loadout_open(h, 1) && !m.loadout_open(h, 2));
+            for l in loadouts(h) {
+                assert!(!l.kit.is_empty() && l.kit.iter().all(|u| !u.is_evolution()), "{}", l.name);
+                // A technique only goes to a hero whose own moves fire it (all three have them).
+                assert!(l.kit.iter().filter(|u| u.is_weapon()).count() > 0, "{} has a weapon", l.name);
+            }
+        }
+        m.loadout.insert("link".into(), 2);
+        assert_eq!(m.loadout_of(Hero::Link), 0, "a locked pick falls back to the hero's own kit");
+        assert!(m.finish_hero(Hero::Link, 200.0, false, false).is_empty());
+        assert_eq!(m.finish_hero(Hero::Link, 301.0, false, false), vec!["ICE ROD"]);
+        assert!(m.loadout_open(Hero::Link, 1) && !m.loadout_open(Hero::Link, 2) && !m.loadout_open(Hero::Mario, 1), "goals are per hero");
+        assert!(m.finish_hero(Hero::Link, 999.0, true, true).is_empty() && !m.loadout_open(Hero::Link, 2), "test runs unlock nothing");
+        assert_eq!(m.finish_hero(Hero::Link, 480.0, true, false), vec!["SPIN MASTER"]);
+        assert_eq!(m.loadout_of(Hero::Link), 2);
+        // A win opens the survive goal too.
+        assert_eq!(m.finish_hero(Hero::Banjo, 480.0, true, false), vec!["EGG BARRAGE", "BEAK BUSTER"]);
     }
 }
