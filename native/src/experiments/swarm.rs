@@ -134,14 +134,21 @@ pub fn foe_origin_y(t: &Terrain, kind: EnemyKind, p: [f32; 2], radius: f32, scal
     }
 }
 
+/// How far a pickup reaches below its centre at scale 1: the lower of its mesh (the plain look) and its sprite icon (the N64
+/// look: the icon's lowest texel times the sprite's half size, `swarm_fx::gem_look`; a chest's box used to sink 5 units).
+pub fn gem_half(look: u8) -> f32 {
+    match look {
+        3 | 5 | 6 => 46.0,
+        4 => 44.0,
+        2 => 38.0,
+        _ => 34.5,
+    }
+}
+
 /// How high a gem's centre floats over the floor: its half height (a coin stood on edge, a heart, a chest box; `scale` is
 /// its drawn scale) plus a hover, so its lowest point clears the grass through its bob. A chest sits on the ground.
 pub fn gem_lift(look: u8, scale: f32, t: f32) -> f32 {
-    let half = match look {
-        3 | 5 | 6 => 46.0,
-        4 => 40.0,
-        _ => 34.0,
-    } * scale;
+    let half = gem_half(look) * scale;
     if look == 4 { half } else { half + 6.0 + (t.sin() + 1.0) * 4.0 }
 }
 
@@ -340,7 +347,7 @@ fn save_meta(m: &Meta) {
 
 /// How much bigger projectiles are drawn per Power Tome level (`Upgrade::visible_change` counts the tome as visible).
 pub fn power_look(level: u8) -> f32 {
-    1.0 + 0.07 * level as f32
+    1.0 + 0.04 * level as f32
 }
 
 fn run_seed() -> u64 {
@@ -1703,8 +1710,9 @@ mod tests {
     use crate::game::world::CourseRequest;
     use std::path::PathBuf;
 
+    /// The imported data (`JUMPMAN_TEST_ASSETS` points at another import, e.g. one on an external drive).
     fn assets() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../assets")
+        std::env::var_os("JUMPMAN_TEST_ASSETS").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../assets"))
     }
 
     /// Foes and pickups stand on the floor of a tilted, bumpy course (a 70-unit mound the 100-unit streamed grid cuts
@@ -1741,6 +1749,12 @@ mod tests {
             for e in s.enemies.iter().filter(|e| e.alive) {
                 let p = e.pos;
                 if p[0].abs() > 1900.0 || p[1].abs() > 1900.0 {
+                    continue;
+                }
+                // At the mound's rim the collision's whole-unit coordinates and the exact reference disagree on which side a
+                // foe stands (700.9 counts as 700, on the mound): skip that thin band.
+                let rim = |v: f32| (v - 300.0).abs() < 2.0 || (v - 700.0).abs() < 2.0;
+                if (rim(p[0]) && (298.0..=702.0).contains(&p[1])) || (rim(p[1]) && (298.0..=702.0).contains(&p[0])) {
                     continue;
                 }
                 let floor = real(p);
@@ -1781,7 +1795,7 @@ mod tests {
                 for scale in [0.8f32, 1.1, 1.4, 1.5] {
                     for ph in 0..16 {
                         let lift = gem_lift(look, scale, ph as f32 * 0.4);
-                        let half = match look { 3 | 5 | 6 => 46.0, 4 => 40.0, _ => 34.0 } * scale;
+                        let half = gem_half(look) * scale;
                         let low = t.surface(p).0 + lift - half;
                         assert!(low >= floor - 0.5, "gem look {look} at {p:?} dips {:.1} into the ground", floor - low);
                         if look == 4 {
@@ -2195,6 +2209,48 @@ mod tests {
         assert_eq!(hero_of(C::Smash(crate::characters::smash::Fighter::Kirby)), Hero::Mario);
         for h in [Hero::Mario, Hero::Link, Hero::Banjo] {
             assert!(!hero_name(h).is_empty());
+        }
+    }
+
+    /// A still player at each real course's start (`cargo test --release --lib real_idle_probe -- --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn real_idle_probe() {
+        use Upgrade as U;
+        let mid: &[(Upgrade, u8)] = &[(U::Stars, 5), (U::Fireball, 4), (U::Lightning, 4), (U::Orbit, 3), (U::Damage, 2), (U::Vitality, 2), (U::Area, 2), (U::FireRate, 2)];
+        let late: &[(Upgrade, u8)] = &[(U::Stars, 6), (U::Fireball, 6), (U::Lightning, 6), (U::Orbit, 6), (U::Nova, 6), (U::StarStorm, 1), (U::ThunderGod, 1), (U::Supernova, 1), (U::Damage, 5), (U::Vitality, 4), (U::Area, 4), (U::FireRate, 4), (U::Crit, 2), (U::Regen, 3), (U::Armor, 3)];
+        for (label, at, build) in [("start", 0.0f32, &[][..]), ("3:00 mid build", 180.0, mid), ("5:30 full build", 330.0, late)] {
+            for (l, sim) in courses() {
+                let y = start_y(l, &sim);
+                let mut t = Terrain::new(sim.mario.world.clone(), l.center, y);
+                let mut s = Swarm::start(1, enemy_cap(), Hero::Mario, super::super::swarm_meta::tier(0), Perks { damage: 1.0, max_hp: 0.0, xp: 1.0 });
+                s.explore = true;
+                s.storm = false;
+                s.half = 1.0e6;
+                s.tick = (at * TICKS_PER_SEC as f32) as u32;
+                s.bosses = (at / BOSS_PERIOD_SECS) as u32;
+                for &(u, lv) in build {
+                    s.up.levels[u.index()] = lv;
+                }
+                s.refresh_stats();
+                s.player.hp = s.player.max_hp;
+                let mut mask = WalkMask::streamed();
+                t.stream([0.0, 0.0], y, 1000, &mut mask);
+                s.mask = Some(mask);
+                let height = (y - t.height([0.0, 0.0])).max(0.0);
+                let (mut low, mut near) = (1.0f32, 0usize);
+                let t0 = s.secs();
+                while !s.over && s.secs() < (t0 + 150.0).min(FINAL_SECS - 10.0).max(t0 + 60.0) {
+                    s.tick(&PlayerFrame { pos: [0.0, 0.0], height, y, ..Default::default() });
+                    while s.choices.is_some() {
+                        s.pick(0);
+                    }
+                    low = low.min(s.player.hp / s.player.max_hp);
+                    near += s.enemies.iter().filter(|e| e.alive && e.pos[0].hypot(e.pos[1]) < 500.0).count();
+                }
+                let n = ((s.secs() - t0) * TICKS_PER_SEC as f32).max(1.0);
+                eprintln!("REALIDLE [{label}] {}: {} after {:.0}s idle, lowest hp {:.0}%, mean foes within 500 {:.1}, live {}", l.key, if s.over { "dead" } else { "alive" }, s.secs() - t0, 100.0 * low, near as f32 / n, s.alive_enemies);
+            }
         }
     }
 }

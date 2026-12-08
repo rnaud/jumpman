@@ -177,6 +177,15 @@ impl N64Fx {
         self.p0.w = i;
         true
     }
+    /// Change only the intensity (whole 1/32ths); false when it was already that.
+    pub fn set_intensity(&mut self, intensity: f32) -> bool {
+        let i = (intensity.clamp(0.0, 1.0) * 32.0).round() / 32.0;
+        if i == self.p0.w {
+            return false;
+        }
+        self.p0.w = i;
+        true
+    }
     pub fn is_additive(&self) -> bool {
         self.p2.w > 0.5
     }

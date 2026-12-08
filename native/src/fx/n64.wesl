@@ -726,7 +726,9 @@ fn fragment(in: FxOut) -> @location(0) vec4<f32> {
     let facing = in.facing;
     var p = l.xy;
     if (p1.y > 0.5 && p1.y < 1.5) {
-        p = in.uv * 2.0 - 1.0;
+        // A sprite's plane from its uv, y up like every other pattern plane (uv v runs down the quad: unflipped, the pickup
+        // icons stood on their heads, a gem a spike with a flat foot that looked sunk in the ground).
+        p = vec2<f32>(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
     }
     let ang = seed * TAU + t * p2.y;
     var c = vec4<f32>(0.0);

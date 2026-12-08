@@ -33,6 +33,23 @@ fn gem_look(look: u8) -> (u32, [f32; 3], f32) {
 
 const POPS: usize = 28;
 
+/// How many of the player's own ring-list effects (novas, quakes, slashes, blasts, frost, ground zones) can be on screen at
+/// full strength; past it they all dim together so a late build does not white out the hero and the foes. The swarm's
+/// threats (meteor warnings) are not counted and never dim.
+const OWN_FX_BUDGET: f32 = 5.0;
+/// Bolt sprites at full strength; past it the shared bolt materials dim.
+const BOLT_BUDGET: f32 = 14.0;
+
+/// The dimming of a layer with `n` live effects against a `budget` (never below a floor, so nothing vanishes).
+pub fn crowd_dim(n: usize, budget: f32) -> f32 {
+    if (n as f32) <= budget { 1.0 } else { (budget / n as f32).sqrt().max(0.4) }
+}
+
+/// A ring-list kind the player's own weapons make (as opposed to the swarm's warnings).
+fn own_effect(kind: u8) -> bool {
+    kind != 9 && kind != 0
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Shape {
     Ring,
@@ -108,6 +125,8 @@ pub struct SwarmFx {
     prev_pos: Vec<Vec3>,
     prev_level: u32,
     prev_chests: u32,
+    /// The bolt materials' current crowd dimming.
+    bolt_dim: f32,
 }
 
 /// Forget the handles once the mode is left (the entities go with the experiment).
@@ -220,13 +239,25 @@ pub fn style(
     let fx = &mut *fx;
     let now = time.elapsed_secs();
 
-    // Bolts: star shot, fireball, missile, sword beam as sprites.
+    // Bolts: star shot, fireball, missile, sword beam as sprites (a little larger than the hit, dimmer when there are many).
     for (i, slot) in pools.bolt.iter().enumerate() {
         let Some((e, which)) = *slot else { continue };
         adopt(&mut commands, e, Some(&meshes.quad), &fx.bolt[which as usize], &look);
         if bridge.bolts[i].kind != 0 {
             if let Ok((mut tf, _)) = tfs.get_mut(e) {
-                tf.scale *= 42.0 * SCALE * if which == 1 { 2.4 } else { 2.1 };
+                tf.scale *= 42.0 * SCALE * if which == 1 { 1.5 } else { 1.6 };
+            }
+        }
+    }
+    let live_bolts = bridge.bolts.iter().filter(|b| b.kind != 0).count();
+    let bolt_dim = crowd_dim(live_bolts, BOLT_BUDGET);
+    if (bolt_dim - fx.bolt_dim).abs() > 0.03 || fx.bolt_dim == 0.0 {
+        fx.bolt_dim = bolt_dim;
+        for h in &fx.bolt {
+            if mats.get(h).is_some_and(|m| m.clone().set_intensity(bolt_dim)) {
+                if let Some(mut m) = mats.get_mut(h) {
+                    m.set_intensity(bolt_dim);
+                }
             }
         }
     }
@@ -244,7 +275,7 @@ pub fn style(
         adopt(&mut commands, e, Some(&meshes.quad), &fx.orbit, &look);
         if bridge.orbit[i].kind != 0 {
             if let Ok((mut tf, _)) = tfs.get_mut(e) {
-                tf.scale *= 52.0 * SCALE * 2.1;
+                tf.scale *= 52.0 * SCALE * 1.5;
             }
         }
     }
@@ -292,6 +323,8 @@ pub fn style(
     }
 
     // Rings and ground zones.
+    let own = bridge.rings.iter().filter(|r| own_effect(r.kind)).count();
+    let own_dim = crowd_dim(own, OWN_FX_BUDGET);
     for (i, slot) in pools.ring.iter().enumerate() {
         let Some((e, _, _)) = slot else { continue };
         let item = bridge.rings[i];
@@ -323,17 +356,24 @@ pub fn style(
         adopt(&mut commands, *e, Some(mesh), &fx.ring[i], &look);
         let k = 1.0 - item.aux;
         let intensity = match kind {
-            10 => 0.9,
-            11 => 0.8,
-            12 => 0.95,
+            10 => 0.75,
+            11 => 0.7,
+            12 => 0.9,
             // Swings overlap in heavy runs: kept below full so stacked additive arcs stay blue, not white.
-            7 => (item.aux * 1.2).min(0.8),
+            7 => (item.aux * 1.2).min(0.7),
+            // A big-clear flash is a cue, not a wall of light.
+            3 => (item.aux * 0.9).min(0.6),
+            // A blast fades from its first frame (it used to hold full strength for most of its life).
+            6 => item.aux.min(0.85),
+            9 => (item.aux * 1.4).min(1.0),
             _ => (item.aux * 1.4).min(1.0),
-        };
+        } * if own_effect(kind) { own_dim } else { 1.0 };
         touch(&mut mats, &fx.ring[i], lk.color, k, intensity);
+        // A blast is a sprite standing on its spot: drawn at about two thirds of the area it hits (at full size a level-six
+        // fireball stood taller than a King and a few of them hid the hero).
         if lk.shape == Shape::Sprite {
             if let Ok((mut tf, _)) = tfs.get_mut(*e) {
-                tf.scale *= 1.2;
+                tf.scale *= 0.7;
                 tf.translation.y += tf.scale.y * 0.4;
             }
         }
@@ -437,6 +477,17 @@ pub fn gallery(mut bridge: ResMut<SwarmBridge>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The sprite icon's lowest texel (shader `pat_icon`, y up: gem 0.78, heart 0.57, chest 0.62, coin and ball 0.85 of the
+    /// half size) stays above the floor: `gem_half` covers it, so a pickup never dips into the ground.
+    #[test]
+    fn pickup_sprites_stand_on_the_floor() {
+        for look in 0..=6u8 {
+            let (variant, _, r) = gem_look(look);
+            let low = [0.78f32, 0.57, 0.62, 0.85, 0.85][variant as usize] * r;
+            assert!(super::super::swarm::gem_half(look) >= low - 0.5, "look {look}: the icon reaches {low:.1} below its centre");
+        }
+    }
 
     #[test]
     fn every_pickup_has_a_sprite() {

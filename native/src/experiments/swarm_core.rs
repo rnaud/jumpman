@@ -57,6 +57,12 @@ const METEOR_EVERY: u16 = 100;
 /// A meteor's hit as a share of the player's health (before armor; at least the Tyrant's touch): the last fight hurts
 /// whatever the build.
 pub const METEOR_HP_SHARE: f32 = 0.55;
+/// The swarm's marked strikes on the player's spot start with the second boss (by then a build can hold the crowd off) ...
+pub const BARRAGE_FROM_SECS: f32 = 2.0 * BOSS_PERIOD_SECS;
+/// ... every this many seconds, from the first value down to the second as the Tyrant nears ...
+const BARRAGE_EVERY: (f32, f32) = (6.0, 3.5);
+/// ... for this share of the player's health (times the tier's damage).
+const BARRAGE_HP_SHARE: f32 = 0.14;
 const METEORS: usize = 12;
 
 /// A meteor on its way down.
@@ -89,6 +95,9 @@ const BODY_SQUEEZE: f32 = 0.8;
 const HEAVY_RADIUS: f32 = 100.0;
 /// How far a hit knocks the light foes around the hero back.
 const HIT_SHOVE: f32 = 70.0;
+/// Reachable cells for the ground round the player to count as open (below it he is in a nook foes hop into).
+const FLOW_OPEN_CELLS: usize = 400;
+
 /// Splitter pieces, summons and elites may take the live count this far over the cap.
 pub const OVERCAP: usize = 16;
 
@@ -1165,6 +1174,28 @@ impl WalkMask {
         }
         self.ok.iter().filter(|b| **b).count() as f32 / self.ok.len().max(1) as f32
     }
+    /// The grid cell holding a local point (streamed: cells of [`WALK_CELL`] from the local origin; dense: from the corner).
+    pub fn cell_of(&self, p: [f32; 2]) -> (i32, i32) {
+        if self.streamed {
+            ((p[0] / WALK_CELL).floor() as i32, (p[1] / WALK_CELL).floor() as i32)
+        } else {
+            (((p[0] + self.half) / self.cell).floor() as i32, ((p[1] + self.half) / self.cell).floor() as i32)
+        }
+    }
+    /// Centre of a grid cell (local coordinates).
+    pub fn cell_center(&self, c: (i32, i32)) -> [f32; 2] {
+        if self.streamed {
+            [(c.0 as f32 + 0.5) * WALK_CELL, (c.1 as f32 + 0.5) * WALK_CELL]
+        } else {
+            [-self.half + (c.0 as f32 + 0.5) * self.cell, -self.half + (c.1 as f32 + 0.5) * self.cell]
+        }
+    }
+    pub fn cell_size(&self) -> f32 {
+        if self.streamed { WALK_CELL } else { self.cell }
+    }
+    pub fn cell_ok(&self, c: (i32, i32)) -> bool {
+        self.at(self.cell_center(c))
+    }
     /// Is every cell on the straight line from `a` to `b` walkable? (Continuous ground between the two: no wall, drop or pit.)
     pub fn line_clear(&self, a: [f32; 2], b: [f32; 2]) -> bool {
         let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
@@ -1237,6 +1268,8 @@ pub struct Swarm {
     /// Radius of the arena disc (the plaza default; a real course uses a smaller one).
     pub half: f32,
     pub mask: Option<WalkMask>,
+    /// Paths to the player over the walk mask (foes go round walls instead of piling up against them).
+    pub flow: super::swarm_flow::Flow,
     /// Explore mode: no arena, no storm; foes spawn around the player on streamed walkable ground and are recycled
     /// when left far behind.
     pub explore: bool,
@@ -1316,6 +1349,8 @@ pub struct Swarm {
     tyrant_dead: bool,
     /// After a boss falls the director lets the field thin out until this tick (a breather before the next rise).
     pub lull_until: u32,
+    /// Ticks to the swarm's next marked strike on the player's spot (see [`Swarm::barrage`]).
+    pub barrage_cd: u16,
     /// Phases the Tyrant has passed (0..=3), ticks of its shield left, and a gate burst waiting for its next move.
     pub tyrant_gate: u8,
     pub tyrant_shield: u32,
@@ -1372,6 +1407,7 @@ impl Swarm {
         Self {
             half: ARENA_HALF,
             mask: None,
+            flow: Default::default(),
             explore: false,
             wchests: vec![],
             keys: 0,
@@ -1437,6 +1473,7 @@ impl Swarm {
             echo: (0, [0.0; 2], 0.0, 0.0),
             tyrant_dead: false,
             lull_until: 0,
+            barrage_cd: 0,
             tyrant_gate: 0,
             tyrant_shield: 0,
             tyrant_burst: false,
@@ -1577,6 +1614,9 @@ impl Swarm {
         for b in self.booms.iter_mut().filter(|b| b.alive) {
             b.prev = b.pos;
         }
+        if let Some(m) = self.mask.as_ref().filter(|_| test_knob("SWARM_NO_FLOW", 0) == 0) {
+            self.flow.update(m, self.player.pos, self.tick);
+        }
         self.spawn(secs);
         self.move_enemies();
         if self.explore {
@@ -1599,6 +1639,7 @@ impl Swarm {
         }
         self.update_echo();
         self.update_orbs();
+        self.barrage(secs);
         self.update_meteors();
         self.contact(secs);
         self.update_gems();
@@ -1749,6 +1790,21 @@ impl Swarm {
         dist2(p, [0.0, 0.0]) < self.half * self.half && self.mask.as_ref().is_none_or(|m| m.at(p))
     }
 
+    /// The paths cover open ground round the player (not a small closed nook).
+    fn flow_open(&self) -> bool {
+        self.flow.ready() && self.flow.reached >= FLOW_OPEN_CELLS
+    }
+
+    /// A spawn point is joined to the player: a path leads from it (or, with no paths yet or a small nook, a straight walkable
+    /// line; `any` accepts it regardless, except where the paths are known and it is cut off).
+    fn joined(&self, q: [f32; 2], any: bool) -> bool {
+        let Some(m) = self.mask.as_ref() else { return true };
+        if self.flow_open() {
+            return self.flow.reachable(m, q);
+        }
+        any || m.line_clear(self.player.pos, q)
+    }
+
     /// A point on a ring around the player, kept inside the safe disc (and on walkable ground).
     fn edge_point(&mut self, min_d: f32, max_d: f32) -> [f32; 2] {
         let p = self.player.pos;
@@ -1758,7 +1814,7 @@ impl Swarm {
                 let a = self.rng.range(0.0, std::f32::consts::TAU);
                 let d = self.rng.range(min_d, max_d);
                 let q = [p[0] + a.cos() * d, p[1] + a.sin() * d];
-                if self.walkable(q) && (attempt >= 36 || self.mask.as_ref().is_none_or(|m| m.line_clear(p, q))) {
+                if self.walkable(q) && self.joined(q, attempt >= 36) {
                     return q;
                 }
             }
@@ -1891,6 +1947,18 @@ impl Swarm {
             } else {
                 self.enemies[i].alive = false;
                 self.alive_enemies = self.alive_enemies.saturating_sub(1);
+            }
+        }
+        // Foes cut off from the player (the far side of a river, a closed yard) go, and the director spawns them again on
+        // ground that leads to him.
+        if self.tick % 30 == 0 && self.flow_open() {
+            if let Some(m) = self.mask.as_ref() {
+                for e in self.enemies.iter_mut().filter(|e| e.alive && !e.kind.is_boss() && !e.elite) {
+                    if dist2(e.pos, p) > 1100.0 * 1100.0 && !self.flow.reachable(m, e.pos) {
+                        e.alive = false;
+                        self.alive_enemies = self.alive_enemies.saturating_sub(1);
+                    }
+                }
             }
         }
         // Gems left far behind are forgotten (the field would fill with them over a long walk).
@@ -2054,10 +2122,13 @@ impl Swarm {
                     continue;
                 }
             }
+            let at = self.enemies[i].pos;
+            let path = mask.as_ref().filter(|_| self.flow.ready()).and_then(|m| self.flow.steer(m, at, p));
             let e = &mut self.enemies[i];
             let to = [p[0] - e.pos[0], p[1] - e.pos[1]];
             let d = (to[0] * to[0] + to[1] * to[1]).sqrt().max(0.001);
-            let dir = [to[0] / d, to[1] / d];
+            // Round a wall or a pond: the way along the path, not the straight line (distances stay straight-line).
+            let dir = path.unwrap_or([to[0] / d, to[1] / d]);
             let mut step = [0.0f32; 2];
             match e.kind {
                 EnemyKind::Skitter | EnemyKind::Brute | EnemyKind::Splitter => {
@@ -3060,6 +3131,27 @@ impl Swarm {
     }
 
     /// Meteors land: a blast, and a hit if the player stands in one (a jump clears it).
+    /// From the second boss to the Tyrant the swarm calls down a marked strike on the spot where the player stands, more
+    /// often as the run goes on: a moving player is long gone when it lands, one standing still in his build's kill zone is
+    /// hit (a full build cleared the crowd before it ever reached him, so standing still was safe).
+    fn barrage(&mut self, secs: f32) {
+        if secs < BARRAGE_FROM_SECS || self.final_spawned || self.tick < self.lull_until || self.freeze || test_knob("SWARM_NO_BARRAGE", 0) != 0 {
+            return;
+        }
+        if self.barrage_cd > 0 {
+            self.barrage_cd -= 1;
+            return;
+        }
+        let t = ((secs - BARRAGE_FROM_SECS) / (FINAL_SECS - BARRAGE_FROM_SECS)).clamp(0.0, 1.0);
+        self.barrage_cd = ((BARRAGE_EVERY.0 + (BARRAGE_EVERY.1 - BARRAGE_EVERY.0) * t) * TICKS_PER_SEC as f32) as u16;
+        let at = self.player.pos;
+        let dmg = self.player.max_hp * BARRAGE_HP_SHARE * self.tier.damage;
+        if let Some(m) = self.meteors.iter_mut().find(|m| m.ticks == 0) {
+            *m = Meteor { pos: at, ticks: METEOR_TICKS, dmg };
+            self.add_ring(RingKind::Meteor, at, METEOR_R, METEOR_TICKS);
+        }
+    }
+
     fn update_meteors(&mut self) {
         let p = self.player.pos;
         for k in 0..METEORS {
@@ -4921,4 +5013,147 @@ mod tests {
         assert_eq!(s.keys, 1);
         assert!(s.ev.key_found);
     }
+
+    /// An idle player after kiting for a while (the build assembled), in the shipped setup (explore mode on open ground,
+    /// NORMAL): `cargo test --release --lib idle_probe -- --ignored --nocapture`. `SWARM_IDLE_AFTER` sets the kiting minutes.
+    #[test]
+    #[ignore]
+    fn idle_probe() {
+        let after: Vec<f32> = std::env::var("SWARM_IDLE_AFTER").unwrap_or("0,2,4,6".into()).split(',').filter_map(|x| x.parse().ok()).collect();
+        for &mins in &after {
+            for hero in [Hero::Mario, Hero::Link, Hero::Banjo] {
+                let (mut survived, mut lasted, mut low_sum) = (0u32, 0.0f32, 0.0f32);
+                let seeds = 6u64;
+                for seed in 1..=seeds {
+                    let mut s = Swarm::start(seed, enemy_cap(), hero, super::super::swarm_meta::tier(0), Perks { damage: 1.0, max_hp: 0.0, xp: 1.0 });
+                    s.storm = false;
+                    if mins > 0.0 {
+                        s = kite_skill(s, mins * 60.0, false, 0.7);
+                    }
+                    if s.over {
+                        continue;
+                    }
+                    let (t0, mut low) = (s.secs(), 1.0f32);
+                    let at = s.player.pos;
+                    while !s.over && s.secs() < t0 + 120.0 {
+                        s.tick(&PlayerFrame { pos: at, ..Default::default() });
+                        while s.choices.is_some() {
+                            s.pick(0);
+                        }
+                        low = low.min(s.player.hp / s.player.max_hp);
+                    }
+                    survived += !s.over as u32;
+                    lasted += s.secs() - t0;
+                    low_sum += low;
+                }
+                eprintln!("IDLE after {mins}m {hero:?}: survived 2 idle minutes {survived}/{seeds}, mean idle {:.0}s, mean lowest hp {:.0}%", lasted / seeds as f32, 100.0 * low_sum / seeds as f32);
+            }
+        }
+    }
+
+    /// A course-like streamed mask: open ground with `blocked` cells (local coordinates).
+    fn course(blocked: impl Fn(f32, f32) -> bool) -> Swarm {
+        let mut s = Swarm::start(2, enemy_cap(), Hero::Mario, super::super::swarm_meta::tier(0), Perks { damage: 1.0, max_hp: 0.0, xp: 1.0 });
+        s.explore = true;
+        s.storm = false;
+        s.half = 1.0e6;
+        let mut m = WalkMask::streamed();
+        let n = CHUNK_CELLS;
+        for cz in -6..6 {
+            for cx in -6..6 {
+                let mut bits = vec![true; (n * n) as usize];
+                for iz in 0..n {
+                    for ix in 0..n {
+                        let (x, z) = (((cx * n + ix) as f32 + 0.5) * WALK_CELL, ((cz * n + iz) as f32 + 0.5) * WALK_CELL);
+                        bits[(iz * n + ix) as usize] = !blocked(x, z);
+                    }
+                }
+                m.set_chunk((cx, cz), bits.into_boxed_slice());
+            }
+        }
+        s.mask = Some(m);
+        s
+    }
+
+    /// Seconds an idle player at the origin lasts (up to `limit`).
+    fn idle_secs(mut s: Swarm, limit: f32) -> f32 {
+        while !s.over && s.secs() < limit {
+            s.tick(&PlayerFrame { pos: [0.0, 0.0], ..Default::default() });
+            while s.choices.is_some() {
+                s.pick(0);
+            }
+        }
+        s.secs()
+    }
+
+    /// Standing still behind a long wall, on a crate or by a fence corner is no hiding place: foes walk round to the ground
+    /// next to him (they used to walk straight at the player and pile up against whatever stood between).
+    #[test]
+    fn idle_players_are_found_behind_walls_and_on_crates() {
+        let wall = |x: f32, z: f32| (150.0..250.0).contains(&x) && z.abs() < 2400.0;
+        let crate_ = |x: f32, z: f32| x.abs() < 150.0 && z.abs() < 150.0;
+        // A fence corner round the player, open on one far side.
+        let pen = |x: f32, z: f32| ((150.0..250.0).contains(&x.abs()) && z.abs() < 250.0) || ((150.0..250.0).contains(&z) && x.abs() < 250.0);
+        for (name, secs) in [("wall", idle_secs(course(wall), 240.0)), ("crate", idle_secs(course(crate_), 240.0)), ("pen", idle_secs(course(pen), 240.0))] {
+            eprintln!("idle {name}: {secs:.0}s");
+            assert!(secs < 200.0, "an idle player {name} lasted {secs:.0}s");
+        }
+    }
+
+    /// A cluttered course (trees, rocks, U-shaped houses open away from the player, ponds), seeded: the ground of a real
+    /// level, where a straight chase snags on everything.
+    fn cluttered(seed: u64) -> impl Fn(f32, f32) -> bool {
+        let mut r = Rng::new(seed);
+        let mut blobs: Vec<([f32; 2], f32, u8, f32)> = vec![];
+        for _ in 0..260 {
+            let c = [r.range(-5500.0, 5500.0), r.range(-5500.0, 5500.0)];
+            if c[0].hypot(c[1]) < 350.0 {
+                continue;
+            }
+            let kind = r.below(10) as u8;
+            blobs.push((c, r.range(60.0, 260.0), kind, r.range(0.0, std::f32::consts::TAU)));
+        }
+        move |x: f32, z: f32| {
+            blobs.iter().any(|&(c, s, kind, a)| {
+                let (dx, dz) = (x - c[0], z - c[1]);
+                match kind {
+                    // A house: three walls of a 6x6-cell box, its open side turned by `a`.
+                    0..=2 => {
+                        let (ca, sa) = (a.cos(), a.sin());
+                        let (u, v) = (dx * ca + dz * sa, -dx * sa + dz * ca);
+                        let h = 300.0;
+                        let wall = 100.0;
+                        let inside = u.abs() < h && v.abs() < h;
+                        inside && (u.abs() > h - wall || v < -h + wall)
+                    }
+                    // A pond.
+                    3 => dx.hypot(dz) < s * 2.0,
+                    // Trees and rocks.
+                    _ => dx.hypot(dz) < s * 0.6,
+                }
+            })
+        }
+    }
+
+    /// Live foes within reach of an idle player, mean over a run, and how long he lasts: on cluttered ground the paths
+    /// bring the swarm to him (`cargo test --release --lib clutter_probe -- --ignored --nocapture`, `SWARM_NO_FLOW=1` for
+    /// the straight chase).
+    #[test]
+    #[ignore]
+    fn clutter_probe() {
+        for seed in 1..=6u64 {
+            let mut s = course(cluttered(seed));
+            let (mut near, mut n) = (0usize, 0usize);
+            while !s.over && s.secs() < 300.0 {
+                s.tick(&PlayerFrame { pos: [0.0, 0.0], ..Default::default() });
+                while s.choices.is_some() {
+                    s.pick(0);
+                }
+                near += s.enemies.iter().filter(|e| e.alive && dist2(e.pos, [0.0, 0.0]) < 600.0 * 600.0).count();
+                n += 1;
+            }
+            eprintln!("CLUTTER s{seed}: lasted {:.0}s, mean foes within 600 {:.1}, live {}, kills {}", s.secs(), near as f32 / n as f32, s.alive_enemies, s.kills);
+        }
+    }
 }
+
