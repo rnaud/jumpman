@@ -165,6 +165,24 @@ impl Brawl {
                 b.jump_cd = 14;
             }
         }
+        // Defensive dodge (Normal and Hard): sometimes a sidestep instead of a hop out of a blow aimed at me.
+        if let Some((j, d)) = foe {
+            let o = &self.f[j];
+            let swinging = matches!(o.act, Act::Punch(_) | Act::Swing | Act::Dive | Act::Nova | Act::PoundWind | Act::Finisher);
+            if swinging && d < 260.0 && !me.powered() && me.dodge_cd == 0 && p.dodge > 0.0 && matches!(me.act, Act::Idle | Act::Air) && b.rng.chance(p.dodge * 0.25) {
+                let away = norm2([me.pos[0] - o.pos[0], me.pos[2] - o.pos[2]], [1.0, 0.0]);
+                inp.dodge = true;
+                inp.mv = [-away[1] * b.strafe.signum(), away[0] * b.strafe.signum()];
+            }
+        }
+        // Power form, running out: spend the rest on the finisher when foes are in its blast.
+        if me.powered() && me.power < 3.5 && me.power >= FINISH_MIN_POWER && matches!(me.act, Act::Idle | Act::Air) {
+            let r = self.finisher_radius(i) * 0.8;
+            let near = (0..self.n).filter(|&j| j != i && self.f[j].alive && self.f[j].team != me.team && dist2(here, [self.f[j].pos[0], self.f[j].pos[2]]) < r).count();
+            if near >= 1 && b.rng.chance(0.15) {
+                inp.dodge = true;
+            }
+        }
         // Power form: blast when close, zap when far.
         if me.powered() {
             if let Some((j, d)) = foe {
@@ -300,6 +318,11 @@ impl Brawl {
             }
             dest = Some(b.wander);
         }
+        // The creeping edge: head for the middle.
+        if self.in_edge(here) {
+            dest = Some([here[0] * 0.3, here[1] * 0.3]);
+            want_jump_when_close = false;
+        }
         // Steering with edge / hazard avoidance.
         if let Some(d) = dest {
             let dir = norm2([d[0] - here[0], d[1] - here[1]], [0.0, 0.0]);
@@ -320,6 +343,9 @@ impl Brawl {
             b.smash_cd = cd;
         }
         if self.hold_fire_on_human(i, b.diff) {
+            if me.powered() {
+                inp.dodge = false;
+            }
             inp.attack = false;
             inp.s1 = false;
             inp.s2 = false;
@@ -343,20 +369,37 @@ impl Brawl {
     /// do not trade a human between them. [`human_grace`] holds the windows.
     pub(crate) fn hold_fire_on_human(&self, i: usize, diff: Diff) -> bool {
         let me = &self.f[i];
-        let Some((j, d)) = self.nearest_foe(i) else { return false };
-        let o = &self.f[j];
-        if !self.fair_to_humans || !o.human || d > 900.0 {
+        if !self.fair_to_humans {
             return false;
         }
         let starting = !matches!(me.act, Act::Punch(_));
-        let reeling = matches!(o.act, Act::Hurt | Act::Down | Act::GetUp);
-        if reeling && starting {
-            return true;
-        }
         let (own, other) = human_grace(diff);
-        let since = self.tick.saturating_sub(o.hit_tick);
-        let window = if o.last_hit_by == i as i8 { own } else { other };
-        starting && o.hit_tick > 0 && since < window
+        // The nearest foe if it is a human, and any human foe within a blow's reach (a reeling player beside the one
+        // being chased is still off limits).
+        let nearest = self.nearest_foe(i).filter(|(j, d)| self.f[*j].human && *d <= 900.0).map(|(j, _)| j);
+        let here = [me.pos[0], me.pos[2]];
+        (0..self.n).filter(|&j| Some(j) == nearest || (j != i && self.f[j].human && self.f[j].alive && self.f[j].team != me.team && dist2(here, [self.f[j].pos[0], self.f[j].pos[2]]) < 320.0)).any(|j| {
+            let o = &self.f[j];
+            let reeling = matches!(o.act, Act::Hurt | Act::Down | Act::GetUp);
+            if reeling && starting {
+                return true;
+            }
+            // Mid-chain (Easy and Normal): the next blow is pressed only once this one has landed (no blind buffering),
+            // and on a reeling player Easy always lets go, Normal every other blow (Hard finishes the string).
+            if !reeling && !starting && diff != Diff::Hard {
+                return true;
+            }
+            if reeling && !starting && match diff {
+                Diff::Easy => true,
+                Diff::Normal => (o.hit_tick as usize + i) % 2 == 0,
+                _ => false,
+            } {
+                return true;
+            }
+            let since = self.tick.saturating_sub(o.hit_tick);
+            let window = if o.last_hit_by == i as i8 { own } else { other };
+            starting && o.hit_tick > 0 && since < window
+        })
     }
 
     fn random_point(&self, rng: &mut Rng) -> V2 {
@@ -373,6 +416,14 @@ impl Brawl {
         if p.hazards && self.arena.kind == ArenaKind::Ember && !matches!(self.arena.lava_phase, LavaPhase::Low) && me.pos[1] < 100.0 {
             b.goal = Goal::HighGround;
             return;
+        }
+        // The Power Star on the ground: everyone wants it (Normal and Hard go farther for it).
+        if !me.powered() {
+            let reach = if p.item_use > 0.3 { 1800.0 } else { 900.0 };
+            if let Some((k, _)) = self.items.iter().enumerate().filter(|(_, it)| it.alive && it.kind == ItemKind::Star && it.state == IState::Rest).map(|(k, it)| (k, dist2(here, [it.pos[0], it.pos[2]]))).filter(|(_, d)| *d < reach).min_by(|a, b| a.1.total_cmp(&b.1)) {
+                b.goal = Goal::Heal(k as u8);
+                return;
+            }
         }
         // The cannon is aimed at the healthiest fighter; nothing to do but keep moving.
         // Power form: hunt.

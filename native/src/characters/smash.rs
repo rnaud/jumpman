@@ -772,6 +772,9 @@ pub fn gem_clash_clip(act: crate::experiments::brawl_core::Act, air: bool, risin
         A::Dead => lp(Tumble, 1.0),
         // the special's own motions play (`HeroAct::special`); this is the fallback
         A::Special => once(Special, 1.0),
+        A::Dodge => once(BackFlip, 1.6),
+        A::Finisher => once(Squat, 1.0),
+        A::Pole => lp(LedgeWait, 1.0),
     }
 }
 

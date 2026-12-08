@@ -300,6 +300,16 @@ impl GemClashExperiment {
         }
     }
 
+    /// How the creeping edge looks on the ground in play.
+    fn edge_look(&self) -> EdgeLook {
+        let list = course_regions(self.menu.arena);
+        if list.is_empty() {
+            return EdgeLook::Storm;
+        }
+        let k = if self.core.cfg.mode == Mode::Gauntlet { self.core.stage % list.len() } else { 0 };
+        EdgeLook::of_region(list[k].key)
+    }
+
     /// Name of the ground in play (Gauntlet: the current stage's region).
     fn arena_label(&self) -> &'static str {
         let list = course_regions(self.menu.arena);
@@ -744,6 +754,7 @@ impl GemClashExperiment {
         p.s1 = l & 1 != 0;
         p.s2 = l & 2 != 0;
         p.grab = l & 4 != 0;
+        p.dodge = l & 8 != 0;
         self.latched = 0;
         // Extra local pads join as players 2-4 (Versus; each replaces a bot).
         for k in 0..3 {
@@ -759,6 +770,7 @@ impl GemClashExperiment {
                 i.grab = pad.grab;
                 i.s1 = pad.s1;
                 i.s2 = pad.s2;
+                i.dodge = pad.dodge;
             }
         }
         out
@@ -834,6 +846,9 @@ impl GemClashExperiment {
             Act::Special => {
                 if air { ACT_FREEFALL } else { ACT_IDLE }
             }
+            Act::Dodge => ACT_SIDE_FLIP,
+            Act::Finisher => ACT_GROUND_POUND_LAND,
+            Act::Pole => ACT_HOLDING_POLE,
         };
         let special = if f.act == Act::Special { self.core.seats[0].as_ref().and_then(|s| s.special()) } else { None };
         host.brawl.hero_act = Some(crate::characters::smash::HeroAct { act: f.act, air, rising: f.vel[1] > 0.0, moving, jumps: f.jumps, special });
@@ -997,7 +1012,16 @@ impl GemClashExperiment {
                         host.toast(&format!("Gem {n}/3"), 1.2);
                     }
                 }
-                Ev::GemDrop(_) => host.fx("coin_bounce", sm(self.core.f[me].pos)),
+                Ev::GemDrop(g) => {
+                    // A gem knocked loose: a pop in its colour where it flies out, so the scramble is seen and heard.
+                    let p = self.core.gems[g].pos;
+                    let col = GEM_COLORS[g % GEMS];
+                    host.fx("coin_bounce", sm(p));
+                    host.fx("gem1", sm(p));
+                    self.fx_push(FxView { on: true, kind: FxKind::Flash, pos: bv(Vec3::from(p)), color: col, life: 0.25, radius: 110.0, ..Default::default() });
+                    self.fx_push(FxView { on: true, kind: FxKind::Ring, pos: bv(Vec3::from(p)), color: col, life: 0.35, radius: 170.0, ..Default::default() });
+                    host.particles.burst(sm(p), BurstOptions { color: rgb_hex(col), count: 8, speed: 280.0, life: 0.5, gravity: 300.0, size: 22.0, upward: 200.0, spread: 1.0 });
+                }
                 Ev::GemLand(p) => host.fx("coin_bounce", sm(p)),
                 Ev::Transform { id, pos } => {
                     host.fx("power_up", sm(pos));
@@ -1011,7 +1035,7 @@ impl GemClashExperiment {
                     self.pace.stop(5);
                     self.fx_push(FxView { on: true, kind: FxKind::Flash, pos: bv(Vec3::from(pos)), life: 0.5, radius: 360.0, ..Default::default() });
                     let who = Self::name_of(&self.core, id);
-                    self.banner = (format!("{} POWER!", who.to_uppercase()), if host.touch { "Power form! Tap SHOCK WAVE (blast all around) or SEEK BEAM (homing zap)".into() } else { "Power form! G = shock wave (blast all around), H = seek beam (homing zap)".into() }, 2.6);
+                    self.banner = (format!("{} POWER!", who.to_uppercase()), if host.touch { "Power form! SHOCK WAVE, SEEK BEAM - or FINISH: one huge blast that ends the form".into() } else { "Power form! G shock wave, H seek beam - Alt / L2 FINISH: one huge blast that ends the form".into() }, 2.6);
                 }
                 Ev::PowerEnd(i) => {
                     host.fx("teleport", sm(self.core.f[i].pos));
@@ -1137,6 +1161,55 @@ impl GemClashExperiment {
                 }
                 Ev::MonSpawn(pos) => host.fx("teleport", sm(pos)),
                 Ev::Hazard { look, pos, strike } => self.hazard_event(host, look, pos, strike),
+                Ev::Dodge(i) => {
+                    let p = self.core.f[i].pos;
+                    host.fx("flutter", sm(p));
+                    host.particles.dust(sm(p), 4);
+                }
+                Ev::FinisherWind(i) => {
+                    let p = self.core.f[i].pos;
+                    host.fx("power_up", sm(p));
+                    host.particles.sparks(sm(p), 16);
+                    self.shake.add(0.2);
+                }
+                Ev::Finisher { pos, r, id } => {
+                    host.fx("explosion", sm(pos));
+                    host.fx("ground_pound_drop", sm(pos));
+                    let col = SLOT_COLORS[id % 4];
+                    self.fx_push(FxView { on: true, kind: FxKind::Ring, pos: bv(Vec3::from(pos)), life: 0.55, radius: r, ..Default::default() });
+                    self.fx_push(FxView { on: true, kind: FxKind::Ring, pos: bv(Vec3::from(pos)), color: col, life: 0.8, radius: r * 1.25, ..Default::default() });
+                    self.fx_push(FxView { on: true, kind: FxKind::Flash, pos: bv(Vec3::from(pos)), life: 0.5, radius: r * 0.7, ..Default::default() });
+                    host.particles.burst(sm(pos), BurstOptions { color: 0xffe070, count: 24, speed: 640.0, life: 0.6, gravity: 80.0, size: 32.0, upward: 160.0, spread: 1.0 });
+                    self.shake.add(0.8);
+                    self.pace.stop(6);
+                }
+                Ev::WallJump(i) => {
+                    let p = self.core.f[i].pos;
+                    host.fx("wall_kick", sm(p));
+                    host.particles.dust(sm(p), 5);
+                }
+                Ev::PoleGrab(i) => host.fx("coin_bounce", sm(self.core.f[i].pos)),
+                Ev::StarWarn(p) => {
+                    host.fx("secret", sm(p));
+                    self.banner = ("POWER STAR!".into(), "It lands on the red circle - grab it for the power form".into(), 2.6);
+                }
+                Ev::StarLand(p) => {
+                    host.fx("star", sm(p));
+                    self.fx_push(FxView { on: true, kind: FxKind::Ring, pos: bv(Vec3::from(p)), color: [1.0, 0.9, 0.3], life: 0.6, radius: 320.0, ..Default::default() });
+                    host.particles.sparks(sm(p), 20);
+                }
+                Ev::EdgeWarn => {
+                    let look = self.edge_look();
+                    host.fx("cap_switch", sm(self.core.f[me].pos));
+                    self.banner = (look.banner().into(), "Its edges hurt and slow you - fight in the middle".into(), 2.8);
+                }
+                Ev::EdgeHurt(i) => {
+                    let p = self.core.f[i].pos;
+                    host.particles.burst(sm(p), BurstOptions { color: rgb_hex(self.edge_look().color()), count: 3, speed: 120.0, life: 0.5, gravity: -40.0, size: 22.0, upward: 140.0, spread: 1.0 });
+                    if i == me {
+                        host.fx("hurt", sm(p));
+                    }
+                }
             }
         }
     }
@@ -1230,6 +1303,12 @@ impl GemClashExperiment {
                 Act::Nova => sc = 1.0 + 0.15 * (t * 30.0).sin(),
                 Act::Hurt => tilt = -0.35,
                 Act::Special => {}
+                Act::Dodge => {
+                    tilt = 0.5;
+                    roll = (f.act_t as f32 / DODGE_TICKS as f32 * std::f32::consts::TAU).min(std::f32::consts::TAU);
+                }
+                Act::Finisher => sc = 1.0 + 0.25 * (f.act_t as f32 / FINISH_WIND as f32).min(1.0) + 0.05 * (t * 40.0).sin(),
+                Act::Pole => tilt = 0.6,
                 Act::Down => tilt = -1.45,
                 Act::GetUp => tilt = -0.7,
                 Act::Dead => {
@@ -1268,7 +1347,7 @@ impl GemClashExperiment {
         // Red ground warnings for the big attacks the others wind up (the player's own are left out: they know).
         b.warns.clear();
         for w in c.warnings() {
-            if c.f[w.owner].human && w.owner == 0 {
+            if w.owner == 0 && c.f[0].human {
                 continue;
             }
             let pos = bv(Vec3::from_array(w.pos));
@@ -1348,6 +1427,15 @@ impl GemClashExperiment {
         // Cooldown shade: full while the form is off, then drains as the move recharges.
         b.nova_cd = if p.powered() { if p.power > NOVA_COST * 0.6 { p.cd_s1 as f32 / 36.0 } else { 1.0 } } else { 1.0 };
         b.beam_cd = if p.powered() { if p.power > BEAM_COST * 0.6 { p.cd_s2 as f32 / 26.0 } else { 1.0 } } else { 1.0 };
+        b.finish_ready = p.powered() && p.power >= FINISH_MIN_POWER;
+        b.dodge_cd = if p.powered() { if b.finish_ready { 0.0 } else { 1.0 } } else { p.dodge_cd as f32 / (DODGE_TICKS + DODGE_CD) as f32 };
+        // Poles and the creeping edge, for the view.
+        b.poles = c.poles.iter().map(|q| bv(Vec3::from_array(*q))).collect();
+        b.edge = c.edge_safe().map(|safe| {
+            let o = bv(Vec3::ZERO);
+            let h = c.arena.half;
+            (o, Vec2::new(safe[0], safe[1]) * crate::render::SCALE, Vec2::new(h[0], h[1]) * crate::render::SCALE, self.edge_look().color(), c.edge_k())
+        });
         // Announce a move the moment it becomes available.
         let ready = (b.nova_ready, b.beam_ready);
         let touch_now = b.phone;
@@ -1494,7 +1582,7 @@ impl GemClashExperiment {
         self.hint_t += dt;
         let touch = host.touch;
         h.hint = if c.f[0].powered() {
-            if touch { "POWER FORM! SHOCK WAVE = blast around you - SEEK BEAM = homing zap".into() } else { "POWER FORM! G shock wave (blast all around) - H seek beam (homing zap)".into() }
+            if touch { "POWER FORM! SHOCK WAVE = blast - SEEK BEAM = homing zap - FINISH = last huge blast".into() } else { "POWER FORM! G shock wave - H seek beam - Alt finisher (one last huge blast)".into() }
         } else if c.phase == Phase::Fight && self.hint_t < 14.0 && c.round == 1 {
             if touch { "Z grabs items - B hits - collect all 3 gems".into() } else { "Ctrl grabs / throws - Shift hits - collect all 3 gems for the power form".into() }
         } else if c.f[0].gem_count() == 2 && c.phase == Phase::Fight {
@@ -1782,6 +1870,10 @@ impl Experiment for GemClashExperiment {
         }
         if host.keys.just_pressed(KeyCode::KeyF) {
             self.latched |= 4;
+        }
+        // Dodge (the finisher in the power form): either Alt key.
+        if host.keys.just_pressed(KeyCode::AltLeft) || host.keys.just_pressed(KeyCode::AltRight) {
+            self.latched |= 8;
         }
         let e = std::mem::take(&mut host.brawl.edges);
         self.latched |= e;

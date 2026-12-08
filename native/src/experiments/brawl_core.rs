@@ -21,6 +21,9 @@ mod body;
 pub mod smash;
 #[path = "brawl_items.rs"]
 pub mod smash_items;
+#[path = "brawl_moves.rs"]
+pub mod moves;
+pub use moves::*;
 pub use smash::Seat;
 pub use jumpman_sim::smash::{SmashFighter, SpecialSlot};
 pub use body::Solid;
@@ -115,12 +118,14 @@ pub enum ItemKind {
     Boots,
     /// Bubble: a shield that cuts the damage taken (picked up by touch).
     Shield,
+    /// The Power Star: announced mid-round and dropped on a marked spot; most of a power form on touch.
+    Star,
 }
 
 impl ItemKind {
     /// Consumed on touch (hearts, boots, bubbles): never carried or thrown.
     pub fn pickup(self) -> bool {
-        matches!(self, Self::Heal | Self::Boots | Self::Shield)
+        matches!(self, Self::Heal | Self::Boots | Self::Shield | Self::Star)
     }
     pub fn weapon(self) -> bool {
         matches!(self, Self::Hammer | Self::Boomerang | Self::Blaster)
@@ -145,6 +150,7 @@ impl ItemKind {
             Self::Heal => "1-Up Mushroom",
             Self::Boots => "Winged Boots",
             Self::Shield => "Bubble",
+            Self::Star => "Power Star",
         }
     }
     /// (damage, knockback, lift, throw speed) of the thrown item.
@@ -277,6 +283,12 @@ pub enum Act {
     Toss,
     Nova,
     Beam,
+    /// A quick sidestep that blows pass through for a moment (`brawl_moves.rs`).
+    Dodge,
+    /// The power form's finisher: a wind-up, then one big blast that ends the form.
+    Finisher,
+    /// Swinging round a pole.
+    Pole,
     /// A Smash fighter's special (`jumpman_sim::smash` on the fighter's seat, `brawl_smash.rs`).
     Special,
     Hurt,
@@ -305,6 +317,8 @@ pub struct Input {
     pub special: bool,
     pub special_held: bool,
     pub slot: u8,
+    /// Dodge (in the power form: the finisher).
+    pub dodge: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -377,6 +391,19 @@ pub struct Fighter {
     /// each [`MOMENTUM_HIT`] more damage until `momentum_t` runs out.
     pub momentum: u8,
     pub momentum_t: u16,
+    /// Ticks before the next dodge; one air dodge per jump.
+    pub dodge_cd: u16,
+    pub air_dodged: bool,
+    /// The last wall touched in the air (its outward normal) and the ticks it still counts for a wall-jump.
+    pub wall_n: V2,
+    pub wall_t: u8,
+    /// The pole being swung round (-1 none), the angle round it, the way round (+1 / -1) and the height held at.
+    pub pole: i8,
+    pub pole_a: f32,
+    pub pole_dir: f32,
+    pub held_y: f32,
+    /// Ticks stood in the creeping edge (for its sound).
+    pub edge_t: u16,
 }
 
 /// Where a fighter's damage came from (the match summary's breakdown).
@@ -459,6 +486,15 @@ impl Fighter {
             power_ticks: 0,
             momentum: 0,
             momentum_t: 0,
+            dodge_cd: 0,
+            air_dodged: false,
+            wall_n: [0.0; 2],
+            wall_t: 0,
+            pole: -1,
+            pole_a: 0.0,
+            pole_dir: 1.0,
+            held_y: 0.0,
+            edge_t: 0,
             transforms: 0,
             gems_got: 0,
             lunge: 0.0,
@@ -582,6 +618,17 @@ pub enum Ev {
     MonSpawn([f32; 3]),
     /// A course hazard starts its telegraph (`strike` false) or strikes (`strike` true) at `pos`.
     Hazard { look: Look, pos: [f32; 3], strike: bool },
+    Dodge(usize),
+    FinisherWind(usize),
+    Finisher { pos: [f32; 3], r: f32, id: usize },
+    WallJump(usize),
+    PoleGrab(usize),
+    /// The Power Star is announced and will land at this spot / has landed.
+    StarWarn([f32; 3]),
+    StarLand([f32; 3]),
+    /// The creeping edge is about to start; a fighter standing in it is hurt.
+    EdgeWarn,
+    EdgeHurt(usize),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -672,6 +719,14 @@ pub struct Brawl {
     pub fair_to_humans: bool,
     /// Set round a thrown item's, a blast's or a shot's blow (the summary credits it to items).
     item_hit: bool,
+    /// The round's poles (arena-local base: x, floor y, z).
+    pub poles: Vec<[f32; 3]>,
+    /// The Power Star: ticks until it lands (0: not falling), where, and whether this round's star was announced.
+    pub star_t: u32,
+    pub star_pos: [f32; 3],
+    star_done: bool,
+    /// The creeping edge was announced this round.
+    pub edge_on: bool,
     /// The Smash fighters' seats: Mario's sim that runs their specials (`brawl_smash.rs`).
     pub seats: [Option<Box<Seat>>; MAXF],
     /// The motion event scripts (hitboxes) the Smash fighters use: the registered table at creation (`smash_hitbox`).
@@ -738,6 +793,11 @@ impl Brawl {
             bodies_off: false,
             fair_to_humans: true,
             item_hit: false,
+            poles: vec![],
+            star_t: 0,
+            star_pos: [0.0; 3],
+            star_done: false,
+            edge_on: false,
             seats: Default::default(),
             scripts: jumpman_sim::smash_hitbox::registered(),
         };
@@ -824,6 +884,10 @@ impl Brawl {
         self.proj = [Proj::NONE; MAXP];
         self.item_timer = 130;
         self.banner = None;
+        self.star_t = 0;
+        self.star_done = false;
+        self.edge_on = false;
+        self.place_poles();
         // Spawns rotate a little so the same player is not always in the same corner.
         let rot = (self.round as usize + self.cfg.seed as usize) % 4;
         for i in 0..self.n {
@@ -1015,6 +1079,7 @@ impl Brawl {
         self.step_gems();
         if live {
             self.step_hazards();
+            self.step_round_events();
             self.spawn_drops();
         }
         // Last: nobody stands inside anybody (fighters, monsters, set pieces), after this tick's blows have landed.
@@ -1069,6 +1134,8 @@ impl Brawl {
             f.cd_grab = f.cd_grab.saturating_sub(1);
             f.cd_shoot = f.cd_shoot.saturating_sub(1);
             f.burn = f.burn.saturating_sub(1);
+            f.dodge_cd = f.dodge_cd.saturating_sub(1);
+            f.wall_t = f.wall_t.saturating_sub(1);
             f.size = approach(f.size, target, 1.8 * DT);
             if f.momentum_t > 0 {
                 f.momentum_t -= 1;
@@ -1087,7 +1154,7 @@ impl Brawl {
             }
         }
         let powered = self.f[i].powered();
-        let speed_mult = st.speed * if powered { 1.3 } else { 1.0 } * if self.f[i].haste > 0 { 1.32 } else { 1.0 } * if self.f[i].held >= 0 { 0.88 } else { 1.0 } * if self.f[i].sink > 30 { 0.75 } else { 1.0 };
+        let speed_mult = st.speed * if powered { 1.3 } else { 1.0 } * if self.f[i].haste > 0 { 1.32 } else { 1.0 } * if self.f[i].held >= 0 { 0.88 } else { 1.0 } * if self.f[i].sink > 30 { 0.75 } else { 1.0 } * if self.f[i].grounded && self.in_edge(pos_of(&self.f[i])) { EDGE_SLOW } else { 1.0 };
         // Frozen during the countdown / after the bell.
         let can_act = !matches!(self.phase, Phase::Intro | Phase::RoundEnd | Phase::MatchEnd);
         if !can_act {
@@ -1116,10 +1183,14 @@ impl Brawl {
                 self.start_act(i, Act::Beam);
                 self.f[i].power = (self.f[i].power - BEAM_COST).max(0.2);
                 self.f[i].cd_s2 = 26;
+            } else if inp.dodge && self.try_dodge(i, &inp) {
+                // a dodge or, in the power form, the finisher
             } else if inp.special && self.f[i].smash.is_some() && self.smash_start(i, inp) {
                 return;
             } else if inp.attack {
                 self.begin_attack(i);
+            } else if let Some(k) = (inp.grab || (inp.z && self.f[i].grounded)).then(|| self.pole_near(i)).flatten().filter(|_| self.f[i].held < 0 && self.f[i].cd_grab == 0) {
+                self.grab_pole(i, k);
             } else if inp.grab || (inp.z && self.f[i].grounded) {
                 self.grab_or_throw(i);
             } else if inp.z && !self.f[i].grounded && self.f[i].act == Act::Air {
@@ -1312,6 +1383,13 @@ impl Brawl {
                     self.end_act(i);
                 }
             }
+            Act::Dodge => self.step_dodge(i),
+            Act::Finisher => self.step_finisher(i),
+            Act::Pole => {
+                if !self.step_pole(i, &inp) {
+                    return;
+                }
+            }
             Act::Hurt => {
                 accel_ground = 0.0;
                 let f = &mut self.f[i];
@@ -1372,7 +1450,8 @@ impl Brawl {
             }
         }
         // Jumping (A): the first jump from the ground (with a little coyote time), one more in the air.
-        if (controllable || matches!(act, Act::Dive)) && inp.jump && can_act && controllable {
+        let wall_jump = inp.jump && can_act && controllable && !self.f[i].grounded && self.f[i].coyote == 0 && self.f[i].wall_t > 0 && self.try_wall_jump(i);
+        if (controllable || matches!(act, Act::Dive)) && inp.jump && can_act && controllable && !wall_jump {
             let f = &mut self.f[i];
             if f.grounded || f.coyote > 0 {
                 f.vel[1] = JUMP_V * if powered { 1.1 } else { 1.0 };
@@ -1433,6 +1512,12 @@ impl Brawl {
         } else {
             self.arena.push_out(&mut p, r);
         }
+        // Pressed against a wall in the air: remember it for a wall-jump.
+        let push = [p[0] - before[0], p[2] - before[1]];
+        if len2(push) > 0.3 && !self.f[i].grounded {
+            self.f[i].wall_n = norm2(push, [1.0, 0.0]);
+            self.f[i].wall_t = WALL_GRACE;
+        }
         // A launched fighter that is stopped dead by a wall splats: extra damage, a longer stun and a rebound.
         if self.f[i].splat > 0 && matches!(self.f[i].act, Act::Hurt | Act::Down) {
             let moved = len2([p[0] - before[0], p[2] - before[1]]);
@@ -1480,6 +1565,7 @@ impl Brawl {
         if grounded {
             f.jumps = 0;
             f.coyote = 5;
+            f.air_dodged = false;
             if f.act == Act::Air {
                 f.act = Act::Idle;
             }
@@ -1973,7 +2059,7 @@ impl Brawl {
             Some(DmgSrc::Items)
         } else {
             Some(match self.f[a as usize].act {
-                Act::Nova | Act::Beam => DmgSrc::Power,
+                Act::Nova | Act::Beam | Act::Finisher => DmgSrc::Power,
                 Act::Special => DmgSrc::Specials,
                 Act::Swing | Act::Shoot | Act::Toss => DmgSrc::Items,
                 _ => DmgSrc::Moves,
@@ -2071,6 +2157,9 @@ impl Brawl {
             }
             let t = f.act_t as f32;
             match f.act {
+                Act::Finisher if f.act_t <= FINISH_WIND => {
+                    out.push(Warning { owner: i, pos: f.pos, to: None, radius: self.finisher_radius(i), progress: t / FINISH_WIND as f32 });
+                }
                 Act::Nova if f.act_t <= 11 => {
                     let r = (430.0 * f.size / POWER_SIZE.min(f.size).max(1.0)).max(430.0);
                     out.push(Warning { owner: i, pos: f.pos, to: None, radius: r, progress: t / 11.0 });
@@ -2098,6 +2187,9 @@ impl Brawl {
                 }
                 _ => {}
             }
+        }
+        if self.star_t > 0 {
+            out.push(Warning { owner: MAXF, pos: self.star_pos, to: None, radius: 150.0, progress: 1.0 - self.star_t as f32 / STAR_FALL as f32 });
         }
         out
     }
@@ -2242,7 +2334,7 @@ impl Brawl {
             if it.kind.pickup() && it.state == IState::Rest {
                 for j in 0..self.n {
                     let f = &self.f[j];
-                    let wants = f.alive && (it.kind != ItemKind::Heal || f.hp < f.max_hp);
+                    let wants = f.alive && (it.kind != ItemKind::Heal || f.hp < f.max_hp) && (it.kind != ItemKind::Star || f.act != Act::Dead);
                     if wants && dist2([it.pos[0], it.pos[2]], pos_of(f)) < 80.0 + f.radius() && (it.pos[1] - f.pos[1]).abs() < 140.0 {
                         use jumpman_sim::smash::items::ItemKind as S;
                         let f = &mut self.f[j];
@@ -2252,9 +2344,13 @@ impl Brawl {
                             (_, Some(S::Heart)) => f.hp = f.max_hp,
                             (ItemKind::Boots, _) => f.haste = HASTE_TICKS,
                             (ItemKind::Shield, _) => f.shield = SHIELD_TICKS,
+                            (ItemKind::Star, None) => {}
                             _ => f.hp = (f.hp + 32.0).min(f.max_hp),
                         }
                         self.items[k].alive = false;
+                        if it.kind == ItemKind::Star && it.ssb.is_none() {
+                            self.take_star(j);
+                        }
                         self.ev.push(if it.kind == ItemKind::Heal { Ev::Heal(j) } else { Ev::Buff { id: j, kind: it.kind as u8 } });
                         break;
                     }

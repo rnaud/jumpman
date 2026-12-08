@@ -7,7 +7,7 @@
 //! `render::object_view::spawn_model` (it plays their animation clips; the bare scene would show
 //! raw rest poses), pooled per slot and only moved or hidden afterwards.
 use crate::button_marker::{Button, BorderRadius};
-use super::brawl_core::{Hero, GEMS, MAXF, MAXI, MAXP};
+use super::brawl_core::{Hero, GEMS, MAXF, MAXI, MAXP, POLE_H, POLE_R};
 use super::XpEntity;
 use crate::characters::Character;
 use crate::render::{AssetRoot, SCALE};
@@ -23,6 +23,7 @@ pub const FIGHTER_MODELS: [&str; 7] = ["", "actors/goomba/goomba_geo.glb", "acto
 pub const CRATE_MODEL: &str = "actors/breakable_box/breakable_box_geo.glb";
 pub const BOMB_MODEL: &str = "actors/bobomb/black_bobomb_geo.glb";
 pub const HEAL_MODEL: &str = "actors/mushroom_1up/mushroom_1up_geo.glb";
+pub const STAR_MODEL: &str = "actors/star/star_geo.glb";
 
 /// Colour per fighter slot: red, blue, yellow, green.
 pub const SLOT_COLORS: [[f32; 3]; 4] = [[1.0, 0.3, 0.25], [0.3, 0.55, 1.0], [1.0, 0.85, 0.25], [0.35, 0.9, 0.4]];
@@ -216,6 +217,7 @@ pub struct PadState {
     pub grab: bool,
     pub s1: bool,
     pub s2: bool,
+    pub dodge: bool,
     pub present: bool,
 }
 
@@ -256,6 +258,13 @@ pub struct BrawlBridge {
     /// Cooldown left on each power button, 0 (ready) to 1 (just used); 1 also while the form is off.
     pub nova_cd: f32,
     pub beam_cd: f32,
+    /// The dodge button's cooldown (0 ready .. 1), and whether it is the power form's FINISH now.
+    pub dodge_cd: f32,
+    pub finish_ready: bool,
+    /// Poles in the arena (render units, the base of each), and the creeping edge: (centre, safe half size, full half
+    /// size, colour, how far it has grown 0..1), all render units.
+    pub poles: Vec<Vec3>,
+    pub edge: Option<(Vec3, Vec2, Vec2, [f32; 3], f32)>,
     /// The HOW TO PLAY card is open.
     pub help: bool,
     pub phone: bool,
@@ -298,6 +307,10 @@ impl Default for BrawlBridge {
             beam_ready: false,
             nova_cd: 1.0,
             beam_cd: 1.0,
+            dodge_cd: 0.0,
+            finish_ready: false,
+            poles: vec![],
+            edge: None,
             help: false,
             phone: false,
             aspect: 1.78,
@@ -398,7 +411,11 @@ fn push_foes(bridge: Res<BrawlBridge>, mut board: ResMut<super::foes_view::FoeBo
 
 fn gather_input(mut bridge: ResMut<BrawlBridge>, mut tc: ResMut<TouchControls>, pads: Query<&Gamepad>, mut l_held: Local<bool>) {
     let bits = std::mem::take(&mut tc.mode_pressed);
-    bridge.edges |= bits & 0b111;
+    // Touch: SHOCK WAVE, SEEK BEAM, DODGE (FINISH in the power form).
+    bridge.edges |= bits & 0b11;
+    if bits & 4 != 0 {
+        bridge.edges |= 8;
+    }
     // The touch L button is an explicit grab / throw (it also works in the air).
     if tc.focus && !*l_held {
         bridge.edges |= 4;
@@ -418,6 +435,7 @@ fn gather_input(mut bridge: ResMut<BrawlBridge>, mut tc: ResMut<TouchControls>, 
         p.z = pad.just_pressed(GamepadButton::RightTrigger2) || pad.just_pressed(GamepadButton::LeftTrigger2);
         p.s1 = pad.just_pressed(GamepadButton::North);
         p.s2 = pad.just_pressed(GamepadButton::RightTrigger);
+        p.dodge = pad.just_pressed(GamepadButton::LeftTrigger);
     }
     for k in pads.iter().count().saturating_sub(1).min(3)..3 {
         bridge.pads[k].present = false;
@@ -432,6 +450,9 @@ fn gather_input(mut bridge: ResMut<BrawlBridge>, mut tc: ResMut<TouchControls>, 
         }
         if pad.just_pressed(GamepadButton::LeftTrigger) {
             bridge.edges |= 4;
+        }
+        if pad.just_pressed(GamepadButton::LeftTrigger2) {
+            bridge.edges |= 8;
         }
     }
 }
@@ -472,11 +493,11 @@ fn drive_touch(mut bridge: ResMut<BrawlBridge>, windows: Query<&Window, With<bev
     let t0 = lit(bridge.nova_ready, Color::srgb(0.85, 0.45, 0.1));
     let t1 = lit(bridge.beam_ready, Color::srgb(0.25, 0.5, 0.9));
     // SHOCKWAVE blasts everything around you; SEEKER BEAM zaps the nearest foe from afar. Both are power-form moves.
-    let l = ["SHOCK\nWAVE".to_string(), "SEEK\nBEAM".to_string(), String::new()];
+    let l = ["SHOCK\nWAVE".to_string(), "SEEK\nBEAM".to_string(), if bridge.finish_ready { "FINISH".to_string() } else { "DODGE".to_string() }];
     if mode.labels != l {
         mode.labels = l;
     }
-    let fill = [bridge.nova_cd, bridge.beam_cd, 0.0];
+    let fill = [bridge.nova_cd, bridge.beam_cd, bridge.dodge_cd];
     if mode.fill != fill {
         mode.fill = fill;
     }
@@ -486,8 +507,9 @@ fn drive_touch(mut bridge: ResMut<BrawlBridge>, windows: Query<&Window, With<bev
     if mode.tint[1] != t1 {
         mode.tint[1] = t1;
     }
-    if mode.tint[2].is_some() {
-        mode.tint[2] = None;
+    let t2 = if bridge.finish_ready { Some(Color::srgb(0.95, 0.25, 0.2)) } else { None };
+    if mode.tint[2] != t2 {
+        mode.tint[2] = t2;
     }
 }
 
@@ -573,7 +595,7 @@ pub(super) struct Pools {
     shadow: Vec<Entity>,
     arrow: Vec<Entity>,
     /// Pooled item entities by item kind; `slot` maps item slot -> (kind, entity).
-    free: [Vec<Entity>; 10],
+    free: [Vec<Entity>; 11],
     slot: Vec<Option<(u8, Entity)>>,
     pub(super) proj: Vec<Option<(u8, Entity)>>,
     proj_free: [Vec<Entity>; 5],
@@ -590,6 +612,10 @@ pub(super) struct Pools {
     /// One material per pooled effect (ring, flash, beam) so each can be tinted and faded on its own.
     fx_mats: [Vec<Handle<StandardMaterial>>; 3],
     streaks: Vec<Entity>,
+    /// Swing poles (wooden posts) and the creeping edge's four ground strips with their shared tinted material.
+    pole: Vec<Entity>,
+    edge: Vec<Entity>,
+    edge_mat: Option<Handle<StandardMaterial>>,
     meshes: Option<Meshes>,
 }
 
@@ -608,6 +634,7 @@ struct Meshes {
     cube: Handle<Mesh>,
     cyl: Handle<Mesh>,
     cone: Handle<Mesh>,
+    quad: Handle<Mesh>,
     shadow_mat: Handle<StandardMaterial>,
     ring_mats: [Handle<StandardMaterial>; 4],
     aura_mats: [Handle<StandardMaterial>; 4],
@@ -665,6 +692,7 @@ fn build_meshes(meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMateri
         cube: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
         cyl: meshes.add(Cylinder::new(1.0, 1.0)),
         cone: meshes.add(Cone { radius: 1.0, height: 1.0 }),
+        quad: meshes.add(Rectangle::new(1.0, 1.0)),
         shadow_mat: glow(materials, Color::srgba(0.0, 0.0, 0.05, 0.4)),
         ring_mats: std::array::from_fn(|i| glow(materials, slot_color(i).with_alpha(0.85))),
         aura_mats: std::array::from_fn(|_| glow(materials, Color::srgba(1.0, 0.82, 0.25, 0.0))),
@@ -746,6 +774,8 @@ pub fn item_look(kind: u8, lit: bool, t: f32) -> (Vec3, f32) {
             let k = 0.55 + 0.06 * (t * 3.0).sin();
             (Vec3::splat(k), k)
         }
+        // The Power Star hovers and bobs above its spot.
+        10 => (Vec3::splat(1.3), 0.7 + 0.15 * (t * 3.0).sin()),
         _ => (Vec3::splat(1.0), 0.35),
     }
 }
@@ -826,6 +856,17 @@ fn sync_render(
             let s = prim(&mut commands, &m.cube, &m.white_glow);
             pools.streaks.push(s);
         }
+        for _ in 0..4 {
+            let p = prim(&mut commands, &m.cyl, &m.wood);
+            pools.pole.push(p);
+        }
+        let em = glow(&mut materials, Color::srgba(0.9, 0.7, 0.3, 0.3));
+        for _ in 0..4 {
+            let e = prim(&mut commands, &m.quad, &em);
+            commands.entity(e).insert(Drape::new(0.04));
+            pools.edge.push(e);
+        }
+        pools.edge_mat = Some(em);
         pools.slot = vec![None; MAXI];
         pools.proj = vec![None; MAXP];
         pools.meshes = Some(m);
@@ -925,6 +966,7 @@ fn sync_render(
                         parent
                     }
                     9 => prim(&mut commands, &m.sphere, &m.pillar_mats[1]),
+                    10 => spawn_actor(&mut commands, &assets, &root, &m, STAR_MODEL, &m.gem, &m.gold),
                     other => weapon_entity(&mut commands, &m, other),
                 });
                 pools.slot[k] = Some((it.kind, e));
@@ -932,7 +974,7 @@ fn sync_render(
             }
         };
         let (scale, lift) = item_look(it.kind, it.lit, t);
-        let rot = Quat::from_rotation_y(it.yaw) * Quat::from_rotation_x(it.tilt);
+        let rot = if it.kind == 10 { Quat::from_rotation_y(t * 3.0) } else { Quat::from_rotation_y(it.yaw) * Quat::from_rotation_x(it.tilt) };
         place(&mut q, e, true, it.pos + Vec3::Y * lift * if it.held { 0.0 } else { 1.0 }, rot, scale);
     }
 
@@ -1007,6 +1049,35 @@ fn sync_render(
     }
     for e in pools.warn_lane.iter().skip(wl) {
         place(&mut q, *e, false, Vec3::ZERO, Quat::IDENTITY, Vec3::ONE);
+    }
+
+    // ---- swing poles ----
+    for (k, e) in pools.pole.iter().enumerate() {
+        let at = bridge.poles.get(k).copied();
+        let h = POLE_H * SCALE;
+        place(&mut q, *e, at.is_some(), at.unwrap_or_default() + Vec3::Y * h * 0.5, Quat::IDENTITY, Vec3::new(POLE_R * SCALE, h, POLE_R * SCALE));
+    }
+
+    // ---- the creeping edge: four strips between the safe middle and the rim ----
+    if let Some((c, safe, full, col, k)) = bridge.edge {
+        if let Some(mut mat) = pools.edge_mat.as_ref().and_then(|h| materials.get_mut(h)) {
+            let a = (0.22 + 0.12 * (t * 4.0).sin().abs()) * k.clamp(0.4, 1.0);
+            mat.base_color = Color::srgba(col[0], col[1], col[2], a);
+        }
+        let (dx, dz) = ((full.x - safe.x).max(0.01), (full.y - safe.y).max(0.01));
+        let strips = [
+            (Vec3::new(0.0, 0.0, -(safe.y + dz * 0.5)), Vec2::new(full.x * 2.0, dz)),
+            (Vec3::new(0.0, 0.0, safe.y + dz * 0.5), Vec2::new(full.x * 2.0, dz)),
+            (Vec3::new(-(safe.x + dx * 0.5), 0.0, 0.0), Vec2::new(dx, safe.y * 2.0)),
+            (Vec3::new(safe.x + dx * 0.5, 0.0, 0.0), Vec2::new(dx, safe.y * 2.0)),
+        ];
+        for (e, (off, size)) in pools.edge.iter().zip(strips) {
+            place(&mut q, *e, true, c + off + Vec3::Y * 0.05, flat, Vec3::new(size.x, size.y, 1.0));
+        }
+    } else {
+        for e in &pools.edge {
+            place(&mut q, *e, false, Vec3::ZERO, Quat::IDENTITY, Vec3::ONE);
+        }
     }
 
     // ---- gems ----
@@ -1529,12 +1600,13 @@ fn spawn_help(commands: &mut Commands, a: &UiAssets, area: &SafeArea, touch: boo
     let compact = touch;
     // (chip, chip colour, heading, text)
     let key = |t: &'static str, k: &'static str| if touch { t } else { k };
-    let rows: [(&str, Color, &str, String); 8] = [
+    let rows: [(&str, Color, &str, String); 9] = [
         (key("STICK", "WASD"), hex(0x3a4a8a), "MOVE", "Run around the arena. Edges and lava are real: watch your feet.".into()),
-        (key("A", "SPACE"), hex(0xd23a2a), "JUMP", "Tap again in the air for a double jump.".into()),
+        (key("A", "SPACE"), hex(0xd23a2a), "JUMP", "Tap again in the air for a double jump. Jump off a wall you touch in the air.".into()),
         (key("B", "SHIFT"), hex(0x2f6fd0), "HIT", format!("{}. In the air: {}. Holding an item, it throws or uses it.", hit, air)),
-        (key("Z / L", "CTRL / F"), hex(0x2f8a4a), "GRAB AND THROW", format!("Pick up crates, bombs, hammers and more; press again to throw. In the air, Z is {}.", pound)),
+        (key("Z / L", "CTRL / F"), hex(0x2f8a4a), "GRAB AND THROW", format!("Pick up crates, bombs, hammers and more; press again to throw. Next to a wooden pole: swing round it and kick. In the air, Z is {}.", pound)),
         ("3 GEMS", hex(0xb8860b), "GEMS = POWER FORM", "Three gems fall each round. Hold all three to go GIANT for 14 seconds. A hard hit makes you drop them!".into()),
+        (key("DODGE", "ALT"), hex(0x6a4ab0), "DODGE / FINISH", "A quick sidestep that blows pass through. In power form it is the FINISHER: one huge blast that spends what is left.".into()),
         (key("SHOCK WAVE", "G"), hex(0xd9731a), "SHOCK WAVE", "Power form only. A blast all around you that damages and flings every fighter nearby.".into()),
         (key("SEEK BEAM", "H"), hex(0x3c78d8), "SEEK BEAM", "Power form only. A homing beam that zaps the closest foe from across the arena.".into()),
         ("WIN", hex(0x2f8a4a), "HOW YOU WIN", "Empty your rivals' health bars to KO them. Win two rounds to take the match.".into()),

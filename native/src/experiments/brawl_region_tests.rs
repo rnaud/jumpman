@@ -14,6 +14,8 @@ mod hazard_tests;
 mod body_tests;
 #[path = "brawl_ground_tests.rs"]
 mod ground_tests;
+#[path = "brawl_moves_tests.rs"]
+mod moves_tests;
 
 fn idle() -> [Input; MAXF] {
     [Input::default(); MAXF]
