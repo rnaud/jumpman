@@ -55,6 +55,8 @@ pub struct Segment {
     pub kind: &'static str,
     pub difficulty: f64,
     pub theme: usize,
+    /// The speed multiplier the runner has at the segment's start ([`speed_at`]).
+    pub speed: f64,
     pub blocks: Vec<Block>,
     pub coins: Vec<[f64; 3]>,
     pub hazards: Vec<Hazard>,
@@ -63,7 +65,26 @@ pub struct Segment {
     pub exit_top: f64,
 }
 
-pub const THEMES: [(&str, usize); 3] = [("Grass Run", 0), ("Brick Fortress", 12), ("Rainbow Sky", 26)];
+/// The themed sections: name and the segment each starts at within a [`THEME_CYCLE`]-segment loop (the run goes back to
+/// the grass after the sky, a little harder and faster each time round).
+pub const THEMES: [(&str, usize); 3] = [("Grass Run", 0), ("Desert Fort", 12), ("Rainbow Sky", 26)];
+pub const THEME_CYCLE: usize = 40;
+
+/// The run speeds up with distance, quickly at first and then less and less (Canabalt): a multiplier on Mario's own
+/// running speed, from 1 at the start towards [`SPEED_MAX`], never above it.
+pub const SPEED_MAX: f64 = 1.55;
+/// Metres over which the speed covers about 63% of its rise.
+pub const SPEED_SCALE: f64 = 800.0;
+
+pub fn speed_at(metres: f64) -> f64 {
+    1.0 + (SPEED_MAX - 1.0) * (1.0 - (-metres.max(0.0) / SPEED_SCALE).exp())
+}
+
+/// The widest gap at difficulty `d` for a runner at speed multiplier `speed`: the extra speed carries a jump that much
+/// further (the air time is SM64's own), so the limit grows with it and stays the same share of the jump.
+pub fn max_gap_at(d: f64, speed: f64) -> f64 {
+    max_gap(d) * speed.clamp(1.0, SPEED_MAX)
+}
 
 /// Mulberry32, exactly as in the TS (`Math.imul` = wrapping 32-bit multiply).
 pub fn rng(seed: f64) -> impl FnMut() -> f64 {
@@ -85,6 +106,7 @@ pub fn difficulty_at(index: usize) -> f64 {
 }
 
 pub fn theme_at(index: usize) -> usize {
+    let index = index % THEME_CYCLE;
     let mut theme = 0;
     for (i, (_, from)) in THEMES.iter().enumerate() {
         if index >= *from {
@@ -133,7 +155,10 @@ impl RunnerTrack {
         let top = previous.map_or(self.origin_top, |p| p.exit_top);
         let difficulty = difficulty_at(index);
         let theme = theme_at(index);
-        let mut seg = Segment { index, kind: "run", difficulty, theme, blocks: vec![], coins: vec![], hazards: vec![], start, end: start, exit_top: top };
+        // The speed the runner will have here: gaps widen with it (the jump carries further) and obstacle stretches lengthen
+        // with it (the same time to react between them, whatever the speed).
+        let speed = speed_at((start - self.origin_x) / 100.0);
+        let mut seg = Segment { index, kind: "run", difficulty, theme, speed, blocks: vec![], coins: vec![], hazards: vec![], start, end: start, exit_top: top };
 
         macro_rules! range {
             ($a:expr, $b:expr) => {{
@@ -150,7 +175,7 @@ impl RunnerTrack {
             }
         };
         // Gap before the next floor, clamped to reach.
-        let gap = |want: f64| want.min(max_gap(difficulty));
+        let gap = |want: f64| (want * speed).min(max_gap_at(difficulty, speed));
         let rise = |want: f64| want.clamp(-260.0, max_rise(difficulty).max(-260.0)).min(want.max(-260.0));
 
         let mut x = start;
@@ -212,7 +237,7 @@ impl RunnerTrack {
                 x += length;
             }
             "hurdles" => {
-                let length = range!(2000.0, 2800.0);
+                let length = range!(2000.0, 2800.0) * speed;
                 floor(&mut seg, x, x + length, y, 0.0, WIDE, BlockKind::Floor);
                 let count = 2 + (random() * (2.0 + difficulty * 2.0)).floor() as usize;
                 for i in 0..count {
@@ -223,7 +248,7 @@ impl RunnerTrack {
                 x += length;
             }
             "slalom" => {
-                let length = range!(2200.0, 3000.0);
+                let length = range!(2200.0, 3000.0) * speed;
                 floor(&mut seg, x, x + length, y, 0.0, WIDE, BlockKind::Floor);
                 let count = 3 + (random() * (2.0 + difficulty * 3.0)).floor() as usize;
                 let mut side = if random() < 0.5 { -1.0 } else { 1.0 };
@@ -238,7 +263,7 @@ impl RunnerTrack {
             }
             "boulders" => {
                 // Boulders sweep across the track; time your run (or jump) past each.
-                let length = range!(2200.0, 3000.0);
+                let length = range!(2200.0, 3000.0) * speed;
                 floor(&mut seg, x, x + length, y, 0.0, WIDE, BlockKind::Floor);
                 let count = 1 + (random() * (1.0 + difficulty * 2.5)).floor() as usize;
                 for i in 0..count {
@@ -290,7 +315,7 @@ impl RunnerTrack {
                     seg.coins.push([x + g / 2.0, y + r.max(0.0) + 260.0, 0.0]);
                     x += g;
                     y += r;
-                    let length = range!(420.0, 620.0 - difficulty * 120.0);
+                    let length = range!(420.0, 620.0 - difficulty * 120.0) * speed;
                     let z = range!(-1.0, 1.0) * 200.0;
                     floor(&mut seg, x, x + length, y, z, lerp(700.0, 460.0, difficulty), BlockKind::Floor);
                     x += length;
@@ -309,16 +334,17 @@ pub struct Hop {
     pub gap: f64,
     pub rise: f64,
     pub difficulty: f64,
+    pub speed: f64,
 }
 
 /// Every floor-to-floor transition along the centre-most path, for reachability tests.
 pub fn floor_hops(segments: &[Segment]) -> Vec<Hop> {
-    let mut floors: Vec<(&Block, f64)> =
-        segments.iter().flat_map(|seg| seg.blocks.iter().filter(|b| matches!(b.kind, BlockKind::Floor | BlockKind::Bridge)).map(move |b| (b, seg.difficulty))).collect();
+    let mut floors: Vec<(&Block, f64, f64)> =
+        segments.iter().flat_map(|seg| seg.blocks.iter().filter(|b| matches!(b.kind, BlockKind::Floor | BlockKind::Bridge)).map(move |b| (b, seg.difficulty, seg.speed))).collect();
     // Stable sort, as Array.prototype.sort.
     floors.sort_by(|p, q| p.0.x0.partial_cmp(&q.0.x0).unwrap());
     // Parallel split lanes share x-ranges; keep one per x-range.
-    let mut chain: Vec<(&Block, f64)> = vec![];
+    let mut chain: Vec<(&Block, f64, f64)> = vec![];
     for entry in floors {
         if let Some(last) = chain.last() {
             if (last.0.x0 - entry.0.x0).abs() < 1.0 {
@@ -328,7 +354,7 @@ pub fn floor_hops(segments: &[Segment]) -> Vec<Hop> {
         chain.push(entry);
     }
     (1..chain.len())
-        .map(|i| Hop { gap: chain[i].0.x0 - chain[i - 1].0.x1, rise: chain[i].0.top - chain[i - 1].0.top, difficulty: chain[i].1.max(chain[i - 1].1) })
+        .map(|i| Hop { gap: chain[i].0.x0 - chain[i - 1].0.x1, rise: chain[i].0.top - chain[i - 1].0.top, difficulty: chain[i].1.max(chain[i - 1].1), speed: chain[i].2.max(chain[i - 1].2) })
         .collect()
 }
 
@@ -396,10 +422,47 @@ mod tests {
     fn never_asks_for_a_gap_or_step_mario_cannot_make() {
         for seed in 1..=40 {
             for hop in floor_hops(&segments(seed as f64, 40)) {
-                assert!(hop.gap <= max_gap(hop.difficulty) + 1e-6, "seed {seed}: gap {}", hop.gap);
+                assert!(hop.gap <= max_gap_at(hop.difficulty, hop.speed) + 1e-6, "seed {seed}: gap {}", hop.gap);
                 assert!(hop.rise <= max_rise(hop.difficulty) + 1e-6, "seed {seed}: rise {}", hop.rise);
             }
         }
+    }
+
+    /// The speed curve: starts at 1, only ever rises, rises less and less (each 100 m adds less than the last), never
+    /// passes the cap; and the widest gap it allows stays the same share of the (equally faster) running jump.
+    #[test]
+    fn the_speed_ramps_up_with_diminishing_steps_and_a_cap() {
+        assert_eq!(speed_at(0.0), 1.0);
+        assert_eq!(speed_at(-50.0), 1.0);
+        let mut last = (speed_at(0.0), f64::INFINITY);
+        for m in (100..=20000).step_by(100) {
+            let s = speed_at(m as f64);
+            let step = s - last.0;
+            assert!(step > 0.0 || s >= SPEED_MAX - 1e-9, "{m} m: the speed rises");
+            assert!(step <= last.1 + 1e-12, "{m} m: each step is no bigger than the last");
+            assert!(s <= SPEED_MAX, "{m} m: capped");
+            last = (s, step);
+        }
+        assert!(speed_at(1000.0) > 1.2 && speed_at(1000.0) < 1.4, "a kilometre in, noticeably faster: {}", speed_at(1000.0));
+        for k in 0..=10 {
+            let s = 1.0 + (SPEED_MAX - 1.0) * k as f64 / 10.0;
+            assert!(max_gap_at(1.0, s) < RUNNING_JUMP_DISTANCE * s * 0.6, "at x{s:.2} the widest gap is under 60% of the jump");
+        }
+        assert_eq!(max_gap_at(1.0, 9.0), max_gap(1.0) * SPEED_MAX, "the gap never grows past the speed cap");
+    }
+
+    /// Far into a run (a few kilometres) the obstacle stretches have grown with the speed: slalom pillars stay as far
+    /// apart in time as at the start.
+    #[test]
+    fn obstacles_spread_out_as_the_speed_grows() {
+        let mut track = RunnerTrack::new(3.0, 0.0, 1000.0);
+        let segs: Vec<Segment> = (0..160).map(|i| track.segment(i).clone()).collect();
+        let late: Vec<&Segment> = segs.iter().filter(|s| s.speed > 1.4).collect();
+        assert!(!late.is_empty(), "a long track reaches high speed");
+        for s in late.iter().filter(|s| s.kind == "slalom") {
+            assert!(s.end - s.start >= 2200.0 * s.speed - 1e-6, "slalom stretched: {} at x{:.2}", s.end - s.start, s.speed);
+        }
+        assert!(segs.windows(2).all(|w| w[1].speed >= w[0].speed));
     }
 
     #[test]

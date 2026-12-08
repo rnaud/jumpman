@@ -15,10 +15,20 @@
 //! * **Feedback**: a three-light countdown, a toast when you gain or lose a place, split times at each
 //!   quarter of the route against your best, the leader's gap, and a podium card at the end.
 //!
-//! You can punch rivals too (they are knocked back like any Mario). Keys: `R` race again, `C` change
-//! class (on the grid or after the finish). Test hooks: `JUMPMAN_RACE_CLASS=0|1|2`,
+//! You can punch rivals too (they are knocked back like any Mario). Keys: `R` race again (instantly, from anywhere,
+//! no reload), `C` change class (on the grid or after the finish). Test hooks: `JUMPMAN_RACE_CLASS=0|1|2`,
 //! `JUMPMAN_RACE_AUTO=1` (the player's stick is driven by a rival brain: soak tests and screenshots).
-use super::crowd::{init_clips, DriveInput};
+//!
+//! Presentation: an intro card (goal, how to play, the medals per class), the arcade HUD (`arcade_hud`: position,
+//! clock, leaderboard, a progress strip with every rival and the ghost on it), a results card with the medal; a
+//! collision-aware chase camera (`chase_cam`) that keeps Bob-omb Battlefield's cliffs out of the picture; and the ghost
+//! of your best run in each class (`race_ghost`), drawn as a see-through Mario (`ghost_look`).
+use super::arcade_hud::{ordinal, BoardRow, CardButton, Goal, HelpRow, Icon, Intro, ResultRow, Results, Stat, Track};
+use super::chase_cam::{ChaseCam, ChaseParams};
+use super::crowd::{init_clips, spawn_body, CrowdLook, CrowdMario, DriveInput};
+use super::race_ghost::{frame_of, medal_for, RaceGhost};
+use crate::shell::theme::{hex, ButtonKind, GOLD, GOLD_HI, RED_HI};
+use bevy::math::DVec3;
 use super::mario_crowd::*;
 use super::rail_path::{RailHit, RailPath};
 use super::{store, Experiment, ExperimentId, Host, StepOverride};
@@ -672,6 +682,20 @@ pub struct SummitRaceExperiment {
     lifts: Vec<(f64, f64)>,
     /// One Lakitu (cloud and all) per racer, hidden unless that racer is on a ride.
     lakitus: Vec<Entity>,
+    chase: ChaseCam,
+    /// The intro card is up (the grid waits), and for how long.
+    intro: bool,
+    intro_t: f64,
+    results: Option<Results>,
+    /// Ticks since the finish (the results card waits a beat; A races again after it).
+    over_ticks: u32,
+    /// The best run of this class (replayed as the ghost) and this race's recording.
+    ghost: RaceGhost,
+    recording: RaceGhost,
+    ghost_body: Option<CrowdMario>,
+    /// A big centre line and the small line under it, each with the time it goes away (seconds of `host.time()`).
+    banner: (String, f64),
+    sub: (String, f64),
 }
 
 pub fn format_time(seconds: f64) -> String {
@@ -755,7 +779,179 @@ impl SummitRaceExperiment {
             cheated: false,
             lifts: vec![],
             lakitus: vec![],
+            chase: ChaseCam::default(),
+            intro: true,
+            intro_t: 0.0,
+            results: None,
+            over_ticks: 0,
+            ghost: RaceGhost::default(),
+            recording: RaceGhost::default(),
+            ghost_body: None,
+            banner: (String::new(), 0.0),
+            sub: (String::new(), 0.0),
         }
+    }
+
+    fn ghost_key(&self) -> String {
+        format!("jumpman.race.ghost.{}", self.class.index())
+    }
+
+    fn show_banner(&mut self, host: &Host, text: &str, secs: f64) {
+        self.banner = (text.to_string(), host.time() + secs);
+    }
+
+    fn show_sub(&mut self, host: &Host, text: &str, secs: f64) {
+        self.sub = (text.to_string(), host.time() + secs);
+    }
+
+    /// The medal line for each class (intro card).
+    fn medal_goals(&self) -> Vec<Goal> {
+        RaceClass::ALL
+            .iter()
+            .map(|c| {
+                let r = self.records[c.index()];
+                let text = if !class_unlocked(&self.records, *c) {
+                    format!("{} - win the class below to unlock", c.name())
+                } else if r.place == 0 {
+                    format!("{} - no medal yet", c.name())
+                } else {
+                    let medal = medal_for(r.place).map_or("no medal".to_string(), |m| format!("{} medal", m.name()));
+                    format!("{} - {medal}, best {} in {}", c.name(), ordinal(r.place as usize), format_time(r.time))
+                };
+                Goal { text, done: r.place == 1 }
+            })
+            .collect()
+    }
+
+    fn intro_card(&self, host: &Host) -> Intro {
+        let k = |keys: &'static str, touch: &'static str, pad: &'static str| host.prompt(keys, touch, pad).to_string();
+        Intro {
+            kicker: "SUMMIT RACE".into(),
+            title: "SUMMIT RACE".into(),
+            goal: format!("Beat seven rivals to the top of Bob-omb Battlefield. {} class: win it to unlock the next.", self.class.name()),
+            rows: vec![
+                HelpRow::new(&k("WASD", "STICK", "STICK"), 0x3a4a8a, "RUN", "Follow the gold dots up the mountain."),
+                HelpRow::new(&k("CTRL + SPACE", "Z + A", "Z + A"), 0x2f8a4a, "LONG JUMP", "Run, crouch, jump: the fast way along the straights."),
+                HelpRow::new(&k("SHIFT", "B", "B"), 0x2f6fd0, "PUNCH", "Shove a rival out of your way. Champions shove back."),
+                HelpRow::new("LAKITU", 0x6a4ab0, "LAKITU LIFT", "He carries everyone over the slippery slope: the same time for all."),
+                HelpRow::new(&k("R", "RACE AGAIN", "Y"), 0xd23a2a, "RESTART", "Start over at once, any time: no loading."),
+                HelpRow::new("GHOST", 0x8fb0d0, "YOUR GHOST", "Your best run in this class races beside you."),
+            ],
+            goals_head: "MEDALS".into(),
+            goals: self.medal_goals(),
+            note: if self.ghost.is_empty() { String::new() } else { format!("GHOST: YOUR BEST {} RUN, {}", self.class.name(), format_time(self.ghost.frames.len() as f64 / 30.0)) },
+            buttons: vec![CardButton::new("RACE!", KeyCode::Enter, ButtonKind::Gold), CardButton::new(&format!("CLASS: {}", self.class.name()), KeyCode::KeyC, ButtonKind::Blue)],
+        }
+    }
+
+    /// Fill the arcade HUD.
+    fn publish(&mut self, host: &mut Host, place: usize, order: &[usize]) {
+        let Some(rail) = self.rail.as_ref() else { return };
+        let total = rail.total;
+        let now = host.time();
+        let intro = if self.intro { Some(self.intro_card(host)) } else { None };
+        let shown = self.runners.first().and_then(|r| r.finish_ticks).unwrap_or(self.race_ticks);
+        let rec = self.records[self.class.index()];
+        let me_s = self.runners.first().and_then(|r| r.hit).map_or(0.0, |h| h.s);
+        // Seconds per unit of route: the race's own pace so far (a sensible guess before the start).
+        let pace = if self.race_ticks > 60 && me_s > 200.0 { self.race_ticks as f64 / 30.0 / me_s } else { 1.0 / 330.0 };
+        let leader_s = order.first().and_then(|&i| self.runners[i].hit).map_or(0.0, |h| h.s);
+        let hud = &mut *host.hud;
+        hud.active = true;
+        hud.corner = Some(Stat::new("POSITION", ordinal(place + 1), if place == 0 { GOLD } else { Color::WHITE }));
+        hud.center = Some(Stat::new(&format!("{} CLASS", self.class.name()), format_time(shown as f64 / 30.0), Color::WHITE));
+        hud.right = vec![Stat::new("BEST", if rec.time > 0.0 { format_time(rec.time) } else { "-".into() }, GOLD_HI).icon(Icon::Star)];
+        let mut rows: Vec<usize> = order.iter().copied().take(4).collect();
+        if !rows.iter().any(|&i| self.runners[i].player) {
+            rows[3] = order[place];
+        }
+        hud.board = rows
+            .iter()
+            .map(|&i| {
+                let r = &self.runners[i];
+                let rank = order.iter().position(|&j| j == i).unwrap_or(0);
+                let s = r.hit.map_or(0.0, |h| h.s);
+                let value = if let Some(t) = r.finish_ticks {
+                    format_time(t as f64 / 30.0)
+                } else if rank == 0 {
+                    "LEADER".into()
+                } else {
+                    format!("+{:.1}s", ((leader_s - s) * pace).max(0.0))
+                };
+                let color = if r.player { Color::srgb(0.45, 0.95, 1.0) } else { r.agent.map_or(Color::WHITE, |id| hex(RIVAL_COLORS[(id as usize).wrapping_sub(self.first_agent()) % RIVAL_COLORS.len()])) };
+                BoardRow { place: ordinal(rank + 1), name: if r.player { "YOU".into() } else { r.name.to_uppercase() }, value, color, me: r.player }
+            })
+            .collect();
+        let mut marks: Vec<(f32, Color)> = self.runners.iter().enumerate().skip(1).map(|(i, r)| ((r.hit.map_or(0.0, |h| h.s) / total) as f32, hex(RIVAL_COLORS[(i - 1) % RIVAL_COLORS.len()]))).collect();
+        if let (false, Some(p)) = (self.ghost.is_empty(), self.ghost.pos_at(self.race_ticks as f64)) {
+            let s = rail.nearest(&p, None, 0).s;
+            marks.push(((s / total) as f32, Color::srgba(0.85, 0.95, 1.0, 0.8)));
+        }
+        hud.track = Some(Track { frac: (me_s / total) as f32, marks, left: "START".into(), right: "SUMMIT".into() });
+        let (banner, color) = if self.state == RaceState::Grid && !self.intro {
+            let left = COUNTDOWN as i64 - self.ticks as i64;
+            if left <= 90 { (((left + 29) / 30).max(1).to_string(), Some(Color::WHITE)) } else { (self.class.name().to_string(), Some(GOLD_HI)) }
+        } else if self.state == RaceState::Racing && self.race_ticks < 25 {
+            ("GO!".to_string(), Some(GOLD))
+        } else if now < self.banner.1 {
+            (self.banner.0.clone(), None)
+        } else {
+            (String::new(), None)
+        };
+        hud.banner = banner;
+        hud.banner_color = color;
+        hud.sub = if now < self.sub.1 { self.sub.0.clone() } else { String::new() };
+        hud.intro = intro;
+        hud.results = if self.state == RaceState::Finished && self.over_ticks > 24 { self.results.clone() } else { None };
+    }
+
+    /// The id of the first rival agent (rivals' colours are by their order).
+    fn first_agent(&self) -> usize {
+        self.runners.iter().filter_map(|r| r.agent).min().unwrap_or(0) as usize
+    }
+
+    /// The chase camera: behind the player, looking up the route (the rail a few hundred units ahead), pulled in
+    /// wherever a cliff would come between it and him.
+    fn camera(&mut self, host: &mut Host, dt: f64, hit: super::rail_path::RailHit) {
+        let Some(rail) = self.rail.as_ref() else { return };
+        let feet = host.render_pos();
+        let ahead = rail.at((hit.s + 520.0).min(rail.total)).point;
+        let (dx, dz) = (ahead[0] - feet[0], ahead[2] - feet[2]);
+        let heading = if dx.hypot(dz) > 60.0 { dx.atan2(dz) } else { host.sim.mario.face_angle[1] as f64 / 65536.0 * std::f64::consts::TAU };
+        let world = host.course_world();
+        let p = ChaseParams { distance: 760.0, height: 340.0, look_ahead: 380.0, ..ChaseParams::default() };
+        let turn = if self.state == RaceState::Finished { 0.3 } else { 1.0 };
+        let pose = self.chase.update(&world, DVec3::new(feet[0], feet[1], feet[2]), heading, dt, &p, turn);
+        host.cam.pose = Some(pose);
+    }
+
+    /// Replay the ghost's frame for this race tick on its body.
+    fn show_ghost(&mut self, host: &mut Host, dt: f64) {
+        let Some(body) = self.ghost_body.as_mut() else { return };
+        let Some(entity) = body.entity else { return };
+        let showing = self.state != RaceState::Grid && !self.ghost.is_empty() && !self.ghost.done_by(self.race_ticks as usize + 30);
+        if !showing {
+            host.commands.entity(entity).insert(Visibility::Hidden);
+            return;
+        }
+        let t = self.race_ticks as f64 - 1.0 + host.alpha;
+        let Some(a) = self.ghost.at(t.max(0.0) as usize).copied() else { return };
+        let r = &mut body.runtime;
+        r.pos = self.ghost.pos_at(t).unwrap_or([a[0], a[1], a[2]]);
+        r.face_angle[1] = a[3];
+        r.action = a[4] as u32;
+        r.action_arg = a[5];
+        r.action_state = a[6];
+        r.action_timer = a[7];
+        r.forward_vel = a[8];
+        r.intended_mag = a[8].abs();
+        r.vel = [0.0, a[9], 0.0];
+        body.sync_previous();
+        body.update_pose();
+        host.commands.entity(entity).insert(Visibility::Inherited);
+        let eye = host.rig.eye;
+        let d = (DVec3::from(body.runtime.pos) - DVec3::new(eye.x, eye.y, eye.z)).length();
+        body.render(host.commands, 1.0, dt, d);
     }
 
     /// Line everyone up on a starting grid at the foot of the route.
@@ -786,6 +982,13 @@ impl SummitRaceExperiment {
         self.place_toast_tick = 0;
         self.splits_done = 0;
         self.split_times = [0.0; 3];
+        self.results = None;
+        self.over_ticks = 0;
+        self.recording = RaceGhost::default();
+        self.ghost = RaceGhost::from_json(store::get(&format!("jumpman.race.ghost.{}", self.class.index())).as_ref());
+        self.chase.reset();
+        self.banner.1 = 0.0;
+        self.sub.1 = 0.0;
         crowd.populate_at(&spots, Personality::Racer, yaw, Some(&mut *host));
         let mut runners = vec![Runner { name: "You".into(), player: true, agent: None, hit: None, finish_ticks: None, brain: RivalBrain::default(), skill: self.class.skill(0), ride: None }];
         for (i, a) in crowd.agents.iter_mut().enumerate() {
@@ -801,7 +1004,6 @@ impl SummitRaceExperiment {
         if self.auto.is_some() {
             self.auto = Some(RivalBrain::default());
         }
-        host.toast(&format!("{} CLASS - ON YOUR MARKS...", self.class.name()), 1.4);
     }
 
     fn position_of(&self, host: &Host, runner: &Runner) -> V3 {
@@ -896,10 +1098,35 @@ impl SummitRaceExperiment {
             }
         }
         let rec = self.records[self.class.index()];
-        let again = host.prompt("R race again, C class", "tap RACE AGAIN", "RB to race again");
         let best = if rec.time > 0.0 { format_time(rec.time) } else { "-".into() };
-        self.result = format!("{head}  {}  ({} best {})  {}  -  {again}", format_time(seconds), self.class.name(), best, lines.join("  "));
-        host.toast(&head, 2.5);
+        // The ghost: the best run of the class replays next time (never from a run with the test hooks).
+        let ghost_delta = (!self.ghost.is_empty()).then(|| seconds - self.ghost.frames.len() as f64 / 30.0);
+        let new_best = lines.iter().any(|l| l.starts_with("NEW BEST TIME"));
+        if new_best && !self.cheated && !self.recording.is_empty() {
+            store::set(&self.ghost_key(), self.recording.to_json());
+        }
+        let mut rows = vec![ResultRow::new(&format!("Best time ({})", self.class.name()), best, if new_best { GOLD } else { GOLD_HI }), ResultRow::new("Best finish", if rec.place > 0 { ordinal(rec.place as usize) } else { "-".into() }, Color::WHITE)];
+        if let Some(d) = ghost_delta {
+            rows.push(ResultRow::new("Against your ghost", format!("{}{:.1}s", if d <= 0.0 { "-" } else { "+" }, d.abs()), if d <= 0.0 { GOLD } else { RED_HI }));
+        }
+        let unlocks: Vec<String> = lines.iter().filter_map(|l| l.split(" CLASS UNLOCKED").next().filter(|_| l.contains("UNLOCKED")).map(|c| format!("{c} CLASS - press CLASS to race it"))).collect();
+        let medal = medal_for(place as u8 + 1);
+        self.results = Some(Results {
+            kicker: "SUMMIT RACE".into(),
+            title: head.clone(),
+            title_color: Some(if place == 0 { GOLD } else if place < 3 { GOLD_HI } else { RED_HI }),
+            big: format_time(seconds),
+            big_label: format!("{} OF {}  -  {} CLASS", ordinal(place + 1).to_uppercase(), self.runners.len(), self.class.name()),
+            record: new_best,
+            medal: medal.map(|m| (m.name().to_string(), hex(m.color()))),
+            rows,
+            goals_head: String::new(),
+            goals: vec![],
+            unlocks,
+            buttons: vec![CardButton::new("RACE AGAIN", KeyCode::KeyR, ButtonKind::Gold), CardButton::new(&format!("CLASS: {}", self.class.name()), KeyCode::KeyC, ButtonKind::Blue)],
+        });
+        self.result = head;
+        self.over_ticks = 0;
         if place < 3 {
             host.fx("star_sound", host.sim.mario.pos);
         }
@@ -952,20 +1179,22 @@ impl SummitRaceExperiment {
 
     /// Splits, place changes and the leader's gap while racing.
     fn race_feedback(&mut self, host: &mut Host, place: usize) {
-        let Some(rail) = self.rail.as_ref() else { return };
+        let Some(total) = self.rail.as_ref().map(|r| r.total) else { return };
         let me = self.runners[0].hit.map_or(0.0, |h| h.s);
-        while self.splits_done < SPLITS.len() && me > rail.total * SPLITS[self.splits_done] {
+        while self.splits_done < SPLITS.len() && me > total * SPLITS[self.splits_done] {
             let t = self.race_ticks as f64 / 30.0;
             let best = self.records[self.class.index()].splits[self.splits_done];
             self.split_times[self.splits_done] = t;
-            let delta = if best > 0.0 { format!("  {}{:.1}", if t <= best { "-" } else { "+" }, (t - best).abs()) } else { String::new() };
-            host.toast(&format!("SPLIT {}  {}{delta}  {}", self.splits_done + 1, format_time(t), ORDINALS[place.min(7)]), 1.6);
+            let delta = if best > 0.0 { format!("  {}{:.1}s", if t <= best { "-" } else { "+" }, (t - best).abs()) } else { String::new() };
+            let line = format!("SPLIT {}  {}{delta}", self.splits_done + 1, format_time(t));
+            self.show_sub(host, &line, 2.2);
             self.splits_done += 1;
             self.place_toast_tick = self.race_ticks;
         }
         if place != self.last_place && self.race_ticks > 90 && self.race_ticks > self.place_toast_tick + 45 {
             let up = place < self.last_place;
-            host.toast(&format!("{} {}", if up { "UP TO" } else { "DOWN TO" }, ORDINALS[place.min(7)].to_uppercase()), 0.9);
+            let text = format!("{}!", ORDINALS[place.min(7)].to_uppercase());
+            self.show_banner(host, &text, 0.9);
             if up {
                 host.fx("coin", host.sim.mario.pos);
             }
@@ -995,13 +1224,9 @@ impl Experiment for SummitRaceExperiment {
         if std::env::var_os("JUMPMAN_RACE_AUTO").is_some() {
             self.auto = Some(RivalBrain::default());
         }
-        host.card(
-            "06",
-            "Summit Race",
-            "Beat seven rivals up Bob-omb Battlefield. Long jumps (run, Z then A) are the fast way up; punch a rival who blocks you. Win to unlock the next class.",
-            &[("WASD Space", "run / jump"), ("Gold dots", "the race route"), ("R", "race again"), ("C", "rival class"), ("X", "leave")],
-        );
-        host.set_dock(vec![super::dock::DockItem::new("Race again", KeyCode::KeyR, 0).primary(), super::dock::DockItem::new("Class", KeyCode::KeyC, 0)]);
+        host.hud.clear();
+        self.intro = true;
+        host.set_dock(vec![super::dock::DockItem::new("Restart", KeyCode::KeyR, 0).primary(), super::dock::DockItem::new("Class", KeyCode::KeyC, 0)]);
         let mesh = host.meshes.add(Sphere::new(13.0 * SCALE));
         let mat = host.unlit(Color::srgb(1.0, 0.82, 0.29));
         for _ in 0..24 {
@@ -1032,6 +1257,14 @@ impl Experiment for SummitRaceExperiment {
             self.lakitus.push(e);
         }
         let meta = init_clips(host);
+        if let Some(m) = meta.as_ref() {
+            let spawn = host.sim.course.spawn.clone();
+            let mut body = CrowdMario::new(host.course_world(), spawn, Some(m.as_slice()));
+            let e = spawn_body(host.commands, host.assets, CrowdLook { cap: 0xe8f4ff, overalls: Some(0x9fc8ff) });
+            host.commands.entity(e).insert((Visibility::Hidden, super::ghost_look::Ghostly(0.38)));
+            body.entity = Some(e);
+            self.ghost_body = Some(body);
+        }
         let world = host.course_world();
         let course = race_course(&world);
         let opts = MarioCrowdOptions { world, route: None, has_leader: true, coin_count: 0, center: [0.0; 3], radius: 6000.0, seed: 0x5eed, single_lap: true };
@@ -1048,13 +1281,21 @@ impl Experiment for SummitRaceExperiment {
         if let Some(mut c) = self.crowd.take() {
             c.dispose(host);
         }
+        self.ghost_body = None;
         host.cam.pose = None;
+        host.hud.clear();
     }
 
     fn keydown(&mut self, host: &mut Host, key: KeyCode) -> bool {
         match key {
             KeyCode::KeyR => {
+                self.intro = false;
                 self.restart(host);
+                true
+            }
+            KeyCode::Enter | KeyCode::Space if self.intro => {
+                self.intro = false;
+                self.ticks = 0;
                 true
             }
             KeyCode::KeyC => {
@@ -1066,6 +1307,24 @@ impl Experiment for SummitRaceExperiment {
     }
 
     fn before_step(&mut self, host: &mut Host, controller: &ControllerSnapshot) -> StepOverride {
+        let cam_yaw = Some(self.chase.yaw_s16());
+        // The intro card: A (touch / pad) closes it; the test autopilot after a beat.
+        if self.intro {
+            self.intro_t += 1.0 / 30.0;
+            if controller.button_pressed & jumpman_sim::state::A_BUTTON != 0 || (self.auto.is_some() && self.intro_t > 1.5) {
+                self.intro = false;
+                self.ticks = 0;
+            }
+            return StepOverride { controller: Some(ControllerSnapshot::default()), camera_yaw: cam_yaw };
+        }
+        // The results card: A races again (after a beat, so the jump held over the line does not skip it).
+        if self.state == RaceState::Finished {
+            self.over_ticks += 1;
+            if self.over_ticks > 30 && controller.button_pressed & jumpman_sim::state::A_BUTTON != 0 {
+                self.restart(host);
+                return StepOverride { controller: Some(ControllerSnapshot::default()), camera_yaw: cam_yaw };
+            }
+        }
         if let Some(ride) = self.runners.first().and_then(|r| r.ride).filter(|r| r.carrying()) {
             // Held by Lakitu: the step starts on the arc (the physics only adds a tick of gravity).
             let m = &mut host.sim.mario;
@@ -1076,10 +1335,10 @@ impl Experiment for SummitRaceExperiment {
             if m.action & jumpman_sim::state::ACT_FLAG_AIR == 0 {
                 m.set_action(jumpman_sim::state::ACT_FREEFALL, 0.0);
             }
-            return StepOverride { controller: Some(ControllerSnapshot::default()), camera_yaw: None };
+            return StepOverride { controller: Some(ControllerSnapshot::default()), camera_yaw: cam_yaw };
         }
         if self.state == RaceState::Grid {
-            return StepOverride { controller: Some(ControllerSnapshot::default()), camera_yaw: None };
+            return StepOverride { controller: Some(ControllerSnapshot::default()), camera_yaw: cam_yaw };
         }
         // `JUMPMAN_RACE_AUTO`: the Champion's brain runs the player (stick from its yaw, camera-relative).
         if let (Some(mut brain), Some(rail), RaceState::Racing) = (self.auto, self.rail.as_ref(), self.state) {
@@ -1112,28 +1371,32 @@ impl Experiment for SummitRaceExperiment {
             }
             return StepOverride { controller: Some(c), camera_yaw: Some(0) };
         }
-        StepOverride::default()
+        StepOverride { controller: None, camera_yaw: cam_yaw }
     }
 
     fn after_step(&mut self, host: &mut Host) {
         if self.crowd.is_none() || self.rail.is_none() {
             return;
         }
+        if self.intro {
+            return;
+        }
         self.ticks += 1;
         if self.state == RaceState::Grid {
             let left = COUNTDOWN as i64 - self.ticks as i64;
-            if left % 30 == 0 && left > 0 {
-                host.toast(&(left / 30).to_string(), 0.7);
+            if left % 30 == 0 && left > 0 && left <= 90 {
                 host.fx("bonk", host.sim.mario.pos);
             }
             if left <= 0 {
                 self.state = RaceState::Racing;
-                host.toast("GO!", 0.9);
                 host.fx("star_sound", host.sim.mario.pos);
             }
             return;
         }
         self.race_ticks += 1;
+        if self.state == RaceState::Racing {
+            self.recording.record(frame_of(&host.sim.mario));
+        }
         let player_pos = host.sim.mario.pos;
         if self.state != RaceState::Grid {
             self.drive_rivals(player_pos);
@@ -1154,8 +1417,9 @@ impl Experiment for SummitRaceExperiment {
                 player_finished |= self.runners[i].player;
                 if !self.runners[i].player {
                     let n = self.runners.iter().filter(|r| r.finish_ticks.is_some()).count();
-                    if n == 1 {
-                        host.toast(&format!("{} TAKES THE SUMMIT!", self.runners[i].name.to_uppercase()), 1.4);
+                    if n == 1 && self.state == RaceState::Racing {
+                        let text = format!("{} TAKES THE SUMMIT!", self.runners[i].name.to_uppercase());
+                        self.show_sub(host, &text, 2.0);
                     }
                 }
             }
@@ -1190,7 +1454,7 @@ impl Experiment for SummitRaceExperiment {
                             a.lifted(rail, top);
                         }
                         self.runners[0].ride = Some(ride);
-                        host.toast("LAKITU LIFT!", 1.4);
+                        self.show_banner(host, "LAKITU LIFT!", 1.4);
                         host.fx("teleport", host.sim.mario.pos);
                     }
                 }
@@ -1219,42 +1483,10 @@ impl Experiment for SummitRaceExperiment {
         if self.state == RaceState::Racing {
             self.race_feedback(host, place);
         }
-        let shown = self.runners.first().and_then(|r| r.finish_ticks).unwrap_or(self.race_ticks);
-        let rec = self.records[self.class.index()];
-        let mut text = format!(
-            "{} / {}   {}   time {}   to summit {} m   best {}",
-            ORDINALS[place.min(7)],
-            self.runners.len(),
-            self.class.name(),
-            format_time(shown as f64 / 30.0),
-            ((rail_total - hit.s) / 100.0).max(0.0).round(),
-            if rec.time > 0.0 { format_time(rec.time) } else { "-".into() }
-        );
-        if self.state == RaceState::Finished {
-            text.push_str(&format!("\n{}", self.result));
-        } else if self.state == RaceState::Grid {
-            text.push_str(&format!("\nClass {} - C to change - long jump the straights!", self.class.name()));
-        } else {
-            let me = progress[0];
-            let leader = order[0];
-            let gap = if self.runners[leader].player {
-                let second = order.get(1).map_or(me, |&i| progress[i]);
-                format!("lead +{} m", ((me - second) / 100.0).round())
-            } else {
-                format!("{} leads by {} m", self.runners[leader].name, ((progress[leader] - me) / 100.0).max(0.0).round())
-            };
-            let board: Vec<String> = order
-                .iter()
-                .enumerate()
-                .take(4)
-                .map(|(rank, &i)| {
-                    let r = &self.runners[i];
-                    format!("{} {} {}", ORDINALS[rank], if r.player { "YOU" } else { r.name.as_str() }, if r.finish_ticks.is_some() { "*".to_string() } else { format!("{}%", (100.0 * r.hit.map_or(0.0, |h| h.s) / rail_total).round()) })
-                })
-                .collect();
-            text.push_str(&format!("\n{gap}   |   {}", board.join("  |  ")));
-        }
-        host.status(text);
+        let _ = rail_total;
+        self.show_ghost(host, dt);
+        self.camera(host, dt, hit);
+        self.publish(host, place, &order);
     }
 
     fn debug(&self) -> String {

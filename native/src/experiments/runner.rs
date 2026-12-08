@@ -5,6 +5,19 @@
 //! Mario fed from recorded frames). Blocks use the real SM64 textures, per theme, with distance
 //! fog that follows the theme; decor = trees on islands / towers / spinning cubes.
 //! Not ported: the dome's cloud layer (palette blends per theme) and the coin glb.
+//!
+//! The run speeds up with distance (`runner_gen::speed_at`, Canabalt-style: fast at first, then less and less, capped):
+//! Mario's own SM64 run is carried that much further each tick, and the generator widens gaps and stretches obstacle
+//! runs by the same factor, so a jump that clears a gap at the start clears the gaps placed at any later speed. Coins in
+//! a row build a multiplier (`runner_meta::CoinChain`) that a knock resets; three saved missions at a time; the arcade
+//! HUD, an intro card and a results card (`arcade_hud`); the SM64 skybox of each themed section (`run_world`).
+//!
+//! Test hooks: `JUMPMAN_RUN_SEED=<n>` (a random track), `JUMPMAN_RUN_AUTO=1` (an autopilot runs: screenshots, soak),
+//! `JUMPMAN_RUN_DIE=<secs>` (the autopilot stops jumping after that long, so the run ends on the results card).
+use super::arcade_hud::{ArcadeHud, CardButton, Goal, HelpRow, Icon, Intro, Meter, ResultRow, Results, Stat, Track};
+use super::run_world::{RunWorld, THEME_FOG};
+use super::runner_meta::{run_score, CoinChain, MissionBook, RunProgress};
+use crate::shell::theme::{ButtonKind, CREAM, GOLD, GOLD_HI, RED_HI};
 use super::crowd::{init_clips, spawn_body, CrowdLook, CrowdMario};
 use super::dock::DockItem;
 use super::geometry::{add_box_collision, add_face};
@@ -164,14 +177,35 @@ pub struct EndlessRunnerExperiment {
     /// Hundreds of metres already announced this run, and whether the run has passed the stored best.
     milestone: u32,
     passed_best: bool,
+    chain: CoinChain,
+    book: MissionBook,
+    /// Metres at the start of the current knock-free stretch, and the longest such stretch this run.
+    clean_from: f64,
+    clean_best: f64,
+    best_score: u32,
+    /// Missions finished during this run (indices into the book's set at the time).
+    run_done: Vec<usize>,
+    /// The intro card is up (the first run of a visit waits for the player).
+    intro: bool,
+    /// The results of the last run (the card is up while the run is over).
+    results: Option<Results>,
+    /// A big centre line and when it goes away (seconds of `t`).
+    banner: (String, f64),
+    world: Option<RunWorld>,
+    /// `JUMPMAN_RUN_AUTO` / `_DIE`: the autopilot, and when it stops jumping.
+    auto: bool,
+    auto_die: Option<f64>,
+    auto_hold: u32,
+    /// Seconds spent on the intro card (the autopilot starts the run after a beat).
+    intro_t: f64,
 }
 
 /// One recorded tick: x, y, z, yaw, action, arg, state, timer, speed, vy.
 type Frame = [f64; 10];
 
 const GHOST_KEY: &str = "jumpman.runner.ghost";
+const MISSION_KEY: &str = "jumpman.runner.missions";
 const PASTELS: [u32; 5] = [0xffb3d9, 0xb3e5ff, 0xd4b3ff, 0xfff0a3, 0xb3ffd1];
-const FOG: [([f32; 3], f32); 3] = [([0.81, 0.91, 0.98], 7000.0), ([0.97, 0.81, 0.62], 7000.0), ([0.92, 0.75, 0.95], 7000.0)];
 const TREE: &str = "actors/tree/bubbly_tree_geo.glb";
 
 /// (top, side) texture per theme and block kind (`LOOK`).
@@ -235,6 +269,20 @@ impl EndlessRunnerExperiment {
             over_ticks: 0,
             milestone: 0,
             passed_best: false,
+            chain: CoinChain::default(),
+            book: MissionBook::default(),
+            clean_from: 0.0,
+            clean_best: 0.0,
+            best_score: 0,
+            run_done: vec![],
+            intro: true,
+            results: None,
+            banner: (String::new(), 0.0),
+            world: None,
+            auto: std::env::var_os("JUMPMAN_RUN_AUTO").is_some(),
+            auto_die: std::env::var("JUMPMAN_RUN_DIE").ok().and_then(|s| s.parse().ok()),
+            auto_hold: 0,
+            intro_t: 0.0,
         }
     }
 
@@ -386,10 +434,10 @@ impl EndlessRunnerExperiment {
                 1 => {
                     let height = 1800.0 + random() * 2400.0;
                     let z = side * (2000.0 + random() * 3000.0);
-                    let brick = self.material(host, "brick", 0xffffff);
+                    let wall = self.material(host, "sandstone", 0xffffff);
                     let tower = host.meshes.add(Cylinder::new(280.0 * crate::render::SCALE, height as f32 * crate::render::SCALE));
                     let cy = segment.exit_top - 1800.0 + height / 2.0;
-                    built.entities.push(host.spawn((Mesh3d(tower), MeshMaterial3d(brick), Transform::from_translation(to_bevy([x, cy, z])))));
+                    built.entities.push(host.spawn((Mesh3d(tower), MeshMaterial3d(wall), Transform::from_translation(to_bevy([x, cy, z])))));
                     let roof = host.meshes.add(Cone::new(340.0 * crate::render::SCALE, 460.0 * crate::render::SCALE));
                     let red = host.lit(Color::srgb(0.75, 0.22, 0.17));
                     built.entities.push(host.spawn((Mesh3d(roof), MeshMaterial3d(red), Transform::from_translation(to_bevy([x, cy + height / 2.0 + 230.0, z])))));
@@ -409,6 +457,59 @@ impl EndlessRunnerExperiment {
                 }
             }
             x += 900.0 + random() * 900.0;
+        }
+        self.landmarks(host, built, &mut random);
+    }
+
+    /// The far layer, well off the track: floating grass islands with trees, sandstone pyramids rising out of the dunes,
+    /// banks of cloud: the world goes on past the track instead of stopping at the blocks.
+    fn landmarks(&mut self, host: &mut Host, built: &mut Built, random: &mut impl FnMut() -> f64) {
+        let segment = built.segment.clone();
+        let mut x = segment.start + random() * 1500.0;
+        while x < segment.end {
+            let side = if random() < 0.5 { -1.0 } else { 1.0 };
+            let z = side * (6500.0 + random() * 7000.0);
+            match segment.theme {
+                0 => {
+                    let (w, d) = (1800.0 + random() * 2200.0, 1600.0 + random() * 1800.0);
+                    let y = segment.exit_top - 600.0 + (random() - 0.5) * 2600.0;
+                    let edge = self.material(host, "grassEdge", 0xffffff);
+                    let grass = self.material(host, "grassTop", 0xffffff);
+                    let body = host.meshes.add(tiled_box([w, 700.0, d], 300.0));
+                    built.entities.push(host.spawn((Mesh3d(body), MeshMaterial3d(edge.clone()), Transform::from_translation(to_bevy([x, y - 350.0, z])))));
+                    // A rocky underside tapering away below.
+                    let under = host.meshes.add(Cone::new((w.min(d) * 0.5) as f32 * crate::render::SCALE, 1400.0 * crate::render::SCALE).mesh().resolution(7));
+                    built.entities.push(host.spawn((Mesh3d(under), MeshMaterial3d(edge), Transform::from_translation(to_bevy([x, y - 1400.0, z])).with_rotation(Quat::from_rotation_x(std::f32::consts::PI)))));
+                    let top = host.meshes.add(tiled_top(w, d, 300.0));
+                    built.entities.push(host.spawn((Mesh3d(top), MeshMaterial3d(grass), Transform::from_translation(to_bevy([x, y + 0.6, z])))));
+                    if self.tree_ok {
+                        for _ in 0..3 {
+                            let (tx, tz) = (x + (random() - 0.5) * w * 0.7, z + (random() - 0.5) * d * 0.7);
+                            let k = (2.0 + random() * 1.2) as f32;
+                            built.entities.push(host.spawn((crate::render::scene(host.assets, TREE), Transform::from_translation(to_bevy([tx, y, tz])).with_scale(Vec3::splat(k)), Visibility::Inherited)));
+                        }
+                    }
+                }
+                1 => {
+                    let r = 1600.0 + random() * 2200.0;
+                    let h = r * (1.1 + random() * 0.4);
+                    let sand = self.material(host, "sandstone", 0xffffff);
+                    let pyramid = host.meshes.add(Cone::new(r as f32 * crate::render::SCALE, h as f32 * crate::render::SCALE).mesh().resolution(4));
+                    let base = segment.exit_top - 2600.0;
+                    built.entities.push(host.spawn((Mesh3d(pyramid), MeshMaterial3d(sand), Transform::from_translation(to_bevy([x, base + h / 2.0, z])).with_rotation(Quat::from_rotation_y(random() as f32)))));
+                }
+                _ => {
+                    let cloud = host.materials.add(StandardMaterial { base_color: Color::srgb(1.0, 0.97, 1.0), emissive: LinearRgba::rgb(0.35, 0.33, 0.4), perceptual_roughness: 1.0, ..default() });
+                    let puff = host.meshes.add(Sphere::new(1.0).mesh().ico(2).unwrap());
+                    let y = segment.exit_top - 1500.0 - random() * 1200.0;
+                    for _ in 0..5 {
+                        let r = 700.0 + random() * 900.0;
+                        let p = [x + (random() - 0.5) * 2600.0, y + random() * 500.0, z + (random() - 0.5) * 1500.0];
+                        built.entities.push(host.spawn((Mesh3d(puff.clone()), MeshMaterial3d(cloud.clone()), Transform::from_translation(to_bevy(p)).with_scale(Vec3::new(1.4, 0.7, 1.0) * r as f32 * crate::render::SCALE))));
+                    }
+                }
+            }
+            x += 2600.0 + random() * 2600.0;
         }
     }
 
@@ -463,7 +564,7 @@ impl EndlessRunnerExperiment {
         daily.selected = self.mode == Mode::Daily;
         let mut random = DockItem::new("Random", KeyCode::KeyM, 0);
         random.selected = self.mode == Mode::Random;
-        host.set_dock(vec![daily, random, DockItem::new("Run again", KeyCode::Space, 1).essential().primary()]);
+        host.set_dock(vec![daily, random, DockItem::new("Run again", KeyCode::Space, 1).primary()]);
     }
 
     fn start_run(&mut self, host: &mut Host) {
@@ -490,13 +591,171 @@ impl EndlessRunnerExperiment {
         self.distance = 0.0;
         self.milestone = 0;
         self.passed_best = false;
+        self.chain = CoinChain::default();
+        self.clean_from = 0.0;
+        self.clean_best = 0.0;
+        self.run_done.clear();
+        self.results = None;
+        self.best_score = store::get_f64(&self.score_key()).unwrap_or(0.0) as u32;
+        self.book = MissionBook::from_json(store::get(MISSION_KEY).as_ref());
         self.last_top = ORIGIN_TOP;
         self.theme = -1;
         self.runs += 1;
         self.cam_pos = DVec3::ZERO;
-        let text = if self.mode == Mode::Daily { format!("DAILY RUN - {}{}", self.seed, if self.ghost_frames.is_empty() { "" } else { " - BEAT YOUR GHOST" }) } else { "READY...".into() };
-        host.toast(&text, 1.4);
+        if !self.intro && !self.ghost_frames.is_empty() && self.runs <= 2 {
+            host.toast("BEAT YOUR GHOST", 1.4);
+        }
         host.status("");
+    }
+
+    fn score_key(&self) -> String {
+        format!("{}.score", self.best_key())
+    }
+
+    /// The knock-free stretch ends here (a boulder, a stumble at a hurdle): the multiplier goes too.
+    fn knocked(&mut self, host: &mut Host) {
+        self.clean_best = self.clean_best.max(self.distance - self.clean_from);
+        self.clean_from = self.distance;
+        if self.chain.hit() {
+            self.show_banner("CHAIN BROKEN", 1.0);
+            host.fx("bonk", host.sim.mario.pos);
+        }
+    }
+
+    fn show_banner(&mut self, text: &str, secs: f64) {
+        self.banner = (text.to_string(), self.t + secs);
+    }
+
+    fn progress(&self) -> RunProgress {
+        RunProgress { metres: self.distance, coins: self.coins, clean_metres: self.clean_best.max(self.distance - self.clean_from), best_mult: self.chain.best_mult.max(1), score: run_score(self.distance, &self.chain) }
+    }
+
+    /// Missions met during the run are ticked (and saved) at once.
+    fn check_missions(&mut self, host: &mut Host) {
+        if self.state != RunState::Running {
+            return;
+        }
+        let p = self.progress();
+        let set = self.book.missions();
+        for i in self.book.check(&p) {
+            self.run_done.push(i);
+            if !self.auto {
+                store::set(MISSION_KEY, self.book.to_json());
+            }
+            host.toast(&format!("MISSION COMPLETE: {}", set[i].text().to_uppercase()), 2.2);
+            host.fx("star_sound", host.sim.mario.pos);
+        }
+    }
+
+    fn mission_goals(&self) -> Vec<Goal> {
+        self.book.missions().iter().zip(self.book.done).map(|(m, d)| Goal { text: m.text(), done: d }).collect()
+    }
+
+    fn intro_card(&self, host: &Host) -> Intro {
+        let k = |keys: &'static str, touch: &'static str, pad: &'static str| host.prompt(keys, touch, pad).to_string();
+        let track = if self.mode == Mode::Daily { format!("TODAY'S TRACK {}", self.seed) } else { "RANDOM TRACK".to_string() };
+        let best = if self.best > 0.0 { format!("BEST {} m  -  {track}", self.best) } else { track };
+        Intro {
+            kicker: "ENDLESS RUN".into(),
+            title: "ENDLESS RUN".into(),
+            goal: "Mario never stops running and keeps getting faster. Jump the gaps, dodge the pillars, chain coins. One fall ends it.".into(),
+            rows: vec![
+                HelpRow::new(&k("A / D", "STICK", "STICK"), 0x3a4a8a, "STEER", "Pick your lane: around pillars, onto the narrow bridges."),
+                HelpRow::new(&k("SPACE", "A", "A"), 0xd23a2a, "JUMP", "Hold it for a higher, longer jump. Jump at the edge of a gap."),
+                HelpRow::new(&k("CTRL + SPACE", "Z + A", "Z + A"), 0x2f8a4a, "LONG JUMP", "A low, far leap: the safe way over the widest gaps."),
+                HelpRow::new("COINS", 0xb8860b, "CHAIN COINS", "Every 10 coins in a row raise the multiplier, up to x5. A knock breaks the chain."),
+            ],
+            goals_head: format!("MISSIONS  (set {})", self.book.level + 1),
+            goals: self.mission_goals(),
+            note: best,
+            buttons: vec![CardButton::new("RUN!", KeyCode::Space, ButtonKind::Gold), CardButton::new(if self.mode == Mode::Daily { "RANDOM TRACK" } else { "DAILY TRACK" }, KeyCode::KeyM, ButtonKind::Blue)],
+        }
+    }
+
+    /// Fill the arcade HUD for this frame.
+    fn publish(&mut self, host: &mut Host) {
+        let speed = speed_at(self.distance);
+        let intro = if self.intro { Some(self.intro_card(host)) } else { None };
+        let hud: &mut ArcadeHud = host.hud;
+        hud.active = true;
+        let mult = self.chain.mult();
+        let mult_color = [CREAM, GOLD_HI, GOLD, hex(0xff9a3c), RED_HI][(mult as usize).clamp(1, 5) - 1];
+        hud.corner = Some(Stat::new("METRES", format!("{}", self.distance.floor()), Color::WHITE));
+        hud.meter = Some(Meter { label: format!("x{mult} COINS"), frac: self.chain.frac(), color: mult_color });
+        hud.center = Some(Stat::new(&THEMES[self.theme.max(0) as usize].0.to_uppercase(), format!("SPEED {:.0}%", speed * 100.0), if speed > 1.3 { GOLD_HI } else { Color::WHITE }));
+        hud.right = vec![Stat::new("COINS", self.coins.to_string(), GOLD_HI).icon(Icon::Coin), Stat::new("SCORE", run_score(self.distance, &self.chain).to_string(), Color::WHITE).icon(Icon::Star)];
+        let target = if self.best > self.distance { self.best } else { ((self.distance / 500.0).floor() + 1.0) * 500.0 };
+        let mut marks = vec![];
+        if !self.ghost_frames.is_empty() && self.state == RunState::Running {
+            let g = self.ghost_frames.get(self.run_ticks as usize).or(self.ghost_frames.last()).map_or(0.0, |f| (f[0] - ORIGIN_X) / 100.0);
+            marks.push(((g / target) as f32, hex(0x4f9bff)));
+        }
+        hud.track = Some(Track {
+            frac: (self.distance / target) as f32,
+            marks,
+            left: "0".into(),
+            right: if self.best > self.distance { format!("BEST {}", self.best) } else if self.best > 0.0 { "NEW BEST!".into() } else { format!("{}", target) },
+        });
+        // Countdown, then whatever the run announced.
+        let (banner, color) = if self.state == RunState::Ready && !self.intro {
+            let left = countdown_for(self.runs).saturating_sub(self.ticks);
+            if self.runs <= 1 { ((left / 15 + 1).min(3).to_string(), Some(Color::WHITE)) } else { ("GO!".to_string(), Some(GOLD)) }
+        } else if self.state == RunState::Running && self.run_ticks < 20 {
+            ("GO!".to_string(), Some(GOLD))
+        } else if self.t < self.banner.1 {
+            (self.banner.0.clone(), None)
+        } else {
+            (String::new(), None)
+        };
+        hud.banner = banner;
+        hud.banner_color = color;
+        hud.sub.clear();
+        hud.intro = intro;
+        hud.results = if self.state == RunState::Over && self.over_ticks > RETRY_LOCK / 2 { self.results.clone() } else { None };
+    }
+
+    /// The autopilot (`JUMPMAN_RUN_AUTO`): keep to the open lane, jump at edges and hurdles.
+    fn autopilot(&mut self, host: &Host, c: &mut ControllerSnapshot) {
+        let m = &host.sim.mario;
+        let (x, y, z) = (m.pos[0], m.pos[1], m.pos[2]);
+        let blocks: Vec<&Block> = self.built.values().flat_map(|b| b.segment.blocks.iter()).collect();
+        let mut lane = 0.0;
+        if let Some(b) = blocks.iter().find(|b| matches!(b.kind, BlockKind::Bridge) && b.x0 - 1500.0 < x && x < b.x1) {
+            lane = b.z;
+        }
+        for b in blocks.iter().filter(|b| matches!(b.kind, BlockKind::Pillar) && b.x0 - 900.0 < x && x < b.x1 + 100.0) {
+            lane = if b.z >= 0.0 { b.z - b.width / 2.0 - 170.0 } else { b.z + b.width / 2.0 + 170.0 };
+        }
+        if let Some(b) = blocks.iter().find(|b| matches!(b.kind, BlockKind::Floor) && b.x0 <= x + 200.0 && x <= b.x1 && b.width < 800.0) {
+            lane = b.z;
+        }
+        c.stick_x = ((lane - z) / 260.0).clamp(-1.0, 1.0) * 64.0;
+        let dying = self.auto_die.is_some_and(|d| self.run_ticks as f64 / 30.0 > d);
+        if dying {
+            // Off the side of the track: the run ends on the results card.
+            c.stick_x = 64.0;
+            return;
+        }
+        let ahead = (m.forward_vel * speed_at(self.distance) * 2.2).max(70.0);
+        let probe = m.world.find_floor(x + ahead, y + 700.0, z);
+        let grounded = m.action & ACT_FLAG_AIR == 0;
+        let edge = probe.surface.is_none() || probe.height < y - 300.0 || probe.height > y + 60.0;
+        if grounded && m.forward_vel > 1.0 && edge && !dying && self.auto_hold == 0 {
+            let next = blocks.iter().filter(|b| matches!(b.kind, BlockKind::Floor | BlockKind::Bridge) && b.x0 > x + 20.0).min_by(|a, b| a.x0.total_cmp(&b.x0));
+            self.auto_hold = if next.is_some_and(|b| b.x1 - x < 950.0 * speed_at(self.distance)) { 3 } else { 14 };
+            c.button_pressed |= A_BUTTON;
+        }
+        if self.auto_hold > 0 {
+            self.auto_hold -= 1;
+            c.button_down |= A_BUTTON;
+        }
+    }
+
+    /// The run is carried `speed - 1` times further than Mario's own step, along his heading; walls still stop him.
+    fn carry(&mut self, host: &mut Host) {
+        if let Some(d) = carry_offset(&host.sim.mario, speed_at(self.distance)) {
+            host.shift_mario(d);
+        }
     }
 
     /// Clipping a pillar nudges Mario around it instead of stopping the run dead.
@@ -512,13 +771,14 @@ impl EndlessRunnerExperiment {
             return;
         }
         if kind == BlockKind::Hurdle {
-            // Stuck at a hurdle: scramble over it (slower than jumping it cleanly).
+            // Stuck at a hurdle: scramble over it (slower than jumping it cleanly, and it breaks the coin chain).
             self.blocked += 1;
             if self.blocked >= 10 && m.action & ACT_FLAG_AIR == 0 {
                 self.blocked = 0;
                 m.set_action(ACT_JUMP, 0.0);
                 m.vel[1] = 46.0;
                 m.forward_vel = 18.0;
+                self.knocked(host);
             }
             return;
         }
@@ -554,6 +814,7 @@ impl EndlessRunnerExperiment {
         }
         if hit {
             self.hits += 1;
+            self.knocked(host);
         }
     }
 
@@ -564,34 +825,78 @@ impl EndlessRunnerExperiment {
         let passing = self.best > 0.0 && !self.passed_best && self.distance > self.best;
         if hundreds > self.milestone {
             self.milestone = hundreds;
-            if !passing {
-                host.toast(&format!("{} M", hundreds * 100), 1.1);
+            if !passing && hundreds % 5 == 0 {
+                self.show_banner(&format!("{} M!", hundreds * 100), 1.2);
             }
             host.fx("coin", [pos[0], pos[1] + 160.0, pos[2]]);
         }
         if passing {
             self.passed_best = true;
-            host.toast(if self.ghost_frames.is_empty() { "PAST YOUR BEST" } else { "GHOST BEATEN - PAST YOUR BEST" }, 2.0);
+            self.show_banner(if self.ghost_frames.is_empty() { "PAST YOUR BEST!" } else { "GHOST BEATEN!" }, 2.0);
             host.fx("star_sound", pos);
         }
     }
 
     fn game_over(&mut self, host: &mut Host) {
         self.state = RunState::Over;
-        let (score, record) = score_run(self.distance, self.best);
+        let (metres, record) = score_run(self.distance, self.best);
         self.over_ticks = 0;
+        let previous_best = self.best;
         if record {
-            self.best = score;
-            store::set(&self.best_key(), serde_json::json!(score));
-            // The best daily run becomes the ghost for today's track.
-            if self.mode == Mode::Daily {
+            self.best = metres;
+            // The best daily run becomes the ghost for today's track (the autopilot's runs are never saved).
+            if !self.auto {
+                store::set(&self.best_key(), serde_json::json!(metres));
+            }
+            if self.mode == Mode::Daily && !self.auto {
                 store::set(&format!("{GHOST_KEY}.{}", self.seed), serde_json::json!(self.recording));
             }
         }
-        let head = if record { "NEW RECORD!" } else { "YOU FELL" };
-        let again = host.prompt("SPACE to run again", "tap A or RUN AGAIN", "A to run again");
-        host.status(format!("{head}  {score} m   {} coins   best {} m   -   {again}", self.coins, self.best));
-        host.toast(head, 2.0);
+        let progress = self.progress();
+        let score = progress.score;
+        let score_record = score > self.best_score;
+        if score_record {
+            self.best_score = score;
+            if !self.auto {
+                store::set(&self.score_key(), serde_json::json!(score));
+            }
+        }
+        let goals = self.mission_goals();
+        let mut unlocks = vec![];
+        if self.book.advance() {
+            if !self.auto {
+                store::set(MISSION_KEY, self.book.to_json());
+            }
+            unlocks.push(format!("MISSION SET {} - NEW GOALS NEXT RUN", self.book.level + 1));
+        }
+        let theme = THEMES[self.theme.max(0) as usize].0;
+        self.results = Some(Results {
+            kicker: "ENDLESS RUN".into(),
+            title: if record { "WHAT A RUN!".into() } else { "YOU FELL!".into() },
+            title_color: Some(if record { GOLD } else { RED_HI }),
+            big: format!("{metres} m"),
+            big_label: format!("REACHED {}", theme.to_uppercase()),
+            record: record || score_record,
+            medal: None,
+            rows: vec![
+                ResultRow::new("Score", score.to_string(), if score_record { GOLD } else { Color::WHITE }),
+                ResultRow::new("Coins", format!("{}  (best chain x{})", self.coins, self.chain.best_mult.max(1)), GOLD_HI),
+                ResultRow::new("Longest clean run", format!("{} m", progress.clean_metres.floor()), Color::WHITE),
+                ResultRow::new(if record { "Best distance (new!)" } else { "Best distance" }, if record && previous_best > 0.0 { format!("{} m  (was {})", self.best, previous_best) } else { format!("{} m", self.best) }, if record { GOLD } else { GOLD_HI }),
+            ],
+            goals_head: "MISSIONS".into(),
+            goals,
+            unlocks,
+            buttons: vec![CardButton::new("RUN AGAIN", KeyCode::Space, ButtonKind::Gold), CardButton::new(if self.mode == Mode::Daily { "RANDOM TRACK" } else { "DAILY TRACK" }, KeyCode::KeyM, ButtonKind::Blue)],
+        });
+        host.fx(if record { "star_sound" } else { "bonk" }, host.sim.mario.pos);
+    }
+}
+
+impl EndlessRunnerExperiment {
+    fn close_intro(&mut self) {
+        self.intro = false;
+        self.ticks = 0;
     }
 }
 
@@ -604,14 +909,12 @@ impl Experiment for EndlessRunnerExperiment {
     }
 
     fn enter(&mut self, host: &mut Host) {
-        host.card(
-            "03",
-            "Endless Run",
-            "Mario never stops running. Steer, jump the gaps and hurdles, dodge the pillars. One fall ends the run.",
-            &[("A / D", "steer"), ("Space / A", "jump (hold for height)"), ("Ctrl/K + Space", "long jump"), ("Space / A after a fall", "run again"), ("M", "daily / random track"), ("X", "leave")],
-        );
+        host.hud.clear();
+        self.intro = true;
         host.set_clear(Color::srgb(SKY[0][0], SKY[0][1], SKY[0][2]));
-        host.cam.fog = Some((Color::srgb(FOG[0].0[0], FOG[0].0[1], FOG[0].0[2]), FOG[0].1 as f64, 26000.0));
+        let (c, start, end) = THEME_FOG[0];
+        host.cam.fog = Some((Color::srgb(c[0], c[1], c[2]), start, end));
+        self.world = Some(RunWorld::spawn(host));
         if let Some(meta) = init_clips(host) {
             let spawn = host.sim.course.spawn.clone();
             let mut ghost = CrowdMario::new(host.course_world(), spawn, Some(meta.as_slice()));
@@ -631,6 +934,8 @@ impl Experiment for EndlessRunnerExperiment {
         host.cam.pose = None;
         host.cam.fog = None;
         self.ghost = None;
+        self.world = None;
+        host.hud.clear();
     }
 
     fn keydown(&mut self, host: &mut Host, key: KeyCode) -> bool {
@@ -638,6 +943,10 @@ impl Experiment for EndlessRunnerExperiment {
             self.mode = if self.mode == Mode::Daily { Mode::Random } else { Mode::Daily };
             self.seed = if self.mode == Mode::Daily { daily_seed() } else { 1.0 + (jumpman_sim::math::random() * 99999.0).floor() };
             self.start_run(host);
+            return true;
+        }
+        if self.intro && matches!(key, KeyCode::Space | KeyCode::Enter) {
+            self.close_intro();
             return true;
         }
         if self.state == RunState::Over && matches!(key, KeyCode::Space | KeyCode::Enter | KeyCode::KeyR) {
@@ -651,6 +960,14 @@ impl Experiment for EndlessRunnerExperiment {
     }
 
     fn before_step(&mut self, host: &mut Host, controller: &ControllerSnapshot) -> StepOverride {
+        // Intro card: A (touch / gamepad) starts; the autopilot starts after a beat.
+        if self.intro {
+            self.intro_t += 1.0 / 30.0;
+            if controller.button_pressed & A_BUTTON != 0 || (self.auto && self.intro_t > 2.0) {
+                self.close_intro();
+            }
+            return StepOverride { controller: Some(ControllerSnapshot::default()), camera_yaw: Some(0xc000) };
+        }
         // Result screen: the A button (touch / gamepad have no Space key) starts the next run.
         if self.state == RunState::Over {
             self.over_ticks += 1;
@@ -665,6 +982,11 @@ impl Experiment for EndlessRunnerExperiment {
             return StepOverride { controller: Some(ControllerSnapshot::default()), camera_yaw: Some(0xc000) };
         }
         // Always full speed ahead (+X); the player only steers and uses buttons.
+        let mut controller = controller.clone();
+        if self.auto {
+            controller = ControllerSnapshot::default();
+            self.autopilot(host, &mut controller);
+        }
         let steer = (controller.stick_x / 64.0).clamp(-1.0, 1.0) * 0.55;
         let x = steer * 64.0;
         let y = (64.0f64 * 64.0 - x * x).max(0.0).sqrt();
@@ -680,10 +1002,16 @@ impl Experiment for EndlessRunnerExperiment {
         if self.track.is_none() {
             return;
         }
+        if self.intro {
+            self.ticks = 0;
+            return;
+        }
         self.ticks += 1;
         if self.state == RunState::Ready && self.ticks >= countdown_for(self.runs) {
             self.state = RunState::Running;
-            host.toast("GO!", 0.9);
+            host.fx("star_sound", host.sim.mario.pos);
+        } else if self.state == RunState::Ready && self.runs <= 1 && self.ticks % 15 == 0 {
+            host.fx("bonk", host.sim.mario.pos);
         }
         if self.state == RunState::Over {
             return;
@@ -691,6 +1019,7 @@ impl Experiment for EndlessRunnerExperiment {
         if self.state == RunState::Running {
             self.run_ticks += 1;
             self.recording.push(record_frame(&host.sim.mario));
+            self.carry(host);
             self.glance_off_pillars(host);
             self.step_hazards(host);
         }
@@ -724,11 +1053,19 @@ impl Experiment for EndlessRunnerExperiment {
         if taken > 0 {
             self.coins += taken;
             host.add_coins(taken);
+            for _ in 0..taken {
+                if self.chain.collect() {
+                    let m = self.chain.mult();
+                    self.show_banner(&format!("x{m}!"), 0.9);
+                    host.fx(if m >= 4 { "star_sound" } else { "coin_bounce" }, pos);
+                }
+            }
         }
+        self.check_missions(host);
         let theme = self.built.values().find(|b| pos[0] >= b.segment.start && pos[0] < b.segment.end).map_or(0, |b| b.segment.theme) as i32;
         if theme != self.theme {
             if self.theme >= 0 {
-                host.toast(&THEMES[theme as usize].0.to_uppercase(), 2.2);
+                self.show_banner(&THEMES[theme as usize].0.to_uppercase(), 2.0);
             }
             self.theme = theme;
         }
@@ -772,8 +1109,12 @@ impl Experiment for EndlessRunnerExperiment {
         let mut palette = *host.palette;
         palette.lerp_to(&crate::fx::sky::SkyPalette::from_hex(a, b, c).with_clouds(0.6), f);
         host.set_sky(palette);
+        let eye = self.cam_pos;
+        if let Some(world) = self.world.as_mut() {
+            world.update(host, eye, t, dt);
+        }
         if let Some((c, _, _)) = host.cam.fog.as_mut() {
-            let target = FOG[t].0;
+            let target = THEME_FOG[t].0;
             let cur = c.to_srgba();
             *c = Color::srgb(cur.red + (target[0] - cur.red) * f, cur.green + (target[1] - cur.green) * f, cur.blue + (target[2] - cur.blue) * f);
         }
@@ -791,15 +1132,7 @@ impl Experiment for EndlessRunnerExperiment {
                 host.commands.entity(coin.entity).insert(Transform::from_translation(to_bevy(coin.pos)).with_rotation(spin));
             }
         }
-        if self.state != RunState::Over {
-            host.status(format!(
-                "{} m   best {} m   {} coins   {}",
-                self.distance.floor(),
-                self.best.max(self.distance).floor(),
-                self.coins,
-                THEMES[t].0
-            ));
-        }
+        self.publish(host);
     }
 
     fn debug(&self) -> String {
@@ -821,6 +1154,22 @@ mod tests {
         // Leap day.
         assert_eq!(daily_seed_from_days(19782), 20240229.0);
     }
+}
+
+/// The track's speed-up: this tick's extra step along Mario's facing (his ground or air speed times `speed - 1`), kept
+/// out of walls. Mario's own physics stays SM64's; the world just slides by faster.
+pub fn carry_offset(m: &jumpman_sim::mario_runtime::MarioRuntime, speed: f64) -> Option<[f64; 3]> {
+    if m.forward_vel <= 0.0 || speed <= 1.0 || m.action & ACT_FLAG_INTANGIBLE != 0 {
+        return None;
+    }
+    let extra = m.forward_vel * (speed - 1.0);
+    let yaw = m.face_angle[1];
+    let (dx, dz) = (jumpman_sim::math::sins(yaw) * extra, jumpman_sim::math::coss(yaw) * extra);
+    let mut q = [m.pos[0] + dx, m.pos[1], m.pos[2] + dz];
+    for off in [30.0, 60.0, 150.0] {
+        m.world.f32_find_wall_collision(&mut q, off, 50.0);
+    }
+    Some([q[0] - m.pos[0], 0.0, q[2] - m.pos[2]])
 }
 
 #[cfg(test)]
@@ -928,6 +1277,11 @@ mod run_tests {
                     bot.max_hold = if next.is_some_and(|b| b.x1 - x < 950.0) { 3 } else { 100 };
                 }
                 bot.step(&mut m, heading, jump);
+                // The game's speed-up, as `carry` applies it.
+                if let Some(d) = carry_offset(&m, speed_at((m.pos[0] - ORIGIN_X) / 100.0)) {
+                    m.pos[0] += d[0];
+                    m.pos[2] += d[2];
+                }
             }
             let near: Vec<String> = segments.iter().flat_map(|s| s.blocks.iter()).filter(|b| (b.x0 - m.pos[0]).abs() < 1500.0 || (b.x1 - m.pos[0]).abs() < 1500.0).map(|b| format!("{:?} x {:.0}..{:.0} z {:.0}±{:.0} top {:.0}", b.kind, b.x0, b.x1, b.z, b.width / 2.0, b.top)).collect();
             let tick = result.unwrap_or_else(|e| panic!("seed {seed}: {e}; at {:?} act {:x} v {}\n{}", m.pos, m.action, m.forward_vel, near.join("\n")));

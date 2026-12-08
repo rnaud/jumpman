@@ -12,7 +12,9 @@
 //!
 //! Chrome: `dock.rs` (clickable dock, title card, menu, mouse state); `clip.rs` (renderer clip
 //! plane); `textures.rs` (SM64 textures). Crowd/God sounds and particles go through `Host::fx`.
+pub mod arcade_hud;
 pub mod body;
+pub mod chase_cam;
 pub mod brawl_ai;
 pub mod characters_support;
 pub mod brawl_arena;
@@ -95,6 +97,8 @@ pub mod kart_surface_rows;
 pub mod kart_race;
 pub mod kart_race_view;
 pub mod race;
+pub mod race_ghost;
+pub mod ghost_look;
 pub mod relic_core;
 pub mod relic;
 pub mod relic_dungeon;
@@ -107,12 +111,15 @@ pub mod records;
 pub mod swarm_icons;
 pub mod mode_icons;
 pub mod runner_gen;
+pub mod runner_meta;
+pub mod run_world;
 pub mod runner;
 pub mod shrink;
 pub mod store;
 pub mod lss;
 pub mod lss_core;
 pub mod lss_view;
+pub mod lss_unlocks;
 pub mod swarm;
 pub mod swarm_core;
 pub mod swarm_flow;
@@ -517,6 +524,8 @@ pub struct Host<'a, 'w, 's> {
     pub halls: &'a mut halls_view::HallsBridge,
     /// Render lists and UI state shared with Gem Clash (Arena Brawl).
     pub brawl: &'a mut brawl_view::BrawlBridge,
+    /// The shared arcade HUD and its intro / results cards (Endless Run, Summit Race).
+    pub hud: &'a mut arcade_hud::ArcadeHud,
     /// The touch overlay is showing (phones / tablets): experiments phrase hints for fingers, not keys.
     pub touch: bool,
     /// A gamepad was the last device used: phrase prompts for buttons, not keys (see [`crate::last_input`]).
@@ -759,6 +768,7 @@ struct XpParams<'w, 's> {
     gate: ResMut<'w, gate_view::GateBridge>,
     halls: ResMut<'w, halls_view::HallsBridge>,
     brawl: ResMut<'w, brawl_view::BrawlBridge>,
+    hud: ResMut<'w, arcade_hud::ArcadeHud>,
     fixed: Res<'w, Time<Fixed>>,
     touch: Res<'w, crate::touch::TouchControls>,
     last: Option<Res<'w, crate::last_input::LastInput>>,
@@ -799,6 +809,7 @@ impl<'w, 's> XpParams<'w, 's> {
             gate: &mut self.gate,
             halls: &mut self.halls,
             brawl: &mut self.brawl,
+            hud: &mut self.hud,
             touch: self.touch.visible,
             pad: self.last.as_ref().is_some_and(|l| l.gamepad()),
             pad_orbit: self.pads.iter().next().map_or(Vec2::ZERO, |p| crate::input::gamepad_stick(p.left_stick()).0 / 64.0),
@@ -818,7 +829,7 @@ pub struct ExperimentsPlugin;
 impl Plugin for ExperimentsPlugin {
     fn build(&self, app: &mut App) {
         let start = std::env::var("JUMPMAN_EXPERIMENT").ok().and_then(|s| ExperimentId::parse(&s));
-        app.add_plugins((crowd::CrowdPlugin, clip::ClipPlugin, swarm_view::SwarmViewPlugin, lss_view::LssViewPlugin, relic_view::RelicViewPlugin, gate_view::GateViewPlugin, deck::DeckPlugin, deck_ui::DeckUiPlugin, halls_view::HallsViewPlugin, brawl_view::BrawlViewPlugin, party::PartyPlugin, kart_race_view::KartRaceUiPlugin, kart_split::KartSplitPlugin, kart_audio::KartAudioPlugin, courier_view::CourierViewPlugin)).init_resource::<CameraOverride>()
+        app.add_plugins((crowd::CrowdPlugin, clip::ClipPlugin, swarm_view::SwarmViewPlugin, lss_view::LssViewPlugin, relic_view::RelicViewPlugin, gate_view::GateViewPlugin, deck::DeckPlugin, deck_ui::DeckUiPlugin, halls_view::HallsViewPlugin, brawl_view::BrawlViewPlugin, party::PartyPlugin, kart_race_view::KartRaceUiPlugin, kart_split::KartSplitPlugin, kart_audio::KartAudioPlugin, courier_view::CourierViewPlugin)).add_plugins(arcade_hud::ArcadeHudPlugin).init_resource::<CameraOverride>()
             .init_resource::<StepControl>()
             .init_resource::<crate::render::drape::DrapeGround>()
             .init_resource::<GatedCharacter>()
@@ -1023,6 +1034,7 @@ fn exit_experiment(slot: &mut ExperimentSlot, p: &mut XpParams) {
     *p.labels = default();
     p.dock.clear();
     p.ui.line.clear();
+    p.hud.clear();
     if let Some(c) = p.shell.saved_clear.take() {
         p.clear.0 = c;
     }
