@@ -179,8 +179,8 @@ impl ExperimentId {
     /// list reads the same everywhere). Taps and swipes only, no stick or button combos.
     pub fn one_finger(self) -> bool {
         use ExperimentId::*;
-        // Cannon Shot (`Cannon`) and Wing Cap Glide (`Glide`) join this list when they merge.
-        matches!(self, Deck | Swarm | Gate | Runner)
+        // Wing Cap Glide (`Glide`) joins this list when it merges.
+        matches!(self, Deck | Swarm | Cannon | Gate | Runner)
     }
 }
 
@@ -198,7 +198,7 @@ mod tests {
     #[test]
     fn the_one_finger_modes_are_the_tap_and_swipe_games() {
         let badged: Vec<ExperimentId> = EXPERIMENT_IDS.iter().copied().filter(|id| id.one_finger()).collect();
-        assert_eq!(badged, vec![ExperimentId::Swarm, ExperimentId::Gate, ExperimentId::Deck, ExperimentId::Runner]);
+        assert_eq!(badged, vec![ExperimentId::Swarm, ExperimentId::Cannon, ExperimentId::Gate, ExperimentId::Deck, ExperimentId::Runner]);
         assert!(badged.iter().all(|id| id.listed()), "every badged mode is in the menus");
         assert!(!ExperimentId::Brawl.one_finger() && !ExperimentId::Kart.one_finger(), "stick-and-button modes get no badge");
         assert!(ONE_FINGER_GLYPH.iter().all(|r| r.len() == 6));
