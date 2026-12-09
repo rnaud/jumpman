@@ -181,7 +181,7 @@ pub struct SkyMaterial {
 /// castle, caves, clock) keep the gradient.
 pub fn skybox_of(course: &str) -> Option<&'static str> {
     Some(match course {
-        "bob" | "castle_grounds" | "castle_courtyard" | "ddd" | "thi" | "ttm" => "water",
+        "bob" | "castle_grounds" | "castle_courtyard" | "ddd" | "thi" | "ttm" | crate::game::courier_city::COURSE_ID => "water",
         "wf" | "rr" | "sa" | "totwc" | "wmotr" => "cloud_floor",
         "jrb" => "clouds",
         "ccm" | "sl" => "ccm",

@@ -31,6 +31,7 @@ pub mod clip;
 pub mod courier;
 pub mod courier_core;
 pub mod courier_view;
+pub mod courier_city_view;
 pub mod crowd;
 pub mod crowd_route;
 pub mod deck;
@@ -1437,7 +1438,9 @@ mod fresh_start_tests {
     fn every_mode_resolves_a_course_to_load() {
         for id in EXPERIMENT_IDS {
             let course = fresh_course(course_for(id), "castle_grounds");
-            assert!(crate::game::courses::info(&course).is_some(), "{}: {course}", id.key());
+            // Kart Courier's town is built in code (`game::courier_city`), not a catalogue course.
+            let built_in = course == crate::game::courier_city::COURSE_ID;
+            assert!(built_in || crate::game::courses::info(&course).is_some(), "{}: {course}", id.key());
         }
     }
 }

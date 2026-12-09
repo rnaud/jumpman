@@ -29,6 +29,15 @@ pub fn texture_path(name: &str) -> Option<&'static str> {
         "cloud" => "extracted/textures/sky/rr_textures.07000.rgba16.png",
         "stoneBrick" => "extracted/textures/grass/wf_textures.08800.rgba16.png",
         "flowers" => "extracted/textures/grass/wf_textures.02000.rgba16.png",
+        // Kart Courier's town (`courier_city_view`).
+        "asphalt" => "extracted/textures/outside/castle_grounds_textures.09000.rgba16.png",
+        "slabs" => "extracted/textures/grass/wf_textures.04000.rgba16.png",
+        "hexPave" => "extracted/textures/outside/castle_grounds_textures.0A000.rgba16.png",
+        "windowBrick" => "extracted/textures/water/jrb_textures.05800.rgba16.png",
+        "redBrick" => "extracted/textures/outside/castle_grounds_textures.06800.rgba16.png",
+        "roofTiles" => "extracted/textures/outside/castle_grounds_textures.07800.rgba16.png",
+        "woodDeck" => "extracted/textures/outside/castle_grounds_textures.0B400.rgba16.png",
+        "whiteStone" => "extracted/textures/outside/castle_grounds_textures.01000.rgba16.png",
         _ => return None,
     })
 }
@@ -63,7 +72,7 @@ pub fn textured(host: &mut Host, name: &str, tint: Color) -> Handle<StandardMate
     host.materials.add(StandardMaterial { base_color: if flat { fallback(name, tint) } else { tint }, base_color_texture: map, perceptual_roughness: 0.85, ..default() })
 }
 
-fn fallback(name: &str, tint: Color) -> Color {
+pub fn fallback(name: &str, tint: Color) -> Color {
     let c = match name {
         "grassTop" => [0.36, 0.66, 0.25],
         "grassEdge" | "dirt" => [0.45, 0.32, 0.2],
@@ -79,6 +88,14 @@ fn fallback(name: &str, tint: Color) -> Color {
         "sand" => [0.86, 0.74, 0.52],
         "stoneBrick" => [0.55, 0.53, 0.5],
         "flowers" => [0.5, 0.7, 0.3],
+        "asphalt" => [0.42, 0.43, 0.47],
+        "slabs" => [0.75, 0.74, 0.72],
+        "hexPave" => [0.8, 0.78, 0.74],
+        "windowBrick" => [0.85, 0.72, 0.6],
+        "redBrick" => [0.7, 0.36, 0.28],
+        "roofTiles" => [0.85, 0.42, 0.2],
+        "woodDeck" => [0.6, 0.42, 0.25],
+        "whiteStone" => [0.9, 0.9, 0.92],
         _ => [0.95, 0.95, 1.0],
     };
     let t = tint.to_srgba();

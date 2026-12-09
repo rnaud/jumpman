@@ -148,6 +148,9 @@ impl LoadedCourse {
         if request.id == "mushroom2d" {
             return Ok(super::mushroom2d::load(request));
         }
+        if request.id == super::courier_city::COURSE_ID {
+            return Ok(super::courier_city::load(request));
+        }
         let data = CourseData::load(root, &request.id, request.area)?;
         let mut course = Self::from_data(data, request)?;
         // Zelda scenes name their arrival points (`kokiri.arrivals`).

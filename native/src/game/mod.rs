@@ -4,6 +4,7 @@
 pub mod course_data;
 pub mod cannons;
 pub mod collider;
+pub mod courier_city;
 pub mod signpost;
 pub mod course_extras;
 pub mod goomba;

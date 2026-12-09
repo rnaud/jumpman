@@ -158,7 +158,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<CourseRequest, Strin
             "link" | "house" => "links_house".to_string(),
             _ => c,
         };
-        if courses::info(&c).is_none() {
+        // Kart Courier's town is built in code and not listed with the courses (the mode relaunches into it).
+        if courses::info(&c).is_none() && c != crate::game::courier_city::COURSE_ID {
             return Err(format!("unknown course '{c}' (try --list)"));
         }
         request.id = c;

@@ -7,9 +7,17 @@
 //! collision, its procedural body, dust, engine note and wall-aware chase camera. This mode holds it
 //! ([`KartAnywhere::hold`]) and steps it itself. Rules live in `courier_core.rs`, the HUD and cards in `courier_view.rs`.
 //!
+//! The default route is Breezeport (`game::courier_city`), a seaside hill town built in code for this mode: passengers
+//! there ask for one of its eleven landmarks by name, cars drive its streets (bumping one costs speed) and people on
+//! the sidewalks scatter. The two SM64 courses stay as bonus routes on the ROUTE button.
+//!
 //! Test hooks: `JUMPMAN_COURIER_AUTO=1` (the shift starts at once and the road-map driver takes the wheel; no record
-//! is saved), `JUMPMAN_COURIER_CLOCK=<secs>` (the starting clock), `JUMPMAN_COURIER_SEED=<n>`.
+//! is saved), `JUMPMAN_COURIER_CLOCK=<secs>` (the starting clock), `JUMPMAN_COURIER_SEED=<n>`,
+//! `JUMPMAN_COURIER_COURSE=<course id>` (the route), `JUMPMAN_COURIER_OVERVIEW=1|2` (a camera over the whole town:
+//! straight down, or a high three-quarter view).
+use super::courier_city_view::CityView;
 use super::courier_core::{AutoDriver, Event, RoadMap, Run, V3, HZ, START_CLOCK};
+use crate::game::courier_city::{self as cc, Traffic};
 use super::courier_view::{coins, Cmd, IntroView, JobView, ResultsView, Screen};
 use super::dock::DockItem;
 use super::{records, Experiment, ExperimentId, Host, StepOverride};
@@ -22,8 +30,12 @@ use jumpman_sim::state::*;
 use std::f64::consts::PI;
 
 /// The courses a shift can run on (the title card's ROUTE button cycles them), with their names.
-pub const COURSES: [(&str, &str); 2] = [("bob", "BOB-OMB BATTLEFIELD"), ("castle_grounds", "CASTLE GROUNDS")];
-const ROUTE_KEY: &str = "jumpman.courier.route";
+pub const COURSES: [(&str, &str); 3] = [(cc::COURSE_ID, cc::NAME), ("bob", "BOB-OMB BATTLEFIELD"), ("castle_grounds", "CASTLE GROUNDS")];
+/// The route picked last (the town became route 0, so the key was renamed: everyone starts in town once).
+const ROUTE_KEY: &str = "jumpman.courier.route2";
+/// The town's distances against the SM64 courses' (trip bands and clock bonuses grow with it) and its starting clock.
+pub const CITY_SCALE: f64 = 4.0;
+pub const CITY_CLOCK: f64 = 90.0;
 
 /// The route picked last (`JUMPMAN_COURIER_COURSE=<course id>` overrides it).
 fn chosen_route() -> usize {
@@ -167,6 +179,10 @@ pub struct KartCourierExperiment {
     best: Option<u32>,
     seed: u64,
     t: f64,
+    /// On the town route: its look, its cars, and the landmarks' road points (for the run's named destinations).
+    city: Option<CityView>,
+    traffic: Option<Traffic>,
+    dests: Vec<u32>,
 }
 
 impl Default for KartCourierExperiment {
@@ -178,17 +194,36 @@ impl Default for KartCourierExperiment {
 impl KartCourierExperiment {
     pub fn new() -> Self {
         let seed = std::env::var("JUMPMAN_COURIER_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(0x5eed_c0de);
-        KartCourierExperiment { route: chosen_route(), phase: Phase::Intro, map: RoadMap::default(), run: Run::new(seed, PASSENGERS.len()), auto: None, ents: Ents::default(), kart: [0.0; 3], yaw: 0.0, speed: 0.0, lost_kart: 0, phase_t: 0.0, leaving: None, arrow_yaw: 0.0, best: None, seed, t: 0.0 }
+        KartCourierExperiment { route: chosen_route(), phase: Phase::Intro, map: RoadMap::default(), run: Run::new(seed, PASSENGERS.len()), auto: None, ents: Ents::default(), kart: [0.0; 3], yaw: 0.0, speed: 0.0, lost_kart: 0, phase_t: 0.0, leaving: None, arrow_yaw: 0.0, best: None, seed, t: 0.0, city: None, traffic: None, dests: vec![] }
     }
 
-    fn start_clock() -> f64 {
-        std::env::var("JUMPMAN_COURIER_CLOCK").ok().and_then(|v| v.parse().ok()).unwrap_or(START_CLOCK)
+    fn in_town(&self) -> bool {
+        COURSES[self.route].0 == cc::COURSE_ID
+    }
+
+    fn start_clock(&self) -> f64 {
+        std::env::var("JUMPMAN_COURIER_CLOCK").ok().and_then(|v| v.parse().ok()).unwrap_or(if self.in_town() { CITY_CLOCK } else { START_CLOCK })
+    }
+
+    /// A fresh run on this route (the town's named destinations and scale).
+    fn new_run(&self) -> Run {
+        let mut run = Run::new(self.seed, PASSENGERS.len());
+        run.clock = self.start_clock();
+        if self.in_town() {
+            run.dests = self.dests.clone();
+            run.scale = CITY_SCALE;
+        }
+        run
+    }
+
+    /// The landmark a passenger asked for (an index into [`Run::dests`], which follows the town's landmark order).
+    fn landmark(&self, dest: Option<usize>) -> Option<&'static cc::Landmark> {
+        dest.filter(|_| self.in_town()).and_then(|k| cc::city().landmarks.get(k))
     }
 
     fn start_run(&mut self, host: &mut Host) {
         self.seed = self.seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-        self.run = Run::new(self.seed, PASSENGERS.len());
-        self.run.clock = Self::start_clock();
+        self.run = self.new_run();
         self.phase = Phase::Run;
         self.phase_t = 0.0;
         self.leaving = None;
@@ -212,8 +247,7 @@ impl KartCourierExperiment {
     fn show_intro(&mut self, host: &mut Host) {
         self.phase = Phase::Intro;
         self.phase_t = 0.0;
-        self.run = Run::new(self.seed, PASSENGERS.len());
-        self.run.clock = Self::start_clock();
+        self.run = self.new_run();
         host.courier.intro = IntroView { best: self.best, controls: controls_text(device(host)), course: COURSES[self.route].1.into() };
         host.courier.screen = Screen::Intro;
     }
@@ -253,9 +287,12 @@ impl KartCourierExperiment {
         let at = self.kart;
         match e {
             Event::Waiting { .. } => {}
-            Event::PickedUp { passenger, limit } => {
+            Event::PickedUp { passenger, limit, dest } => {
                 let p = &PASSENGERS[passenger];
-                host.courier.banner("ALL ABOARD!", &format!("{}: {:.0} seconds to the green beam", p.name, limit), GREEN);
+                match self.landmark(dest) {
+                    Some(l) => host.courier.banner(format!("TO {}!", l.name.to_uppercase()), format!("{}: \"Take me to {}!\"  {:.0} s", p.name, l.spoken(), limit), GREEN),
+                    None => host.courier.banner("ALL ABOARD!", format!("{}: {:.0} seconds to the green beam", p.name, limit), GREEN),
+                }
                 host.shell.cues.push(SfxCue::Effect { kind: "coin", pos: Some(at) });
                 host.particles.burst([at[0], at[1] + 80.0, at[2]], BurstOptions { color: 0xfff1a0, count: 16, speed: 260.0, life: 0.6, gravity: 300.0, size: 18.0, upward: 220.0, spread: 1.0 });
             }
@@ -442,7 +479,8 @@ impl KartCourierExperiment {
             Some(j) if self.phase == Phase::Run => {
                 let p = &PASSENGERS[j.passenger];
                 if j.carrying {
-                    JobView::Riding { name: p.name.into(), color: p.color, frac: (j.left / j.limit.max(1.0)) as f32, left: j.left as f32 }
+                    let dest = self.landmark(j.dest).map_or(String::new(), |l| l.name.to_uppercase());
+                    JobView::Riding { name: p.name.into(), color: p.color, frac: (j.left / j.limit.max(1.0)) as f32, left: j.left as f32, dest }
                 } else {
                     JobView::Waiting { name: p.name.into(), color: p.color }
                 }
@@ -488,6 +526,19 @@ impl Experiment for KartCourierExperiment {
         }
         self.kart = [m[0], m[1], m[2]];
         self.best = records::best(&record_key(self.route)).map(|b| b as u32);
+        if self.in_town() && host.world_name() == cc::COURSE_ID {
+            let city = cc::city();
+            self.dests = town_dests(&self.map);
+            self.city = Some(CityView::spawn(host, city));
+            self.traffic = Some(Traffic::new(city));
+            // A long view over the town in the sea air.
+            host.cam.far_scale = 2.5;
+            host.cam.fog = Some((Color::srgb(0.78, 0.88, 0.98), 14000.0, 42000.0));
+            if std::env::var_os("JUMPMAN_XP_LOG").is_some() {
+                let names: Vec<String> = city.landmarks.iter().zip(&self.dests).map(|(l, d)| format!("{}@{:.0},{:.0}", l.name, self.map.pos(*d)[0], self.map.pos(*d)[2])).collect();
+                eprintln!("courier: town landmarks {}", names.join(" "));
+            }
+        }
         self.spawn_scene(host);
         host.courier.on = true;
         host.courier.banner = (String::new(), String::new(), 0);
@@ -504,6 +555,12 @@ impl Experiment for KartCourierExperiment {
 
     fn exit(&mut self, host: &mut Host) {
         host.kart.release(host.sim);
+        if self.city.take().is_some() {
+            host.cam.far_scale = 1.0;
+            host.cam.fog = None;
+            host.cam.pose = None;
+        }
+        self.traffic = None;
         host.courier.on = false;
         host.courier.screen = Screen::None;
         host.shell.plain_camera = false;
@@ -570,6 +627,21 @@ impl Experiment for KartCourierExperiment {
         self.yaw = ride.yaw() * PI / 32768.0;
         self.speed = ride.speed();
         let (grounded, turbo) = (ride.grounded(), ride.kart.mini_turbo);
+        // Town traffic: the cars drive on; running into one costs most of the kart's speed (no crash, no game over).
+        if let Some(t) = self.traffic.as_mut() {
+            t.step(cc::city(), self.kart, 1.0 / HZ);
+            if let Some(push) = t.bump(self.kart) {
+                if let Some(ride) = host.kart.ride_mut() {
+                    bump_kart(&mut ride.kart, push);
+                }
+                self.speed *= 0.3;
+                host.shell.cues.push(SfxCue::Effect { kind: "bonk", pos: Some(self.kart) });
+                host.particles.burst([self.kart[0], self.kart[1] + 80.0, self.kart[2]], BurstOptions { color: 0xffffff, count: 10, speed: 220.0, life: 0.5, gravity: 200.0, size: 22.0, upward: 120.0, spread: 1.0 });
+                if self.phase == Phase::Run {
+                    host.courier.banner("BUMP!", "Watch the traffic", RED);
+                }
+            }
+        }
         if self.phase == Phase::Run {
             for e in self.run.tick(&self.map, self.kart, grounded, turbo) {
                 self.on_event(host, e);
@@ -593,6 +665,24 @@ impl Experiment for KartCourierExperiment {
         }
         self.draw(host, dt);
         self.update_hud(host);
+        if let (Some(view), Some(traffic)) = (self.city.as_mut(), self.traffic.as_ref()) {
+            let (pos, _) = host.sim.mario_at(host.alpha);
+            view.update(host, cc::city(), traffic, [pos[0], pos[1] - SEAT, pos[2]], dt);
+            // Test hook: a camera over the whole town (1: straight down, 2: a high three-quarter view from the sea).
+            let s = 1.0;
+            let pose = |eye: [f64; 3], look: [f64; 3], up: bevy::math::DVec3, fov: f64| super::CamPose { eye: bevy::math::DVec3::from(eye) * s, look: bevy::math::DVec3::from(look) * s, up, fov, near: 50.0 * s, far: 150000.0 * s };
+            match std::env::var("JUMPMAN_COURIER_OVERVIEW").ok().as_deref() {
+                Some("1") => {
+                    host.cam.pose = Some(pose([-300.0, 27000.0, 1200.0], [-300.0, 0.0, 1200.0], bevy::math::DVec3::NEG_Z, 64.0));
+                    host.cam.fog = Some((Color::srgb(0.78, 0.88, 0.98), 90000.0, 140000.0));
+                }
+                Some("2") => {
+                    host.cam.pose = Some(pose([-2000.0, 16000.0, 30000.0], [-500.0, 600.0, -1500.0], bevy::math::DVec3::Y, 45.0));
+                    host.cam.fog = Some((Color::srgb(0.78, 0.88, 0.98), 50000.0, 110000.0));
+                }
+                _ => {}
+            }
+        }
     }
 
     fn debug(&self) -> String {
@@ -618,6 +708,19 @@ impl Experiment for KartCourierExperiment {
 
 /// Ticks a second, for tests.
 pub const TICKS: f64 = HZ;
+
+/// The road points of the town's landmarks (their drop-offs), in landmark order.
+pub fn town_dests(map: &RoadMap) -> Vec<u32> {
+    let city = cc::city();
+    city.landmarks.iter().filter_map(|l| map.nearest([l.stop[0], city.floor(l.stop[0], l.stop[1]), l.stop[1]])).collect()
+}
+
+/// A car hit: most of the kart's speed is gone and it is nudged away from the car.
+pub fn bump_kart(k: &mut crate::experiments::kart_physics::Kart, push: [f64; 2]) {
+    k.speed *= 0.3;
+    k.current_speed *= 0.3;
+    k.velocity = [k.velocity[0] * 0.3 + push[0] * 1.2, k.velocity[1], k.velocity[2] * 0.3 + push[1] * 1.2];
+}
 
 #[cfg(test)]
 mod tests {
@@ -659,6 +762,123 @@ mod tests {
         assert!(t.stick_y < 0.0);
         // No input, no throttle (keyboard / pad).
         assert_eq!(kart_controls(&pad(0.0, 0.0, 0, 0), Device::Keys).stick_y, 0.0);
+    }
+
+    /// The town as the game loads it, with no imported data at all (it is built in code).
+    fn town_sim() -> GameSim {
+        let mut sim = GameSim::new(cc::load(CourseRequest::new(cc::COURSE_ID)), &[]);
+        for _ in 0..20 {
+            sim.tick(&ControllerSnapshot::default());
+        }
+        sim
+    }
+
+    #[test]
+    fn the_town_road_map_is_connected_and_reaches_every_landmark() {
+        let sim = town_sim();
+        let t0 = std::time::Instant::now();
+        let map = RoadMap::build(&sim.course.world, sim.mario.pos, CELL, 40_000);
+        let stops = map.nodes.iter().filter(|n| n.stop).count();
+        eprintln!("town road map: {} points, {stops} stops, {:?}", map.len(), t0.elapsed());
+        assert!(map.len() > 6000 && map.len() < 40_000, "{} points", map.len());
+        assert!(stops > 2000);
+        let start = map.nearest(sim.mario.pos).unwrap();
+        let from = map.distances(start);
+        // One piece: the flood reached every point, and every point leads back to the spawn.
+        assert!(from.iter().all(|d| d.is_finite()), "the road map is in pieces");
+        // Every landmark's drop-off is on the map, close to where it should be, and reachable.
+        let city = cc::city();
+        let dests = town_dests(&map);
+        assert_eq!(dests.len(), city.landmarks.len());
+        for (l, d) in city.landmarks.iter().zip(&dests) {
+            let p = map.pos(*d);
+            let off = (p[0] - l.stop[0]).hypot(p[2] - l.stop[1]);
+            assert!(off < 250.0, "{} drop-off {off} from its road point", l.name);
+            assert!(from[*d as usize].is_finite() && from[*d as usize] > 1000.0, "{}", l.name);
+            eprintln!("  {:<18} {:>7.0} from the spawn", l.name, from[*d as usize]);
+        }
+        // The streets are covered: a road point within a cell of every sample down the middle of each avenue and street.
+        let mut missing = vec![];
+        for (x, _) in cc::AVENUES {
+            let mut z = cc::WALL_N + 200.0;
+            while z < 9800.0 {
+                if city.plinth_at(x, z).is_none() && !city.ramps.iter().any(|r| (r.at[0] - x).abs() < 700.0 && (r.at[1] - z).abs() < 700.0) {
+                    let n = map.nearest([x, city.floor(x, z), z]).map(|n| map.pos(n)).unwrap();
+                    if (n[0] - x).hypot(n[2] - z) > CELL * 1.5 {
+                        missing.push((x, z));
+                    }
+                }
+                z += 400.0;
+            }
+        }
+        assert!(missing.is_empty(), "streets without road points: {missing:?}");
+    }
+
+    /// The `JUMPMAN_COURIER_AUTO` loop in town, with the traffic, and no imported data: the road-map driver picks up
+    /// passengers and takes them to the landmarks they ask for.
+    #[test]
+    fn the_auto_driver_delivers_fares_in_town() {
+        let mut sim = town_sim();
+        let map = RoadMap::build(&sim.course.world, sim.mario.pos, CELL, 40_000);
+        let city = cc::city();
+        let mut traffic = Traffic::new(city);
+        let mut ride = Ride::summon(&mut sim).expect("the kart");
+        let mut run = Run::new(11, PASSENGERS.len());
+        run.dests = town_dests(&map);
+        run.scale = CITY_SCALE;
+        run.clock = 500.0;
+        let mut bot = AutoDriver::default();
+        let (mut delivered, mut lost, mut bumps) = (0, 0, 0);
+        let mut picked_at = 0.0;
+        let mut fares = vec![];
+        for tick in 0..(420.0 * TICKS) as u32 {
+            let now = tick as f64 / TICKS;
+            let field = run.field.clone();
+            let (x, y, _) = bot.steer(&map, &field, ride.pos(), ride.yaw() * PI / 32768.0, ride.speed());
+            if matches!(ride.pre_tick(&mut sim, &pad(x, y, 0, 0)), Tick::Ended(_)) {
+                for _ in 0..30 {
+                    sim.tick(&ControllerSnapshot::default());
+                }
+                ride = Ride::summon(&mut sim).expect("back in the kart");
+                continue;
+            }
+            sim.tick(&ControllerSnapshot::default());
+            if std::env::var_os("JUMPMAN_COURIER_TRACE").is_some() && tick % 30 == 0 {
+                let p = ride.pos();
+                eprintln!("  t={now:.0} kart ({:.0},{:.0},{:.0}) speed {:.0} to go {:.0}", p[0], p[1], p[2], ride.speed(), map.nearest(p).and_then(|n| run.field.get(n as usize)).copied().unwrap_or(-1.0));
+            }
+            traffic.step(city, ride.pos(), 1.0 / TICKS);
+            if let Some(push) = traffic.bump(ride.pos()) {
+                bump_kart(&mut ride.kart, push);
+                bumps += 1;
+            }
+            for e in run.tick(&map, ride.pos(), ride.grounded(), ride.kart.mini_turbo) {
+                match e {
+                    Event::PickedUp { limit, dest, .. } => {
+                        picked_at = now;
+                        let name = dest.map_or("?", |k| city.landmarks[k].name);
+                        eprintln!("t={now:.1}s picked up for {name} (limit {limit}s, trip {:.0})", run.job.as_ref().unwrap().dist);
+                        assert!(dest.is_some(), "town passengers name a landmark");
+                    }
+                    Event::Delivered { tip, chain, .. } => {
+                        delivered += 1;
+                        fares.push(now - picked_at);
+                        eprintln!("t={now:.1}s delivered after {:.1}s: tip {tip}, chain {chain}", now - picked_at);
+                    }
+                    Event::Lost { .. } => {
+                        lost += 1;
+                        eprintln!("t={now:.1}s lost a passenger at {:?}", ride.pos());
+                    }
+                    _ => {}
+                }
+            }
+            if delivered >= 6 {
+                break;
+            }
+        }
+        eprintln!("delivered {delivered}, lost {lost}, bumps {bumps}, fares {fares:.1?}, score {}", run.score);
+        assert!(delivered >= 4, "only {delivered} deliveries (lost {lost})");
+        assert!(lost <= 1);
     }
 
     fn assets() -> Option<std::path::PathBuf> {

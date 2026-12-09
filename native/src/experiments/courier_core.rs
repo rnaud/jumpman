@@ -311,7 +311,8 @@ pub fn air_style(ticks: u32) -> u32 {
 pub enum Event {
     /// A new passenger waits at a stop.
     Waiting { passenger: usize },
-    PickedUp { passenger: usize, limit: f64 },
+    /// `dest`: the landmark (index into [`Run::dests`]) the passenger asked for, on a route that has them.
+    PickedUp { passenger: usize, limit: f64, dest: Option<usize> },
     Delivered { passenger: usize, tip: u32, chain: u32, bonus: f64, time_left: f64 },
     /// The passenger's time ran out: they got out, the chain is gone.
     Lost { passenger: usize },
@@ -334,6 +335,8 @@ pub struct Job {
     pub left: f64,
     pub carrying: bool,
     pub style: u32,
+    /// The landmark asked for (index into [`Run::dests`]).
+    pub dest: Option<usize>,
 }
 
 /// Small deterministic random numbers (seeded per run).
@@ -384,6 +387,10 @@ pub struct Run {
     pub stats: Stats,
     /// Distance field toward the current target (pick-up or drop-off) over the map.
     pub field: Vec<f32>,
+    /// Named destinations (road points of the route's landmarks): when there are any, passengers ask for one of them.
+    pub dests: Vec<u32>,
+    /// Distance scale of the route: trip bands and clock bonuses grow with it (1 on the SM64 courses).
+    pub scale: f64,
     passengers: usize,
     rng: Rng,
     air: u32,
@@ -392,7 +399,7 @@ pub struct Run {
 
 impl Run {
     pub fn new(seed: u64, passengers: usize) -> Run {
-        Run { clock: START_CLOCK, score: 0, chain: 0, job: None, over: false, stats: Stats::default(), field: vec![], passengers: passengers.max(1), rng: Rng::new(seed), air: 0, was_turbo: false }
+        Run { clock: START_CLOCK, score: 0, chain: 0, job: None, over: false, stats: Stats::default(), field: vec![], dests: vec![], scale: 1.0, passengers: passengers.max(1), rng: Rng::new(seed), air: 0, was_turbo: false }
     }
 
     pub fn level(&self) -> u32 {
@@ -414,13 +421,29 @@ impl Run {
         stops.into_iter().min_by(|a, b| (field[*a as usize] as f64 - mid).abs().total_cmp(&(field[*b as usize] as f64 - mid).abs()))
     }
 
+    fn scaled(&self, band: (f64, f64)) -> (f64, f64) {
+        (band.0 * self.scale, band.1 * self.scale)
+    }
+
+    /// A named destination whose path distance from the pick-up falls in `band` (else the one closest to it), never
+    /// one right beside the pick-up.
+    fn pick_dest(&mut self, from: &[f32], band: (f64, f64)) -> Option<usize> {
+        let ok: Vec<usize> = (0..self.dests.len()).filter(|&k| from.get(self.dests[k] as usize).is_some_and(|d| d.is_finite() && *d as f64 > 1500.0)).collect();
+        let inside: Vec<usize> = ok.iter().copied().filter(|&k| (band.0..=band.1).contains(&(from[self.dests[k] as usize] as f64))).collect();
+        if !inside.is_empty() {
+            return Some(inside[self.rng.below(inside.len())]);
+        }
+        let mid = (band.0 + band.1) / 2.0;
+        ok.into_iter().min_by(|a, b| (from[self.dests[*a] as usize] as f64 - mid).abs().total_cmp(&(from[self.dests[*b] as usize] as f64 - mid).abs()))
+    }
+
     /// A new passenger waits somewhere near the kart.
     pub fn new_passenger(&mut self, map: &RoadMap, kart: V3) -> Option<Event> {
         let at = map.nearest(kart)?;
         let field = map.distances(at);
-        let pickup = self.pick_stop(map, &field, pickup_band(self.level()), Some(at))?;
+        let pickup = self.pick_stop(map, &field, self.scaled(pickup_band(self.level())), Some(at))?;
         let passenger = self.rng.below(self.passengers);
-        self.job = Some(Job { passenger, pickup, drop: pickup, dist: 0.0, limit: 0.0, left: 0.0, carrying: false, style: 0 });
+        self.job = Some(Job { passenger, pickup, drop: pickup, dist: 0.0, limit: 0.0, left: 0.0, carrying: false, style: 0, dest: None });
         self.field = map.distances(pickup);
         Some(Event::Waiting { passenger })
     }
@@ -480,12 +503,18 @@ impl Run {
                 let from = map.distances(job.pickup);
                 let pickup = job.pickup;
                 let passenger = job.passenger;
-                if let Some(drop) = self.pick_stop(map, &from, drop_band(level), Some(pickup)) {
+                let band = self.scaled(drop_band(level));
+                let dest = if self.dests.is_empty() { None } else { self.pick_dest(&from, band) };
+                let drop = match dest {
+                    Some(k) => Some(self.dests[k]),
+                    None => self.pick_stop(map, &from, band, Some(pickup)),
+                };
+                if let Some(drop) = drop {
                     let dist = from[drop as usize] as f64;
                     let limit = passenger_time(dist, level);
-                    self.job = Some(Job { passenger, pickup, drop, dist, limit, left: limit, carrying: true, style: 0 });
+                    self.job = Some(Job { passenger, pickup, drop, dist, limit, left: limit, carrying: true, style: 0, dest });
                     self.field = map.distances(drop);
-                    out.push(Event::PickedUp { passenger, limit });
+                    out.push(Event::PickedUp { passenger, limit, dest });
                 }
             }
         } else {
@@ -493,7 +522,8 @@ impl Run {
             if near(job.drop, DROP_RADIUS) {
                 let (passenger, left, limit) = (job.passenger, job.left.max(0.0), job.limit);
                 let pay = tip(job.dist, left, limit, self.chain, job.style);
-                let bonus = clock_bonus(level, left);
+                // A long route's trips take longer: the clock gives back more, though not in full proportion.
+                let bonus = clock_bonus(level, left) * (1.0 + self.scale) / 2.0;
                 self.chain += 1;
                 self.score += pay;
                 self.clock = (self.clock + bonus).min(MAX_CLOCK);

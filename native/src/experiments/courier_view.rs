@@ -33,8 +33,9 @@ pub enum JobView {
     None,
     /// A passenger waits: their name and colour.
     Waiting { name: String, color: [f32; 3] },
-    /// A passenger rides: time left over their limit (0..1) and seconds left.
-    Riding { name: String, color: [f32; 3], frac: f32, left: f32 },
+    /// A passenger rides: time left over their limit (0..1), seconds left, and the landmark they asked for (empty on a
+    /// route without named places).
+    Riding { name: String, color: [f32; 3], frac: f32, left: f32, dest: String },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -383,11 +384,13 @@ fn update_hud(
             },
             HudText::Status => set_text(
                 &mut text,
-                match &h.job {
-                    JobView::Waiting { .. } => "WAITING - FOLLOW THE ARROW",
-                    JobView::Riding { frac, .. } if *frac < 0.25 => "HURRY UP!",
-                    JobView::Riding { .. } => "TAKE ME TO THE GREEN BEAM",
-                    JobView::None => "",
+                &match &h.job {
+                    JobView::Waiting { .. } => "WAITING - FOLLOW THE ARROW".to_string(),
+                    JobView::Riding { frac, dest, .. } if *frac < 0.25 && !dest.is_empty() => format!("HURRY! TO {dest}"),
+                    JobView::Riding { frac, .. } if *frac < 0.25 => "HURRY UP!".to_string(),
+                    JobView::Riding { dest, .. } if !dest.is_empty() => format!("TAKE ME TO {dest}"),
+                    JobView::Riding { .. } => "TAKE ME TO THE GREEN BEAM".to_string(),
+                    JobView::None => String::new(),
                 },
             ),
             HudText::Banner => {
