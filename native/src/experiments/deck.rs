@@ -93,6 +93,32 @@ const HERO_YAW: f64 = 0x4000 as f64;
 /// Model scale factor for foes (their glb units are SM64 units).
 const FOE_K: f32 = 1.7;
 
+#[cfg(test)]
+mod framing_tests {
+    use super::*;
+
+    /// Every foe of a three-foe fight (plus the extras) and the hero sit inside the fight camera's view, on a wide
+    /// screen, a phone held sideways and a 4:3 tablet.
+    #[test]
+    fn the_fight_camera_keeps_every_foe_on_screen() {
+        let st = stage();
+        let kinds = [EnemyKind::Scuttler, EnemyKind::Grabber, EnemyKind::Bulwark];
+        for n in [1usize, 2, 3, 5] {
+            let foes: Vec<_> = (0..n).map(|i| (foe_slot_at(st, i, n.min(3)), kinds[i % 3])).collect();
+            for aspect in [1.6, 2.16, 1.33] {
+                let (cx, dist) = combat_framing(st, &foes, aspect);
+                let tan_h = 18f64.to_radians().tan() * aspect;
+                let mut pts: Vec<(f64, f64)> = foes.iter().map(|(h, k)| (h[0] - st[0], h[2] - st[2] + foe_body_radius(*k))).collect();
+                pts.push((hero_home_at(st, true)[0] - st[0], 0.0));
+                for (x, z) in pts {
+                    let range = dist - z;
+                    assert!(((x - cx) / range).abs() < tan_h, "n={n} aspect={aspect}: x={x} off screen (cx={cx}, dist={dist})");
+                }
+            }
+        }
+    }
+}
+
 fn at(p: [f64; 3], dx: f64, dy: f64, dz: f64) -> [f64; 3] {
     [p[0] + dx, p[1] + dy, p[2] + dz]
 }
@@ -1855,15 +1881,39 @@ fn update_props(
 // Camera, ambience, projection
 // ---------------------------------------------------------------------------------------------
 
-fn camera_and_ambience(g: Res<DeckGame>, mut shell: ResMut<super::Shell>, mut cam: ResMut<super::CameraOverride>, mut palette: ResMut<crate::fx::sky::SkyPalette>, mut clear: ResMut<ClearColor>, mut state: Local<Option<(Vec3, Vec3)>>, time: Res<Time>) {
+/// The fight camera's centre (stage x) and distance (stage z): the hero and every foe fit across the screen, whatever its
+/// shape, with room left for the HUD at the sides; never closer than the original framing. A fixed spot used to cut the
+/// third foe off at the right edge (and more on narrow screens).
+pub fn combat_framing(stage: [f64; 3], foes: &[([f64; 3], EnemyKind)], aspect: f64) -> (f64, f64) {
+    let hero = hero_home_at(stage, true);
+    let (mut lo, mut hi, mut near) = (hero[0] - stage[0] - 90.0, hero[0] - stage[0] + 90.0, 0.0f64);
+    for &(home, kind) in foes {
+        let r = foe_body_radius(kind) + 30.0;
+        lo = lo.min(home[0] - stage[0] - r);
+        hi = hi.max(home[0] - stage[0] + r);
+        near = near.max(home[2] - stage[2] + r);
+    }
+    let cx = (lo + hi) * 0.5;
+    // Only about 80% of the width is clear of the side panels.
+    let half = (hi - lo) * 0.5 / 0.8;
+    let tan_h = (18f64.to_radians().tan() * aspect.max(0.5)).max(0.1);
+    // The slant (the eye sits 0.36 of the distance up) adds about 6% to the eye's range to the stage line.
+    let dist = (half / tan_h / 1.06 + near).max(1500.0);
+    (cx, dist)
+}
+
+fn camera_and_ambience(g: Res<DeckGame>, mut shell: ResMut<super::Shell>, mut cam: ResMut<super::CameraOverride>, mut palette: ResMut<crate::fx::sky::SkyPalette>, mut clear: ResMut<ClearColor>, mut state: Local<Option<(Vec3, Vec3)>>, time: Res<Time>, windows: Query<&Window, With<bevy::window::PrimaryWindow>>) {
     let combat = g.run.screen == Screen::Combat;
+    let aspect = windows.iter().next().map_or(1.6, |w| (w.width() / w.height().max(1.0)) as f64);
     let show_hero = g.run.screen != Screen::Map;
     if shell.player_visible != show_hero {
         shell.player_visible = show_hero;
     }
     // Eye / look targets in Bevy units.
     let (eye_t, look_t) = if combat {
-        (to_bevy(at(stage(), 150.0, 560.0, 1500.0)), to_bevy(at(stage(), 150.0, 20.0, 0.0)))
+        let foes: Vec<([f64; 3], EnemyKind)> = g.foes3d.iter().filter(|f| f.died.is_none_or(|d| g.t - d < 0.6)).map(|f| (f.home, f.kind)).collect();
+        let (cx, dist) = combat_framing(stage(), &foes, aspect);
+        (to_bevy(at(stage(), cx, 20.0 + dist * 0.36, dist)), to_bevy(at(stage(), cx, 20.0, 0.0)))
     } else {
         match g.run.screen {
             Screen::Map | Screen::Won | Screen::Lost | Screen::ActClear => (to_bevy(at(stage(), -80.0, 330.0, 1250.0)), to_bevy(at(stage(), -90.0, 150.0, 0.0))),

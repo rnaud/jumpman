@@ -76,7 +76,7 @@ pub enum Device {
 
 /// The player's controller turned into the kart ride's own convention (stick up throttles, Z or stick down brakes,
 /// A hops and drifts). Keyboard: W / up gas (or B), S / down or Z brake, Space hops. Gamepad: A gas, B brake, R1 / Z
-/// hops. Touch: the kart drives itself; the stick steers, A hops, B or Z (or the stick pulled back) brakes.
+/// hops. Touch: hold GAS (A) or push the stick up to drive, BRAKE (B) or the stick pulled back brakes, HOP (Z) hops.
 pub fn kart_controls(c: &ControllerSnapshot, device: Device) -> ControllerSnapshot {
     let down = |b: u32| c.button_down & b != 0;
     let pressed = |b: u32| c.button_pressed & b != 0;
@@ -84,8 +84,8 @@ pub fn kart_controls(c: &ControllerSnapshot, device: Device) -> ControllerSnapsh
         Device::Keys => (c.stick_y > 16.0 || down(B_BUTTON), c.stick_y < -16.0 || down(Z_TRIG), down(A_BUTTON), pressed(A_BUTTON)),
         Device::Pad => (c.stick_y > 16.0 || down(A_BUTTON), c.stick_y < -16.0 || down(B_BUTTON), down(Z_TRIG), pressed(Z_TRIG)),
         Device::Touch => {
-            let brake = c.stick_y < -40.0 || down(B_BUTTON) || down(Z_TRIG);
-            (!brake, brake, down(A_BUTTON), pressed(A_BUTTON))
+            let brake = c.stick_y < -40.0 || down(B_BUTTON);
+            (!brake && (down(A_BUTTON) || c.stick_y > 40.0), brake, down(Z_TRIG), pressed(Z_TRIG))
         }
     };
     let stick_y = if brake { c.stick_y.min(-40.0) } else if gas { 64.0 } else { 0.0 };
@@ -116,7 +116,7 @@ fn controls_text(d: Device) -> Vec<String> {
     match d {
         Device::Keys => vec!["W / UP  GAS     S / DOWN  BRAKE     A / D  STEER".into(), "SPACE  HOP - HOLD IT THROUGH A TURN TO DRIFT, LET GO TO BOOST".into()],
         Device::Pad => vec!["A  GAS     B  BRAKE     STICK  STEER".into(), "R1  HOP - HOLD IT THROUGH A TURN TO DRIFT, LET GO TO BOOST".into()],
-        Device::Touch => vec!["THE KART DRIVES ITSELF - STEER WITH THE STICK".into(), "HOP + TURN TO DRIFT, LET GO TO BOOST     BRAKE TO SLOW DOWN".into()],
+        Device::Touch => vec!["HOLD GAS TO DRIVE     BRAKE TO SLOW     STICK  STEER".into(), "HOP + TURN TO DRIFT, LET GO TO BOOST".into()],
     }
 }
 
@@ -124,7 +124,7 @@ fn hint_text(d: Device) -> &'static str {
     match d {
         Device::Keys => "W GAS   S BRAKE   SPACE HOP / DRIFT",
         Device::Pad => "A GAS   B BRAKE   R1 HOP / DRIFT",
-        Device::Touch => "STEER WITH THE STICK - HOP + TURN TO DRIFT",
+        Device::Touch => "HOLD GAS   BRAKE   HOP + TURN TO DRIFT",
     }
 }
 
@@ -491,9 +491,9 @@ impl Experiment for KartCourierExperiment {
         self.spawn_scene(host);
         host.courier.on = true;
         host.courier.banner = (String::new(), String::new(), 0);
-        host.labels.jump = Some("HOP\nDRIFT".into());
+        host.labels.jump = Some("GAS".into());
         host.labels.punch = Some("BRAKE".into());
-        host.labels.crouch = Some("BRAKE".into());
+        host.labels.crouch = Some("HOP\nDRIFT".into());
         if std::env::var_os("JUMPMAN_COURIER_AUTO").is_some() {
             self.auto = Some(AutoDriver::default());
             self.start_run(host);
@@ -646,9 +646,13 @@ mod tests {
         assert!(p.button_down & A_BUTTON != 0 && p.button_pressed & A_BUTTON != 0 && p.stick_y == 64.0);
         let p = kart_controls(&pad(0.0, 30.0, B_BUTTON, 0), Device::Pad);
         assert!(p.stick_y < 0.0 && p.button_down & Z_TRIG != 0, "B brakes even with the stick up");
-        // Touch: the kart drives itself; the stick only steers; BRAKE (B or Z) or the stick pulled back slows it.
-        let t = kart_controls(&pad(-40.0, 0.0, 0, 0), Device::Touch);
+        // Touch: GAS (A) drives, the stick steers; BRAKE (B) or the stick pulled back slows it; HOP is Z.
+        let t = kart_controls(&pad(-40.0, 0.0, A_BUTTON, A_BUTTON), Device::Touch);
         assert_eq!((t.stick_x, t.stick_y), (-40.0, 64.0));
+        assert_eq!(t.button_down & A_BUTTON, 0, "GAS is not a hop");
+        assert_eq!(kart_controls(&pad(-40.0, 0.0, 0, 0), Device::Touch).stick_y, 0.0, "no gas, no throttle");
+        let t = kart_controls(&pad(0.0, 0.0, Z_TRIG | A_BUTTON, Z_TRIG), Device::Touch);
+        assert!(t.button_pressed & A_BUTTON != 0 && t.stick_y == 64.0, "HOP while holding GAS");
         let t = kart_controls(&pad(0.0, 20.0, B_BUTTON, 0), Device::Touch);
         assert!(t.stick_y < 0.0);
         let t = kart_controls(&pad(0.0, -60.0, 0, 0), Device::Touch);
