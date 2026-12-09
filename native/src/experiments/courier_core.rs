@@ -90,11 +90,28 @@ fn blocked(world: &CollisionWorld, a: V3, b: V3) -> bool {
     false
 }
 
+/// Walls on opposite sides of `p` closer than `room` (a slot too narrow for a kart: between two houses, or a
+/// house and a lamp post).
+fn cramped(world: &CollisionWorld, p: V3, room: f64) -> bool {
+    let mut data = WallData { x: p[0], y: p[1], z: p[2], offset_y: 60.0, radius: room, walls: vec![] };
+    if world.find_wall_collisions(&mut data, false) < 2 {
+        return false;
+    }
+    let tall: Vec<[f64; 2]> = data.walls.iter().filter(|w| w.v1[1].max(w.v2[1]).max(w.v3[1]) > p[1] + 70.0).map(|w| [w.normal[0] as f64, w.normal[2] as f64]).collect();
+    tall.iter().enumerate().any(|(i, a)| tall[i + 1..].iter().any(|b| a[0] * b[0] + a[1] * b[1] < -0.5))
+}
+
 impl RoadMap {
     /// Flood the course's floor from `start` on a grid `cell` apart, keeping at most `max_nodes` points. A step
     /// between neighbours is road when the floor goes on between them (no gap), it is no steeper than a ramp and no
     /// wall stands across it, both ways.
     pub fn build(world: &CollisionWorld, start: V3, cell: f64, max_nodes: usize) -> RoadMap {
+        Self::build_with(world, start, cell, max_nodes, 0.0, &|_| false)
+    }
+
+    /// As `build`, leaving out points squeezed between walls less than `room` away on either side, any under water,
+    /// and any `inside` says are shut in (in a building).
+    pub fn build_with(world: &CollisionWorld, start: V3, cell: f64, max_nodes: usize, room: f64, inside: &dyn Fn(V3) -> bool) -> RoadMap {
         let mut map = RoadMap { cell, ..Default::default() };
         let rise = cell * 0.62;
         let col = |x: f64, z: f64| ((x / cell).round() as i32, (z / cell).round() as i32);
@@ -114,6 +131,11 @@ impl RoadMap {
                     continue;
                 }
                 let Some((h, _, _)) = floor_at(world, x, p[1] + rise + 10.0, z) else { continue };
+                // With room asked for (the town), keep out of the sea altogether: a kart that strays a little off a
+                // line through the shallows ends up in deep water.
+                if room > 0.0 && world.water_level(x, z) > h - 5.0 {
+                    continue;
+                }
                 if (h - p[1]).abs() > rise * if sx != 0 && sz != 0 { 1.41 } else { 1.0 } {
                     continue;
                 }
@@ -129,6 +151,13 @@ impl RoadMap {
                     continue;
                 }
                 if blocked(world, p, q) || blocked(world, q, p) {
+                    continue;
+                }
+                if map.find(nx, nz, h).is_none() && (inside(q) || room > 0.0 && cramped(world, q, room)) {
+                    continue;
+                }
+                // Nor squeeze between two corners on the way.
+                if room > 0.0 && cramped(world, [(p[0] + x) / 2.0, p[1].max(h), (p[2] + z) / 2.0], room * 0.75) {
                     continue;
                 }
                 let j = match map.find(nx, nz, h) {
@@ -563,6 +592,9 @@ impl Run {
 pub struct AutoDriver {
     stuck: u32,
     reverse: u32,
+    /// Where the kart was when it last made headway, and the ticks since (grinding along a wall is no headway).
+    anchor: V3,
+    still: u32,
 }
 
 impl AutoDriver {
@@ -586,6 +618,16 @@ impl AutoDriver {
             self.reverse -= 1;
             return ((diff.signum() * 50.0).clamp(-64.0, 64.0), -60.0, false);
         }
+        if (kart[0] - self.anchor[0]).hypot(kart[2] - self.anchor[2]) > 250.0 {
+            self.anchor = kart;
+            self.still = 0;
+        } else {
+            self.still += 1;
+            if self.still > 75 {
+                self.still = 0;
+                self.reverse = 25;
+            }
+        }
         if speed.abs() < 6.0 {
             self.stuck += 1;
             if self.stuck > 45 {
@@ -601,6 +643,9 @@ impl AutoDriver {
         let close = (g[0] - kart[0]).hypot(g[2] - kart[2]) < 900.0;
         let y = if diff.abs() > 1.6 && speed > 20.0 {
             -30.0
+        } else if goal == at && diff.abs() > 0.5 && speed > 12.0 {
+            // At the doorstep with the stop off to the side: slow right down and turn in (rather than orbit it).
+            -40.0
         } else if diff.abs() > if close { 0.7 } else { 1.2 } && speed > 30.0 {
             0.0
         } else {

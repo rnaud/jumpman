@@ -1,13 +1,17 @@
 //! How Breezeport looks (`game::courier_city` is the layout and collision): chunky low-poly meshes built in code from
-//! the same layout, skinned with SM64 textures from the player's own import (asphalt, paving, windowed brick, roof
-//! tiles, planks...) and flat colours without it; the landmarks; the ambient cars; the pedestrians (SM64 characters
-//! from the import, simple figures without it) who scatter from the kart; the windmill's sails.
+//! the same layout, skinned with SM64 textures from the player's own import (asphalt, cobbles, plaster, glass,
+//! corrugated siding, rock...) and flat colours without it; the landmarks; the ambient cars; the pedestrians (SM64
+//! characters from the import, simple figures without it) who scatter from the kart; the windmill's sails.
+//!
+//! Each district has its own look: cobbled lanes and brick in Old Town, glass and panel towers downtown, siding and
+//! riveted sheds in the harbor, plastered villas with tiled hip roofs up the hill, sand and palms on the beach, rock
+//! for the mountains, the cliffs and the ridge.
 //!
 //! Static geometry is merged per material and per map chunk (a 3 x 3 grid) so the whole town is a few dozen draws that
-//! the camera's frustum culls chunk by chunk; vertex colours tint one textured material for every building.
+//! the camera's frustum culls chunk by chunk; vertex colours tint one textured material for many buildings.
 use super::textures;
 use super::Host;
-use crate::game::courier_city::{self as cc, Block, City, Kind, Roof, Tree, Use, CURB, G, PIER_Y, X0, X1, Z0, Z1};
+use crate::game::courier_city::{self as cc, City, Coast, District, Facade, Kind, Pave, Roof, Tree, ZoneKind, G, PIER_Y, TUNNEL, X0, X1, Z0, Z1};
 use crate::render::{to_bevy, SCALE};
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
@@ -20,23 +24,35 @@ type V3 = [f64; 3];
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Mat {
     Road,
+    Cobble,
     Walk,
+    OldPave,
+    Concrete,
     Plaza,
     Grass,
     Path,
     Sand,
     Seabed,
     Rock,
+    RedRock,
+    Quay,
     Curb,
     WinBrick,
     RedBrick,
     WhiteBrick,
     Sandstone,
     StoneBrick,
+    Plaster,
+    Glass,
+    Panel,
+    Siding,
+    Metal,
+    Planks,
     Roof,
     RoofFlat,
     Wood,
     Flowers,
+    Crate,
     /// Plain lit colour.
     Paint,
     /// Unlit glowing colour (lamps, the lighthouse lantern).
@@ -45,30 +61,44 @@ enum Mat {
     Mark,
 }
 
-const MATS: [Mat; 21] = [Mat::Road, Mat::Walk, Mat::Plaza, Mat::Grass, Mat::Path, Mat::Sand, Mat::Seabed, Mat::Rock, Mat::Curb, Mat::WinBrick, Mat::RedBrick, Mat::WhiteBrick, Mat::Sandstone, Mat::StoneBrick, Mat::Roof, Mat::RoofFlat, Mat::Wood, Mat::Flowers, Mat::Paint, Mat::Glow, Mat::Mark];
+const MATS: [Mat; 33] = [
+    Mat::Road, Mat::Cobble, Mat::Walk, Mat::OldPave, Mat::Concrete, Mat::Plaza, Mat::Grass, Mat::Path, Mat::Sand, Mat::Seabed, Mat::Rock, Mat::RedRock, Mat::Quay, Mat::Curb, Mat::WinBrick, Mat::RedBrick, Mat::WhiteBrick, Mat::Sandstone, Mat::StoneBrick, Mat::Plaster, Mat::Glass, Mat::Panel, Mat::Siding, Mat::Metal, Mat::Planks, Mat::Roof, Mat::RoofFlat, Mat::Wood, Mat::Flowers, Mat::Crate, Mat::Paint, Mat::Glow, Mat::Mark,
+];
 
 impl Mat {
     /// (texture name, world units per repeat across, per repeat up, tint).
     fn look(self) -> (Option<&'static str>, f64, f64, [f32; 3]) {
         match self {
             Mat::Road => (Some("asphalt"), 520.0, 520.0, [0.62, 0.62, 0.68]),
+            Mat::Cobble => (Some("cobbles"), 240.0, 240.0, [0.85, 0.82, 0.78]),
             Mat::Walk => (Some("slabs"), 200.0, 200.0, [1.0, 1.0, 1.0]),
+            Mat::OldPave => (Some("stone"), 260.0, 260.0, [1.0, 0.95, 0.9]),
+            Mat::Concrete => (Some("concrete"), 300.0, 300.0, [0.92, 0.93, 0.95]),
             Mat::Plaza => (Some("hexPave"), 260.0, 260.0, [1.0, 0.97, 0.92]),
             Mat::Grass => (Some("grassTop"), 420.0, 420.0, [1.0, 1.0, 1.0]),
             Mat::Path => (Some("flagstone"), 300.0, 300.0, [1.0, 1.0, 1.0]),
             Mat::Sand => (Some("sand"), 500.0, 500.0, [1.0, 1.0, 1.0]),
             Mat::Seabed => (Some("sand"), 900.0, 900.0, [0.55, 0.65, 0.7]),
-            Mat::Rock => (Some("stone"), 400.0, 400.0, [1.0, 1.0, 1.0]),
+            Mat::Rock => (Some("rock"), 600.0, 600.0, [1.0, 1.0, 1.0]),
+            Mat::RedRock => (Some("redRock"), 600.0, 600.0, [1.0, 1.0, 1.0]),
+            Mat::Quay => (Some("stoneBrick"), 320.0, 320.0, [0.95, 0.92, 0.88]),
             Mat::Curb => (Some("whiteStone"), 160.0, 160.0, [0.9, 0.9, 0.9]),
             Mat::WinBrick => (Some("windowBrick"), 280.0, 300.0, [1.0, 1.0, 1.0]),
             Mat::RedBrick => (Some("redBrick"), 320.0, 320.0, [1.0, 1.0, 1.0]),
             Mat::WhiteBrick => (Some("whiteBrick"), 320.0, 320.0, [1.0, 1.0, 1.0]),
             Mat::Sandstone => (Some("sandstone"), 320.0, 320.0, [1.0, 1.0, 1.0]),
             Mat::StoneBrick => (Some("stoneBrick"), 320.0, 320.0, [1.0, 1.0, 1.0]),
+            Mat::Plaster => (Some("plaster"), 400.0, 400.0, [1.0, 1.0, 1.0]),
+            Mat::Glass => (Some("glassGrid"), 300.0, 300.0, [1.0, 1.0, 1.0]),
+            Mat::Panel => (Some("panelGrid"), 280.0, 300.0, [1.0, 1.0, 1.0]),
+            Mat::Siding => (Some("siding"), 300.0, 300.0, [1.0, 1.0, 1.0]),
+            Mat::Metal => (Some("metalPlate"), 300.0, 300.0, [1.0, 1.0, 1.0]),
+            Mat::Planks => (Some("darkPlanks"), 260.0, 260.0, [1.0, 1.0, 1.0]),
             Mat::Roof => (Some("roofTiles"), 260.0, 260.0, [1.0, 1.0, 1.0]),
             Mat::RoofFlat => (Some("slabs"), 300.0, 300.0, [0.75, 0.75, 0.78]),
             Mat::Wood => (Some("woodDeck"), 260.0, 260.0, [1.0, 1.0, 1.0]),
             Mat::Flowers => (Some("flowers"), 320.0, 320.0, [1.0, 1.0, 1.0]),
+            Mat::Crate => (Some("crate"), 220.0, 220.0, [1.0, 1.0, 1.0]),
             Mat::Paint | Mat::Glow | Mat::Mark => (None, 100.0, 100.0, [1.0, 1.0, 1.0]),
         }
     }
@@ -77,7 +107,16 @@ impl Mat {
     }
     /// Ground-hugging surfaces neither cast shadows nor need to.
     fn flat(self) -> bool {
-        matches!(self, Mat::Road | Mat::Walk | Mat::Plaza | Mat::Grass | Mat::Path | Mat::Sand | Mat::Seabed | Mat::Rock | Mat::Curb | Mat::Flowers | Mat::Mark)
+        matches!(self, Mat::Road | Mat::Cobble | Mat::Walk | Mat::OldPave | Mat::Concrete | Mat::Plaza | Mat::Grass | Mat::Path | Mat::Sand | Mat::Seabed | Mat::Curb | Mat::Flowers | Mat::Mark)
+    }
+    /// Spread over the whole town (merged per map chunk so the camera culls it piece by piece); the rest are few
+    /// enough triangles to be one draw each.
+    fn chunked(self) -> bool {
+        matches!(self, Mat::Road | Mat::Cobble | Mat::Walk | Mat::OldPave | Mat::Concrete | Mat::Grass | Mat::Sand | Mat::Seabed | Mat::Rock | Mat::Paint | Mat::WinBrick | Mat::RedBrick | Mat::StoneBrick | Mat::Plaster | Mat::Roof)
+    }
+    /// Laid on top of other ground (pulled toward the camera so it never flickers into it).
+    fn overlay(self) -> bool {
+        matches!(self, Mat::Road | Mat::Cobble | Mat::Mark)
     }
 }
 
@@ -147,8 +186,8 @@ impl Geo {
         let (_, tu, tv, tint) = mat.look();
         let c = [color[0] * tint[0], color[1] * tint[1], color[2] * tint[2], 1.0];
         let n_cnt = pts.len() as f64;
-        let mid = [pts.iter().map(|p| p[0]).sum::<f64>() / n_cnt, 0.0, pts.iter().map(|p| p[2]).sum::<f64>() / n_cnt];
-        let b = &mut self.parts[mat.index() * CHUNKS * CHUNKS + chunk_of(mid[0], mid[2])];
+        let mid = [pts.iter().map(|p| p[0]).sum::<f64>() / n_cnt, pts.iter().map(|p| p[2]).sum::<f64>() / n_cnt];
+        let b = &mut self.parts[mat.index() * CHUNKS * CHUNKS + if mat.chunked() { chunk_of(mid[0], mid[1]) } else { 0 }];
         let base = b.pos.len() as u32;
         let flat = n[1].abs() > 0.6;
         // Upright faces: u runs along the face's horizontal direction.
@@ -201,6 +240,14 @@ impl Geo {
         }
     }
 
+    /// A box along a segment from `a` to `b` (`w` wide), from `y0` to `y1`.
+    fn bar(&mut self, mat: Mat, a: [f64; 2], b: [f64; 2], w: f64, y0: f64, y1: f64, color: [f32; 3]) {
+        let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+        let l = dx.hypot(dz).max(1e-6);
+        let (nx, nz) = (-dz / l * w / 2.0, dx / l * w / 2.0);
+        self.prism(mat, Some(mat), &[[a[0] + nx, a[1] + nz], [b[0] + nx, b[1] + nz], [b[0] - nx, b[1] - nz], [a[0] - nx, a[1] - nz]], y0, y1, 1.0, color);
+    }
+
     /// A cone (or pyramid) from a ring at `y0` to an apex.
     fn cone(&mut self, mat: Mat, ring: &[[f64; 2]], y0: f64, apex: V3, color: [f32; 3]) {
         for k in 0..ring.len() {
@@ -224,62 +271,65 @@ fn rect_ring(x0: f64, z0: f64, x1: f64, z1: f64) -> Vec<[f64; 2]> {
 
 const WHITE: [f32; 3] = [1.0, 1.0, 1.0];
 
-// ---------------------------------------------------------------------------------------------
-// The static town
-// ---------------------------------------------------------------------------------------------
-
-/// What the ground is at a road-level square.
-fn ground_mat(x: f64, z: f64, h: f64) -> Mat {
-    let inside = x > cc::WALL_W - 300.0 && x < cc::WALL_E + 300.0 && z > cc::WALL_N - 300.0;
-    if z > cc::SHORE {
-        let dx = (x - cc::ISLAND[0]).abs();
-        let r = (x - cc::ISLAND[0]).hypot(z - cc::ISLAND[1]);
-        if r < cc::ISLAND_R + 100.0 {
-            return if r < cc::ISLAND_R - 200.0 { Mat::Grass } else { Mat::Rock };
-        }
-        if dx < 400.0 && z < cc::ISLAND[1] {
-            return Mat::Path;
-        }
-        if dx < 760.0 && z < cc::ISLAND[1] && h > -300.0 {
-            return Mat::Rock;
-        }
-        return if h > cc::SEA_LEVEL - 60.0 { Mat::Sand } else { Mat::Seabed };
-    }
-    if !inside {
-        return Mat::Grass;
-    }
-    Mat::Road
+/// Rough deterministic noise in 0..1 for texture variety.
+fn hash(x: f64, z: f64) -> f64 {
+    ((x * 0.0123 + z * 0.0371).sin() * 43758.5453).fract().abs()
 }
 
-/// What a raised block's surface is at `(x, z)`.
-fn block_mat(b: &Block, x: f64, z: f64) -> Mat {
-    let c = b.rect.center();
-    match b.kind {
-        Use::Buildings | Use::Strip => Mat::Walk,
-        Use::Plaza => Mat::Plaza,
-        Use::Park => {
-            if (x - c[0]).abs() < 400.0 || (z - c[1]).abs() < 400.0 {
-                Mat::Path
-            } else {
-                Mat::Grass
-            }
+// ---------------------------------------------------------------------------------------------
+// The ground
+// ---------------------------------------------------------------------------------------------
+
+/// What the ground is at `(x, z)` (height `h`, upward normal `ny`), and its tint.
+fn ground_mat(city: &City, x: f64, z: f64, h: f64, ny: f64) -> (Mat, [f32; 3]) {
+    let (d, coast) = cc::shore(x, z);
+    let r_island = (x - cc::ISLAND[0]).hypot(z - cc::ISLAND[1]);
+    if r_island < cc::ISLAND_R + 150.0 {
+        return if r_island < cc::ISLAND_R - 250.0 && ny > 0.9 { (Mat::Grass, WHITE) } else { (Mat::Rock, WHITE) };
+    }
+    if z > cc::coast_z(x) - 300.0 && (x - cc::ISLAND[0]).abs() < 900.0 && z < cc::ISLAND[1] && h > cc::SEA_LEVEL - 40.0 {
+        return (if (x - cc::ISLAND[0]).abs() < 650.0 { Mat::Path } else { Mat::Rock }, WHITE);
+    }
+    if h < cc::SEA_LEVEL - 60.0 {
+        return if coast == Coast::Quay && d > -400.0 { (Mat::Quay, [0.8, 0.8, 0.8]) } else { (Mat::Seabed, WHITE) };
+    }
+    if cc::beyond(x, z) > 0.0 || cc::spine(x, z) > 30.0 {
+        // Rock where it is steep, grass where it lies back, snow on the high peaks.
+        if h > 3900.0 {
+            return (Mat::Rock, [1.25, 1.25, 1.3]);
         }
-        Use::Woods => {
-            let track = c[1] + 500.0 * ((x - c[0]) / 900.0).sin();
-            if (z - track).abs() < 300.0 {
-                Mat::Path
-            } else {
-                Mat::Grass
-            }
+        if ny > 0.82 && h < 3200.0 {
+            return (Mat::Grass, [0.7, 0.85, 0.62]);
         }
-        Use::Field => {
-            let k = ((x / 800.0).floor() + (z / 800.0).floor()) as i64;
-            if k.rem_euclid(3) == 0 {
-                Mat::Flowers
-            } else {
-                Mat::Grass
-            }
+        return (if hash(x * 0.3, z * 0.3) > 0.55 { Mat::RedRock } else { Mat::Rock }, WHITE);
+    }
+    if coast == Coast::Quay && d < 260.0 {
+        return (Mat::Quay, WHITE);
+    }
+    if coast == Coast::Cliff && d < 220.0 {
+        return (Mat::Rock, WHITE);
+    }
+    if ny < 0.72 {
+        return (Mat::Rock, WHITE);
+    }
+    for zn in &city.zones {
+        if zn.contains(x, z, 0.0) {
+            return match zn.kind {
+                ZoneKind::Park => (Mat::Grass, WHITE),
+                ZoneKind::Field => (if hash(x, z) > 0.6 { Mat::Flowers } else { Mat::Grass }, WHITE),
+                ZoneKind::Plaza => (Mat::Plaza, WHITE),
+                ZoneKind::Yard => (Mat::Concrete, [0.85, 0.85, 0.85]),
+                ZoneKind::Clear => (Mat::Walk, WHITE),
+            };
         }
+    }
+    match cc::district(x, z) {
+        District::Beach => (Mat::Sand, WHITE),
+        District::OldTown => (Mat::OldPave, WHITE),
+        District::Downtown => (Mat::Walk, WHITE),
+        District::Harbor => (Mat::Concrete, WHITE),
+        District::Hillside | District::Cliffs => (Mat::Grass, [0.92, 1.0, 0.9]),
+        District::Wilds => (Mat::Rock, WHITE),
     }
 }
 
@@ -288,176 +338,355 @@ fn build_ground(g: &mut Geo, city: &City) {
     for j in 0..t.nz - 1 {
         for i in 0..t.nx - 1 {
             let (x, z) = (X0 + i as f64 * G, Z0 + j as f64 * G);
-            let (cx, cz) = (x + G / 2.0, z + G / 2.0);
-            let (lift, mat, tint) = match city.plinth_at(cx, cz) {
-                Some(b) => (CURB, block_mat(b, cx, cz), WHITE),
-                None => {
-                    let m = ground_mat(cx, cz, t.at(cx, cz));
-                    // The hills beyond the walls are a darker green.
-                    let tint = if m == Mat::Grass && city.plinth_at(cx, cz).is_none() && (cx < cc::WALL_W || cx > cc::WALL_E || cz < cc::WALL_N) { [0.72, 0.85, 0.65] } else { WHITE };
-                    (0.0, m, tint)
-                }
-            };
-            let p = |i: usize, j: usize| [X0 + i as f64 * G, t.grid(i, j) + lift, Z0 + j as f64 * G];
+            if !cc::surface_square(x, z) && cc::beyond(x + G / 2.0, z + G / 2.0) <= 900.0 {
+                // The ridge's face where the tunnel goes in (the portal is drawn instead).
+                continue;
+            }
+            let p = |i: usize, j: usize| [X0 + i as f64 * G, t.grid(i, j), Z0 + j as f64 * G];
             let (a, b, c, d) = (p(i, j), p(i + 1, j), p(i + 1, j + 1), p(i, j + 1));
-            g.face(mat, &[a, b, c], [0.0, 1.0, 0.0], tint);
-            g.face(mat, &[a, c, d], [0.0, 1.0, 0.0], tint);
-        }
-    }
-    // Curbs: the raised blocks' edges, square by square.
-    for b in &city.blocks {
-        let r = b.rect;
-        let edges = [([r.x0, r.z0], [r.x1, r.z0], [0.0, 0.0, -1.0]), ([r.x1, r.z0], [r.x1, r.z1], [1.0, 0.0, 0.0]), ([r.x1, r.z1], [r.x0, r.z1], [0.0, 0.0, 1.0]), ([r.x0, r.z1], [r.x0, r.z0], [-1.0, 0.0, 0.0])];
-        for (a, e, n) in edges {
-            let len = (e[0] - a[0]).hypot(e[1] - a[1]);
-            let steps = (len / G).round().max(1.0) as usize;
-            for s in 0..steps {
-                let (f0, f1) = (s as f64 / steps as f64, (s + 1) as f64 / steps as f64);
-                let p0 = [a[0] + (e[0] - a[0]) * f0, a[1] + (e[1] - a[1]) * f0];
-                let p1 = [a[0] + (e[0] - a[0]) * f1, a[1] + (e[1] - a[1]) * f1];
-                let (h0, h1) = (t.at(p0[0], p0[1]), t.at(p1[0], p1[1]));
-                g.face(Mat::Curb, &[[p0[0], h0 - 30.0, p0[1]], [p1[0], h1 - 30.0, p1[1]], [p1[0], h1 + CURB, p1[1]], [p0[0], h0 + CURB, p0[1]]], n, WHITE);
+            for tri in [[a, b, c], [a, c, d]] {
+                let n = norm(cross(sub(tri[1], tri[0]), sub(tri[2], tri[0])));
+                let ny = n[1].abs();
+                let cx = (tri[0][0] + tri[1][0] + tri[2][0]) / 3.0;
+                let cz = (tri[0][2] + tri[1][2] + tri[2][2]) / 3.0;
+                let ch = (tri[0][1] + tri[1][1] + tri[2][1]) / 3.0;
+                let (mat, tint) = ground_mat(city, cx, cz, ch, ny);
+                g.face(mat, &tri, [0.0, 1.0, 0.0], tint);
             }
         }
     }
 }
 
-fn build_markings(g: &mut Geo, city: &City) {
+/// The ground beyond the map's edges: skirts from each edge out to a far seabed (under the sea) or down the far side
+/// of the mountains, so the town never ends in a cliff into nothing.
+fn build_apron(g: &mut Geo, city: &City) {
     let t = &city.terrain;
-    let on_road = |x: f64, z: f64| city.plinth_at(x, z).is_none() && x > cc::WALL_W && x < cc::WALL_E && z > cc::WALL_N && z < 10000.0;
-    let dash = |g: &mut Geo, p: [f64; 2], along: [f64; 2], len: f64, w: f64, color: [f32; 3]| {
-        let (ax, az) = (along[0] * len / 2.0, along[1] * len / 2.0);
-        let (sx, sz) = (-along[1] * w / 2.0, along[0] * w / 2.0);
-        let corners = [[p[0] - ax - sx, p[1] - az - sz], [p[0] + ax - sx, p[1] + az - sz], [p[0] + ax + sx, p[1] + az + sz], [p[0] - ax + sx, p[1] - az + sz]];
-        let pts: Vec<V3> = corners.iter().map(|c| [c[0], t.at(c[0], c[1]) + 4.0, c[1]]).collect();
-        g.face(Mat::Mark, &pts, [0.0, 1.0, 0.0], color);
+    let far = 70000.0;
+    let deep = -1400.0;
+    let mut edge = |pts: Vec<V3>, out: [f64; 2]| {
+        for w in pts.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let (fa, fb) = ([a[0] + out[0] * far, deep, a[2] + out[1] * far], [b[0] + out[0] * far, deep, b[2] + out[1] * far]);
+            let land = a[1].max(b[1]) > cc::SEA_LEVEL;
+            g.face(if land { Mat::Rock } else { Mat::Seabed }, &[a, b, fb, fa], [0.0, 1.0, 0.0], if land { [0.8, 0.8, 0.85] } else { WHITE });
+        }
     };
+    let xs: Vec<V3> = (0..t.nx).map(|i| [X0 + i as f64 * G, t.grid(i, 0), Z0]).collect();
+    edge(xs, [0.0, -1.0]);
+    let xs: Vec<V3> = (0..t.nx).map(|i| [X0 + i as f64 * G, t.grid(i, t.nz - 1), Z0 + (t.nz - 1) as f64 * G]).collect();
+    edge(xs, [0.0, 1.0]);
+    let zs: Vec<V3> = (0..t.nz).map(|j| [X0, t.grid(0, j), Z0 + j as f64 * G]).collect();
+    edge(zs, [-1.0, 0.0]);
+    let zs: Vec<V3> = (0..t.nz).map(|j| [X0 + (t.nx - 1) as f64 * G, t.grid(t.nx - 1, j), Z0 + j as f64 * G]).collect();
+    edge(zs, [1.0, 0.0]);
+    // The corners.
+    let (x1, z1) = (X0 + (t.nx - 1) as f64 * G, Z0 + (t.nz - 1) as f64 * G);
+    for (c, h, dx, dz) in [([X0, Z0], t.grid(0, 0), -1.0, -1.0), ([x1, Z0], t.grid(t.nx - 1, 0), 1.0, -1.0), ([x1, z1], t.grid(t.nx - 1, t.nz - 1), 1.0, 1.0), ([X0, z1], t.grid(0, t.nz - 1), -1.0, 1.0)] {
+        let m = if h > cc::SEA_LEVEL { Mat::Rock } else { Mat::Seabed };
+        g.face(m, &[[c[0], h, c[1]], [c[0] + dx * far, deep, c[1]], [c[0] + dx * far, deep, c[1] + dz * far], [c[0], deep, c[1] + dz * far]], [0.0, 1.0, 0.0], WHITE);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Streets
+// ---------------------------------------------------------------------------------------------
+
+/// Stations along a polyline at most `step` apart: (point, unit direction).
+fn stations(pts: &[[f64; 2]], step: f64) -> Vec<([f64; 2], [f64; 2])> {
+    let len: f64 = pts.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum();
+    let n = (len / step).ceil().max(1.0) as usize;
+    (0..=n).map(|k| {
+        let s = len * k as f64 / n as f64;
+        let (p, _) = cc::along(pts, s);
+        // A smoothed direction (the average over a short stretch either side).
+        let (a, _) = cc::along(pts, (s - 60.0).max(0.0));
+        let (b, _) = cc::along(pts, (s + 60.0).min(len));
+        let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+        let l = dx.hypot(dz).max(1e-6);
+        (p, [dx / l, dz / l])
+    }).collect()
+}
+
+/// A strip `w` wide centred `off` to the left of a polyline, laid on the road's floor `lift` above it.
+fn ribbon(g: &mut Geo, city: &City, mat: Mat, pts: &[[f64; 2]], off: f64, w: f64, lift: f64, color: [f32; 3]) {
+    let st = stations(pts, 200.0);
+    let across = (w / 200.0).ceil().max(1.0) as usize;
+    let row = |p: [f64; 2], d: [f64; 2]| -> Vec<V3> {
+        let n = [-d[1], d[0]];
+        (0..=across).map(|i| {
+            let o = off - w / 2.0 + w * i as f64 / across as f64;
+            let (x, z) = (p[0] + n[0] * o, p[1] + n[1] * o);
+            [x, city.road_y(x, z) + lift, z]
+        }).collect()
+    };
+    let mut prev = row(st[0].0, st[0].1);
+    for (p, d) in st.iter().skip(1) {
+        let cur = row(*p, *d);
+        for i in 0..across {
+            g.face(mat, &[prev[i], prev[i + 1], cur[i + 1], cur[i]], [0.0, 1.0, 0.0], color);
+        }
+        prev = cur;
+    }
+}
+
+fn in_other_road(city: &City, me: usize, x: f64, z: f64) -> bool {
+    city.roads.iter().enumerate().any(|(k, r)| k != me && r.covers(x, z)) || city.roundabouts.iter().any(|r| (x - r.c[0]).hypot(z - r.c[1]) <= r.r_out + 40.0)
+}
+
+fn build_roads(g: &mut Geo, city: &City) {
     let yellow = [1.0, 0.82, 0.25];
     let white = [0.95, 0.95, 0.92];
-    // Centre lines: boulevards get a double yellow line, other streets white dashes.
-    for (k, (x, w)) in cc::AVENUES.iter().enumerate() {
-        let wide = *w > 1300.0;
-        let mut z = cc::WALL_N + 100.0;
-        while z < 10000.0 {
-            if on_road(*x, z) && !cc::STREETS.iter().any(|(sz, sw)| (z - sz).abs() < sw / 2.0 + 60.0) && !city.ramps.iter().any(|r| (r.at[0] - x).abs() < 400.0 && (r.at[1] - z).abs() < 800.0) {
-                if wide {
-                    dash(g, [x - 30.0, z], [0.0, 1.0], 200.0, 22.0, yellow);
-                    dash(g, [x + 30.0, z], [0.0, 1.0], 200.0, 22.0, yellow);
-                } else if ((z / 200.0).round() as i64).rem_euclid(3) == 0 {
-                    dash(g, [*x, z], [0.0, 1.0], 260.0, 26.0, white);
-                }
+    for (k, r) in city.roads.iter().enumerate() {
+        let mat = match r.pave {
+            Pave::Asphalt => Mat::Road,
+            Pave::Cobble => Mat::Cobble,
+            Pave::Flagstone => Mat::Path,
+        };
+        ribbon(g, city, mat, &r.pts, 0.0, r.width, 6.0, WHITE);
+        // Sidewalks up the hill and in the harbor (the ground there is lawn and yard).
+        let (m, _) = r.at(r.length() / 2.0);
+        let side_walks = matches!(cc::district(m[0], m[1]), District::Hillside | District::Harbor | District::Cliffs) && r.pave == Pave::Asphalt;
+        if side_walks {
+            for s in [-1.0, 1.0] {
+                ribbon(g, city, Mat::Walk, &r.pts, s * (r.width / 2.0 + 140.0), 280.0, 3.0, WHITE);
             }
-            z += 200.0;
         }
-        let _ = k;
-    }
-    for (z, w) in cc::STREETS.iter() {
-        let wide = *w > 1300.0;
-        let mut x = cc::WALL_W + 100.0;
-        while x < cc::WALL_E {
-            if on_road(x, *z) && !cc::AVENUES.iter().any(|(ax, aw)| (x - ax).abs() < aw / 2.0 + 60.0) && !city.ramps.iter().any(|r| (r.at[0] - x).abs() < 800.0 && (r.at[1] - z).abs() < 400.0) {
-                if wide {
-                    dash(g, [x, z - 30.0], [1.0, 0.0], 200.0, 22.0, yellow);
-                    dash(g, [x, z + 30.0], [1.0, 0.0], 200.0, 22.0, yellow);
-                } else if ((x / 200.0).round() as i64).rem_euclid(3) == 0 {
-                    dash(g, [x, *z], [1.0, 0.0], 260.0, 26.0, white);
-                }
-            }
-            x += 200.0;
-        }
-    }
-    // Zebra crossings on every approach to a crossing.
-    for (ax, aw) in cc::AVENUES {
-        for (sz, sw) in cc::STREETS {
-            for (dir, sign) in [([0.0, 1.0], -1.0), ([0.0, 1.0], 1.0), ([1.0, 0.0], -1.0), ([1.0, 0.0], 1.0)] {
-                // Along the avenue (dir z) the crossing lies just outside the street; along the street, outside the avenue.
-                let (cx, cz, across) = if dir[1] > 0.5 { (ax, sz + sign * (sw / 2.0 + 140.0), aw) } else { (ax + sign * (aw / 2.0 + 140.0), sz, sw) };
-                if !on_road(cx, cz) {
+        // Curbs along the edges, where no other street carries on.
+        let st = stations(&r.pts, 200.0);
+        for side in [-1.0, 1.0] {
+            for w in st.windows(2) {
+                let ((p0, d0), (p1, d1)) = (w[0], w[1]);
+                let e = |p: [f64; 2], d: [f64; 2], o: f64| [p[0] - d[1] * o * side, p[1] + d[0] * o * side];
+                let (a, b) = (e(p0, d0, r.width / 2.0), e(p1, d1, r.width / 2.0));
+                let (qa, qb) = (e(p0, d0, r.width / 2.0 + 70.0), e(p1, d1, r.width / 2.0 + 70.0));
+                if city.on_road(qa[0], qa[1]) || city.on_road(qb[0], qb[1]) || TUNNEL.contains(a[0], a[1]) || cc::shore(qa[0], qa[1]).0 < 0.0 {
                     continue;
                 }
-                let n = ((across - 200.0) / 160.0) as i32;
-                for s in 0..n {
-                    let off = -across / 2.0 + 140.0 + s as f64 * 160.0;
-                    let p = if dir[1] > 0.5 { [cx + off, cz] } else { [cx, cz + off] };
-                    dash(g, p, dir, 180.0, 80.0, white);
+                if city.decks.iter().any(|dk| dk.obb().contains(a[0], a[1], 50.0)) {
+                    continue;
                 }
+                let (ya, yb) = (city.road_y(a[0], a[1]), city.road_y(b[0], b[1]));
+                let out = [-(d0[1]) * side, 0.0, d0[0] * side];
+                let (ia, ib) = (e(p0, d0, r.width / 2.0 + 30.0), e(p1, d1, r.width / 2.0 + 30.0));
+                g.face(Mat::Curb, &[[a[0], ya - 10.0, a[1]], [b[0], yb - 10.0, b[1]], [b[0], yb + 18.0, b[1]], [a[0], ya + 18.0, a[1]]], [-out[0], 0.0, -out[2]], WHITE);
+                g.face(Mat::Curb, &[[a[0], ya + 18.0, a[1]], [b[0], yb + 18.0, b[1]], [ib[0], yb + 18.0, ib[1]], [ia[0], ya + 18.0, ia[1]]], [0.0, 1.0, 0.0], WHITE);
+            }
+        }
+        if r.pave != Pave::Asphalt {
+            continue;
+        }
+        // Centre lines, and zebra crossings where the street meets another.
+        let dash = |g: &mut Geo, p: [f64; 2], along: [f64; 2], len: f64, w: f64, color: [f32; 3]| {
+            let (ax, az) = (along[0] * len / 2.0, along[1] * len / 2.0);
+            let (sx, sz) = (-along[1] * w / 2.0, along[0] * w / 2.0);
+            let corners = [[p[0] - ax - sx, p[1] - az - sz], [p[0] + ax - sx, p[1] + az - sz], [p[0] + ax + sx, p[1] + az + sz], [p[0] - ax + sx, p[1] - az + sz]];
+            let pts: Vec<V3> = corners.iter().map(|c| [c[0], city.road_y(c[0], c[1]) + 9.0, c[1]]).collect();
+            g.face(Mat::Mark, &pts, [0.0, 1.0, 0.0], color);
+        };
+        let ramp_near = |x: f64, z: f64| city.ramps.iter().any(|m| (m.at[0] - x).hypot(m.at[1] - z) < m.length / 2.0 + m.width / 2.0 + 100.0);
+        let mut was_clear = None;
+        for (i, (p, d)) in st.iter().enumerate() {
+            let other = in_other_road(city, k, p[0], p[1]);
+            if !other && !ramp_near(p[0], p[1]) {
+                if r.wide {
+                    let n = [-d[1], d[0]];
+                    for o in [-30.0, 30.0] {
+                        dash(g, [p[0] + n[0] * o, p[1] + n[1] * o], *d, 200.0, 22.0, yellow);
+                    }
+                } else if i % 3 == 0 {
+                    dash(g, *p, *d, 260.0, 26.0, white);
+                }
+            }
+            if let Some(prev) = was_clear {
+                if prev != !other {
+                    // Just before the crossing, on the clear side.
+                    let back = if other { -1.0 } else { 1.0 };
+                    let c = [p[0] + d[0] * back * 160.0, p[1] + d[1] * back * 160.0];
+                    if !in_other_road(city, k, c[0], c[1]) && !TUNNEL.contains(c[0], c[1]) {
+                        let n = [-d[1], d[0]];
+                        let stripes = ((r.width - 200.0) / 160.0) as i32;
+                        for s in 0..stripes {
+                            let o = -r.width / 2.0 + 140.0 + s as f64 * 160.0;
+                            dash(g, [c[0] + n[0] * o, c[1] + n[1] * o], *d, 180.0, 80.0, white);
+                        }
+                    }
+                }
+            }
+            was_clear = Some(!other);
+        }
+    }
+    // The roundabouts: the ring, a curbed island with grass.
+    for rb in &city.roundabouts {
+        let n = 48;
+        let rings = 4;
+        for k in 0..n {
+            let (a0, a1) = (k as f64 * TAU / n as f64, (k + 1) as f64 * TAU / n as f64);
+            for i in 0..rings {
+                let (r0, r1) = (rb.r_in + (rb.r_out - rb.r_in) * i as f64 / rings as f64, rb.r_in + (rb.r_out - rb.r_in) * (i + 1) as f64 / rings as f64);
+                let p = |a: f64, r: f64| {
+                    let (x, z) = (rb.c[0] + r * a.cos(), rb.c[1] + r * a.sin());
+                    [x, city.road_y(x, z) + 6.0, z]
+                };
+                g.face(Mat::Road, &[p(a0, r0), p(a1, r0), p(a1, r1), p(a0, r1)], [0.0, 1.0, 0.0], WHITE);
+            }
+            let p = |a: f64, r: f64, dy: f64| {
+                let (x, z) = (rb.c[0] + r * a.cos(), rb.c[1] + r * a.sin());
+                [x, city.terrain.at(x, z) + dy, z]
+            };
+            g.face(Mat::Curb, &[p(a0, rb.r_in, 0.0), p(a1, rb.r_in, 0.0), p(a1, rb.r_in, 40.0), p(a0, rb.r_in, 40.0)], [-(a0.cos()), 0.0, -(a0.sin())], WHITE);
+            g.face(Mat::Grass, &[[rb.c[0], city.terrain.at(rb.c[0], rb.c[1]) + 40.0, rb.c[1]], p(a0, rb.r_in, 40.0), p(a1, rb.r_in, 40.0)], [0.0, 1.0, 0.0], WHITE);
+            // Dashed lane line round the ring.
+            if k % 2 == 0 {
+                let m = (rb.r_in + rb.r_out) / 2.0;
+                g.face(Mat::Mark, &[p(a0, m - 13.0, 9.0), p(a1, m - 13.0, 9.0), p(a1, m + 13.0, 9.0), p(a0, m + 13.0, 9.0)], [0.0, 1.0, 0.0], white);
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Buildings
+// ---------------------------------------------------------------------------------------------
+
+fn facade_mat(f: Facade) -> Mat {
+    match f {
+        Facade::WinBrick => Mat::WinBrick,
+        Facade::RedBrick => Mat::RedBrick,
+        Facade::WhiteBrick => Mat::WhiteBrick,
+        Facade::Sandstone => Mat::Sandstone,
+        Facade::StoneBrick => Mat::StoneBrick,
+        Facade::Plaster => Mat::Plaster,
+        Facade::Glass => Mat::Glass,
+        Facade::Panel => Mat::Panel,
+        Facade::Siding => Mat::Siding,
+        Facade::Metal => Mat::Metal,
+        Facade::Planks => Mat::Planks,
+    }
+}
+
+/// Facades whose texture has no windows get painted ones.
+fn needs_windows(f: Facade) -> bool {
+    matches!(f, Facade::RedBrick | Facade::WhiteBrick | Facade::Sandstone | Facade::StoneBrick | Facade::Plaster)
 }
 
 fn build_buildings(g: &mut Geo, city: &City) {
     for b in &city.buildings {
-        let mat = match b.style {
-            0 => Mat::WinBrick,
-            1 => Mat::RedBrick,
-            2 => Mat::WhiteBrick,
-            _ => Mat::Sandstone,
-        };
-        let r = b.rect;
-        let (x0, z0, x1, z1) = (r.x0, r.z0, r.x1, r.z1);
-        g.prism(mat, None, &rect_ring(x0, z0, x1, z1), b.base, b.top, 1.0, b.tint);
-        let ground = city.terrain.range(&r).0 + CURB;
+        let mat = facade_mat(b.facade);
+        let o = b.obb;
+        let ring = o.ring();
+        let (u, v) = (o.u, o.v());
+        g.prism(mat, None, &ring, b.base, b.top, 1.0, b.tint);
+        let ground = city.terrain.range_pts(&ring).0;
+        let at = |a: f64, bb: f64| [o.c[0] + u[0] * a + v[0] * bb, o.c[1] + u[1] * a + v[1] * bb];
+        let y = b.top;
         match b.roof {
-            Roof::Flat => {
-                g.face(Mat::RoofFlat, &[[x0, b.top, z0], [x1, b.top, z0], [x1, b.top, z1], [x0, b.top, z1]], [0.0, 1.0, 0.0], WHITE);
-                // A parapet round the roof.
-                let p = 40.0;
-                let c = [b.tint[0] * 0.85, b.tint[1] * 0.85, b.tint[2] * 0.85];
-                for (lo, hi) in [([x0, b.top, z0], [x1, b.top + 70.0, z0 + p]), ([x0, b.top, z1 - p], [x1, b.top + 70.0, z1]), ([x0, b.top, z0], [x0 + p, b.top + 70.0, z1]), ([x1 - p, b.top, z0], [x1, b.top + 70.0, z1])] {
-                    g.cuboid(Mat::Paint, lo, hi, c);
-                }
-                // A water tank or a roof hut on the bigger roofs.
-                if r.w() > 900.0 && r.d() > 900.0 {
-                    let c = r.center();
-                    g.prism(Mat::Wood, Some(Mat::Wood), &circle([c[0] + 150.0, c[1] - 100.0], 130.0, 8), b.top, b.top + 260.0, 1.0, WHITE);
-                    g.cone(Mat::Roof, &circle([c[0] + 150.0, c[1] - 100.0], 150.0, 8), b.top + 260.0, [c[0] + 150.0, b.top + 360.0, c[1] - 100.0], [0.7, 0.7, 0.75]);
+            Roof::Flat | Roof::Deck => {
+                let top: Vec<V3> = ring.iter().map(|p| [p[0], y, p[1]]).collect();
+                g.face(if b.roof == Roof::Deck { Mat::Concrete } else { Mat::RoofFlat }, &top, [0.0, 1.0, 0.0], WHITE);
+                if b.roof == Roof::Flat {
+                    // A parapet round the roof.
+                    let c = [b.tint[0] * 0.85, b.tint[1] * 0.85, b.tint[2] * 0.85];
+                    for k in 0..4 {
+                        g.bar(Mat::Paint, ring[k], ring[(k + 1) % 4], 50.0, y, y + 70.0, c);
+                    }
+                    // Water tanks and roof huts on the bigger roofs, aerials on the towers.
+                    if o.hu > 450.0 && o.hv > 450.0 {
+                        let c = at(o.hu * 0.4, -o.hv * 0.3);
+                        g.prism(Mat::Wood, Some(Mat::Wood), &circle(c, 130.0, 8), y, y + 260.0, 1.0, WHITE);
+                        g.cone(Mat::Roof, &circle(c, 150.0, 8), y + 260.0, [c[0], y + 360.0, c[1]], [0.7, 0.7, 0.75]);
+                        let h = at(-o.hu * 0.4, o.hv * 0.2);
+                        g.prism(Mat::Paint, Some(Mat::Paint), &rect_ring(h[0] - 120.0, h[1] - 120.0, h[0] + 120.0, h[1] + 120.0), y, y + 200.0, 1.0, [0.8, 0.8, 0.82]);
+                    }
+                    if y - ground > 2600.0 {
+                        let c = o.c;
+                        g.cuboid(Mat::Paint, [c[0] - 12.0, y, c[1] - 12.0], [c[0] + 12.0, y + 700.0, c[1] + 12.0], [0.75, 0.75, 0.78]);
+                        g.cuboid(Mat::Glow, [c[0] - 25.0, y + 700.0, c[1] - 25.0], [c[0] + 25.0, y + 750.0, c[1] + 25.0], [1.0, 0.25, 0.2]);
+                    }
+                } else {
+                    // Driving lines on the Mole's roofs.
+                    for k in 0..3 {
+                        let a = -o.hu + o.hu * 2.0 * (k as f64 + 0.5) / 3.0;
+                        let p = [at(a - 120.0, -40.0), at(a + 120.0, -40.0), at(a + 120.0, 40.0), at(a - 120.0, 40.0)];
+                        g.face(Mat::Mark, &p.map(|q| [q[0], y + 3.0, q[1]]), [0.0, 1.0, 0.0], [1.0, 0.82, 0.25]);
+                    }
                 }
             }
-            Roof::Gable(along_x) => {
-                let ridge = r.w().min(r.d()) * 0.38;
-                let y = b.top;
-                if along_x {
-                    let zm = (z0 + z1) / 2.0;
-                    g.face(Mat::Roof, &[[x0 - 30.0, y, z0 - 40.0], [x1 + 30.0, y, z0 - 40.0], [x1 + 30.0, y + ridge, zm], [x0 - 30.0, y + ridge, zm]], [0.0, 1.0, -1.0], WHITE);
-                    g.face(Mat::Roof, &[[x0 - 30.0, y, z1 + 40.0], [x1 + 30.0, y, z1 + 40.0], [x1 + 30.0, y + ridge, zm], [x0 - 30.0, y + ridge, zm]], [0.0, 1.0, 1.0], WHITE);
-                    g.face(mat, &[[x0, y, z0], [x0, y, z1], [x0, y + ridge, zm]], [-1.0, 0.0, 0.0], b.tint);
-                    g.face(mat, &[[x1, y, z0], [x1, y, z1], [x1, y + ridge, zm]], [1.0, 0.0, 0.0], b.tint);
-                } else {
-                    let xm = (x0 + x1) / 2.0;
-                    g.face(Mat::Roof, &[[x0 - 40.0, y, z0 - 30.0], [x0 - 40.0, y, z1 + 30.0], [xm, y + ridge, z1 + 30.0], [xm, y + ridge, z0 - 30.0]], [-1.0, 1.0, 0.0], WHITE);
-                    g.face(Mat::Roof, &[[x1 + 40.0, y, z0 - 30.0], [x1 + 40.0, y, z1 + 30.0], [xm, y + ridge, z1 + 30.0], [xm, y + ridge, z0 - 30.0]], [1.0, 1.0, 0.0], WHITE);
-                    g.face(mat, &[[x0, y, z0], [x1, y, z0], [xm, y + ridge, z0]], [0.0, 0.0, -1.0], b.tint);
-                    g.face(mat, &[[x0, y, z1], [x1, y, z1], [xm, y + ridge, z1]], [0.0, 0.0, 1.0], b.tint);
+            Roof::Gable(along_u) => {
+                let (au, av) = if along_u { (u, v) } else { (v, [-u[0], -u[1]]) };
+                let (hu, hv) = if along_u { (o.hu, o.hv) } else { (o.hv, o.hu) };
+                let ridge = hv * if b.district == District::Harbor { 0.45 } else { 0.8 };
+                let p = |a: f64, bb: f64, dy: f64| [o.c[0] + au[0] * a + av[0] * bb, y + dy, o.c[1] + au[1] * a + av[1] * bb];
+                for s in [-1.0, 1.0] {
+                    let eave = s * (hv + 40.0);
+                    g.face(Mat::Roof, &[p(-hu - 30.0, eave, -20.0), p(hu + 30.0, eave, -20.0), p(hu + 30.0, 0.0, ridge), p(-hu - 30.0, 0.0, ridge)], [av[0] * s, 1.0, av[1] * s], b.roof_tint);
+                    g.face(mat, &[p(s * hu, -hv, 0.0), p(s * hu, hv, 0.0), p(s * hu, 0.0, ridge)], [au[0] * s, 0.0, au[1] * s], b.tint);
+                }
+            }
+            Roof::Hip => {
+                let eaves = [at(-o.hu - 40.0, -o.hv - 40.0), at(o.hu + 40.0, -o.hv - 40.0), at(o.hu + 40.0, o.hv + 40.0), at(-o.hu - 40.0, o.hv + 40.0)];
+                let apex = [o.c[0], y + o.hu.min(o.hv) * 0.75, o.c[1]];
+                g.cone(Mat::Roof, &eaves, y - 20.0, apex, b.roof_tint);
+            }
+        }
+        // The street front (the +v side).
+        let (fa, fb) = (at(-o.hu, o.hv), at(o.hu, o.hv));
+        let out = [v[0], v[1]];
+        let len = o.hu * 2.0;
+        let fp = |f: f64, push: f64, yy: f64| [fa[0] + u[0] * f + out[0] * push, yy, fa[1] + u[1] * f + out[1] * push];
+        let gf = city.terrain.at((fa[0] + fb[0]) / 2.0, (fa[1] + fb[1]) / 2.0);
+        // Painted windows (front and back) where the wall's texture has none.
+        if needs_windows(b.facade) && y - ground < 2400.0 {
+            let glass = [0.3, 0.42, 0.58];
+            let frame = [0.96, 0.94, 0.88];
+            for (start, dir, pushv) in [(fa, u, out), (at(o.hu, -o.hv), [-u[0], -u[1]], [-out[0], -out[1]])] {
+                let fl = |f: f64, yy: f64, extra: f64| [start[0] + dir[0] * f + pushv[0] * (3.0 + extra), yy, start[1] + dir[1] * f + pushv[1] * (3.0 + extra)];
+                let n_cols = ((len - 200.0) / 300.0).floor().max(1.0) as usize;
+                let mut yy = gf.max(ground) + 380.0;
+                while yy + 200.0 < y - 60.0 {
+                    for c in 0..n_cols {
+                        let f = (len - (n_cols as f64 - 1.0) * 300.0) / 2.0 + c as f64 * 300.0;
+                        g.face(Mat::Paint, &[fl(f - 80.0, yy - 15.0, 0.0), fl(f + 80.0, yy - 15.0, 0.0), fl(f + 80.0, yy + 195.0, 0.0), fl(f - 80.0, yy + 195.0, 0.0)], [pushv[0], 0.0, pushv[1]], frame);
+                        g.face(Mat::Paint, &[fl(f - 62.0, yy, 2.0), fl(f + 62.0, yy, 2.0), fl(f + 62.0, yy + 180.0, 2.0), fl(f - 62.0, yy + 180.0, 2.0)], [pushv[0], 0.0, pushv[1]], glass);
+                    }
+                    yy += 330.0;
                 }
             }
         }
-        // A shop front: a door and a striped awning over the sidewalk.
-        if let Some(side) = b.awning {
-            let (a, e, out): ([f64; 2], [f64; 2], [f64; 2]) = match side {
-                0 => ([x0, z0], [x1, z0], [0.0, -1.0]),
-                1 => ([x1, z0], [x1, z1], [1.0, 0.0]),
-                2 => ([x1, z1], [x0, z1], [0.0, 1.0]),
-                _ => ([x0, z1], [x0, z0], [-1.0, 0.0]),
-            };
-            let len = (e[0] - a[0]).hypot(e[1] - a[1]);
-            let dir = [(e[0] - a[0]) / len, (e[1] - a[1]) / len];
-            let (y_hi, y_lo, reach) = (ground + 360.0, ground + 270.0, 260.0);
+        // Balconies with railings on the upper floors.
+        if b.balconies {
+            let mut yy = gf + 360.0;
+            let w = (len * 0.45).min(500.0);
+            let m = len / 2.0;
+            while yy + 250.0 < y {
+                g.face(Mat::Paint, &[fp(m - w / 2.0, 3.0, yy), fp(m + w / 2.0, 3.0, yy), fp(m + w / 2.0, 110.0, yy), fp(m - w / 2.0, 110.0, yy)], [0.0, 1.0, 0.0], [0.85, 0.85, 0.85]);
+                g.sheet(Mat::Paint, &[fp(m - w / 2.0, 110.0, yy), fp(m + w / 2.0, 110.0, yy), fp(m + w / 2.0, 110.0, yy + 90.0), fp(m - w / 2.0, 110.0, yy + 90.0)], [out[0], 0.0, out[1]], [0.2, 0.25, 0.25]);
+                yy += 330.0;
+            }
+        }
+        // A door, and for shops an awning over the sidewalk with shop windows.
+        let m = len / 2.0;
+        let door = if b.district == District::Harbor { (220.0, 360.0) } else { (70.0, 230.0) };
+        g.face(Mat::Paint, &[fp(m - door.0, 3.0, gf), fp(m + door.0, 3.0, gf), fp(m + door.0, 3.0, gf + door.1), fp(m - door.0, 3.0, gf + door.1)], [out[0], 0.0, out[1]], if b.district == District::Harbor { [0.45, 0.5, 0.55] } else { [0.35, 0.22, 0.14] });
+        if let Some(col) = b.awning {
+            let (y_hi, y_lo, reach) = (gf + 360.0, gf + 270.0, 260.0);
             let stripes = ((len - 160.0) / 110.0).max(1.0) as usize;
             for s in 0..stripes {
                 let (f0, f1) = (80.0 + s as f64 * 110.0, 80.0 + (s + 1) as f64 * 110.0);
-                let p = |f: f64, o: f64, y: f64| [a[0] + dir[0] * f + out[0] * o, y, a[1] + dir[1] * f + out[1] * o];
-                let c = if s % 2 == 0 { b.awning_color } else { [0.97, 0.95, 0.9] };
-                g.sheet(Mat::Paint, &[p(f0, 4.0, y_hi), p(f1, 4.0, y_hi), p(f1, reach, y_lo), p(f0, reach, y_lo)], [out[0], 1.0, out[1]], c);
+                let c = if s % 2 == 0 { col } else { [0.97, 0.95, 0.9] };
+                g.sheet(Mat::Paint, &[fp(f0, 4.0, y_hi), fp(f1, 4.0, y_hi), fp(f1, reach, y_lo), fp(f0, reach, y_lo)], [out[0], 1.0, out[1]], c);
             }
-            let m = len / 2.0;
-            let p = |f: f64, y: f64| [a[0] + dir[0] * f + out[0] * 3.0, y, a[1] + dir[1] * f + out[1] * 3.0];
-            g.face(Mat::Paint, &[p(m - 70.0, ground), p(m + 70.0, ground), p(m + 70.0, ground + 230.0), p(m - 70.0, ground + 230.0)], [out[0], 0.0, out[1]], [0.35, 0.22, 0.14]);
             for (a0, a1) in [(m - 330.0, m - 130.0), (m + 130.0, m + 330.0)] {
-                g.face(Mat::Paint, &[p(a0 - 15.0, ground + 45.0), p(a1 + 15.0, ground + 45.0), p(a1 + 15.0, ground + 235.0), p(a0 - 15.0, ground + 235.0)], [out[0], 0.0, out[1]], [0.95, 0.93, 0.88]);
-                let q = |f: f64, y: f64| [a[0] + dir[0] * f + out[0] * 5.0, y, a[1] + dir[1] * f + out[1] * 5.0];
-                g.face(Mat::Paint, &[q(a0, ground + 60.0), q(a1, ground + 60.0), q(a1, ground + 220.0), q(a0, ground + 220.0)], [out[0], 0.0, out[1]], [0.32, 0.48, 0.62]);
+                if a0 < 40.0 || a1 > len - 40.0 {
+                    continue;
+                }
+                g.face(Mat::Paint, &[fp(a0, 5.0, gf + 60.0), fp(a1, 5.0, gf + 60.0), fp(a1, 5.0, gf + 220.0), fp(a0, 5.0, gf + 220.0)], [out[0], 0.0, out[1]], [0.32, 0.48, 0.62]);
             }
+        }
+        if let Some(col) = b.sign {
+            let (sy0, sy1) = if b.district == District::Harbor { (y - 220.0, y - 80.0) } else { (gf + 400.0, gf + 520.0) };
+            let w = (len * 0.6).min(900.0);
+            g.face(Mat::Paint, &[fp(m - w / 2.0 - 15.0, 6.0, sy0 - 15.0), fp(m + w / 2.0 + 15.0, 6.0, sy0 - 15.0), fp(m + w / 2.0 + 15.0, 6.0, sy1 + 15.0), fp(m - w / 2.0 - 15.0, 6.0, sy1 + 15.0)], [out[0], 0.0, out[1]], [0.97, 0.96, 0.9]);
+            g.face(Mat::Glow, &[fp(m - w / 2.0, 9.0, sy0), fp(m + w / 2.0, 9.0, sy0), fp(m + w / 2.0, 9.0, sy1), fp(m - w / 2.0, 9.0, sy1)], [out[0], 0.0, out[1]], [col[0] * 0.8, col[1] * 0.8, col[2] * 0.8]);
         }
     }
 }
@@ -472,33 +701,31 @@ fn build_lamps(g: &mut Geo, city: &City) {
     }
 }
 
-fn build_walls(g: &mut Geo, city: &City) {
-    for w in &city.walls {
+/// The railings and parapets: white rails on the pier, stone parapets elsewhere.
+fn build_rails(g: &mut Geo, city: &City) {
+    for w in &city.rails {
         let (dx, dz) = (w.b[0] - w.a[0], w.b[1] - w.a[1]);
         let len = dx.hypot(dz);
-        let (ux, uz) = (dx / len, dz / len);
-        let (nx, nz) = (-uz * 100.0, ux * 100.0);
-        // In pieces so the top follows the ground under it.
-        let steps = (len / 800.0).ceil() as usize;
-        for s in 0..steps {
-            let (f0, f1) = (s as f64 / steps as f64 * len, (s + 1) as f64 / steps as f64 * len);
-            let a = [w.a[0] + ux * f0, w.a[1] + uz * f0];
-            let b = [w.a[0] + ux * f1, w.a[1] + uz * f1];
-            let h = city.terrain.at(a[0], a[1]).max(city.terrain.at(b[0], b[1])).max(cc::SEA_LEVEL);
-            let top = h + 560.0;
-            let ring = vec![[a[0] + nx, a[1] + nz], [b[0] + nx, b[1] + nz], [b[0] - nx, b[1] - nz], [a[0] - nx, a[1] - nz]];
-            g.prism(Mat::StoneBrick, Some(Mat::StoneBrick), &ring, h - 600.0, top, 1.0, [0.95, 0.92, 0.85]);
-            // Battlements.
-            let m = (f0 + f1) / 2.0;
-            for o in [-200.0, 200.0] {
-                let c = [w.a[0] + ux * (m + o), w.a[1] + uz * (m + o)];
-                g.prism(Mat::StoneBrick, Some(Mat::StoneBrick), &[[c[0] - 90.0, c[1] - 90.0], [c[0] + 90.0, c[1] - 90.0], [c[0] + 90.0, c[1] + 90.0], [c[0] - 90.0, c[1] + 90.0]], top, top + 140.0, 1.0, [0.95, 0.92, 0.85]);
+        if len < 1.0 {
+            continue;
+        }
+        let on_pier = city.pier.iter().any(|r| r.contains(w.a[0], w.a[1]) || r.contains(w.b[0], w.b[1]));
+        if on_pier {
+            let (ux, uz) = (dx / len, dz / len);
+            g.bar(Mat::Paint, w.a, w.b, 40.0, w.y1 - 30.0, w.y1, [0.95, 0.95, 0.95]);
+            let mut f = 0.0;
+            while f <= len {
+                let c = [w.a[0] + ux * f, w.a[1] + uz * f];
+                g.cuboid(Mat::Paint, [c[0] - 20.0, PIER_Y, c[1] - 20.0], [c[0] + 20.0, w.y1, c[1] + 20.0], [0.95, 0.95, 0.95]);
+                f += 300.0;
             }
+        } else {
+            g.bar(Mat::StoneBrick, w.a, w.b, 70.0, w.y0, w.y1, [0.95, 0.92, 0.85]);
         }
     }
 }
 
-fn build_ramps_and_pier(g: &mut Geo, city: &City) {
+fn build_ramps_pier_decks(g: &mut Geo, city: &City) {
     for r in &city.ramps {
         let (lo_l, lo_r, top_l, top_r, back_l, back_r) = cc::ramp_corners(r);
         // Chevrons up the slope.
@@ -526,19 +753,25 @@ fn build_ramps_and_pier(g: &mut Geo, city: &City) {
             z += 700.0;
         }
     }
-    for w in &city.rails {
-        let (dx, dz) = (w.b[0] - w.a[0], w.b[1] - w.a[1]);
-        let len = dx.hypot(dz);
-        let (ux, uz) = (dx / len, dz / len);
-        let (nx, nz) = (-uz * 20.0, ux * 20.0);
-        let ring = vec![[w.a[0] + nx, w.a[1] + nz], [w.b[0] + nx, w.b[1] + nz], [w.b[0] - nx, w.b[1] - nz], [w.a[0] - nx, w.a[1] - nz]];
-        g.prism(Mat::Paint, Some(Mat::Paint), &ring, w.y1 - 30.0, w.y1, 1.0, [0.95, 0.95, 0.95]);
-        let mut f = 0.0;
-        while f <= len {
-            let c = [w.a[0] + ux * f, w.a[1] + uz * f];
-            g.cuboid(Mat::Paint, [c[0] - 20.0, PIER_Y, c[1] - 20.0], [c[0] + 20.0, w.y1, c[1] + 20.0], [0.95, 0.95, 0.95]);
-            f += 300.0;
+    // Bridges: the deck's edge and its arch underneath (the road is laid on top).
+    for d in &city.decks {
+        let o = d.obb();
+        let v = o.v();
+        let n = 12;
+        for k in 0..n {
+            let (t0, t1) = (k as f64 / n as f64, (k + 1) as f64 / n as f64);
+            let p = |t: f64, s: f64, dy: f64| [d.a[0] + (d.b[0] - d.a[0]) * t + v[0] * s * o.hv, d.height(t) + dy, d.a[1] + (d.b[1] - d.a[1]) * t + v[1] * s * o.hv];
+            // The underside follows a deeper arch.
+            let under = |t: f64| -60.0 - 220.0 * (1.0 - (PI * t).sin()).powf(0.6);
+            for s in [-1.0, 1.0] {
+                g.face(Mat::StoneBrick, &[p(t0, s, under(t0)), p(t1, s, under(t1)), p(t1, s, 5.0), p(t0, s, 5.0)], [v[0] * s, 0.0, v[1] * s], [0.95, 0.9, 0.82]);
+            }
+            g.face(Mat::StoneBrick, &[p(t0, -1.0, under(t0)), p(t1, -1.0, under(t1)), p(t1, 1.0, under(t1)), p(t0, 1.0, under(t0))], [0.0, -1.0, 0.0], [0.7, 0.68, 0.62]);
         }
+    }
+    // The stepped plaza's levels.
+    for (r, top) in &city.terraces {
+        g.prism(Mat::StoneBrick, Some(Mat::Plaza), &r.ring(), -60.0, *top, 1.0, [1.0, 0.95, 0.88]);
     }
 }
 
@@ -563,13 +796,139 @@ fn build_fallback_trees(g: &mut Geo, city: &City, models: [bool; 3]) {
     }
 }
 
+/// The tunnel through the ridge: its walls, ceiling lights, portals with stone arches.
+fn build_tunnel(g: &mut Geo, city: &City) {
+    let t = TUNNEL;
+    let stone = [0.92, 0.88, 0.8];
+    for z in [t.z0, t.z1] {
+        let inward = if z == t.z0 { 1.0 } else { -1.0 };
+        g.face(Mat::StoneBrick, &[[t.p0, t.floor - 20.0, z], [t.p1, t.floor - 20.0, z], [t.p1, t.ceil, z], [t.p0, t.ceil, z]], [0.0, 0.0, inward], stone);
+        // The cut walls of the approaches: from the floor up to the ridge's face.
+        for (xa, xb) in [(t.x0, t.p0), (t.p1, t.x1)] {
+            let top = |x: f64| city.terrain.at(x, z - inward * 5.0).max(t.floor);
+            g.face(Mat::Rock, &[[xa, t.floor - 20.0, z], [xb, t.floor - 20.0, z], [xb, top(xb), z], [xa, top(xa), z]], [0.0, 0.0, inward], WHITE);
+        }
+    }
+    g.face(Mat::Paint, &[[t.p0, t.ceil, t.z0], [t.p1, t.ceil, t.z0], [t.p1, t.ceil, t.z1], [t.p0, t.ceil, t.z1]], [0.0, -1.0, 0.0], [0.25, 0.24, 0.26]);
+    let mut x = t.p0 + 150.0;
+    let zc = (t.z0 + t.z1) / 2.0;
+    while x < t.p1 {
+        g.face(Mat::Glow, &[[x - 60.0, t.ceil - 4.0, zc - 25.0], [x + 60.0, t.ceil - 4.0, zc - 25.0], [x + 60.0, t.ceil - 4.0, zc + 25.0], [x - 60.0, t.ceil - 4.0, zc + 25.0]], [0.0, -1.0, 0.0], [1.0, 0.85, 0.5]);
+        x += 300.0;
+    }
+    for (px, out) in [(t.p0, -1.0), (t.p1, 1.0)] {
+        let roof = city.terrain.at(px - out * 30.0, zc);
+        g.face(Mat::Rock, &[[px, t.ceil, t.z0], [px, t.ceil, t.z1], [px, roof, t.z1], [px, roof, t.z0]], [out, 0.0, 0.0], WHITE);
+        // A stone frame round the mouth: a lintel and two jambs.
+        let f = px + out * 8.0;
+        let (fx0, fx1) = (f.min(f + out * 60.0), f.max(f + out * 60.0));
+        g.cuboid(Mat::StoneBrick, [fx0, t.ceil - 60.0, t.z0 - 40.0], [fx1, t.ceil + 160.0, t.z1 + 40.0], stone);
+        g.cuboid(Mat::StoneBrick, [fx0, t.floor, t.z0 - 40.0], [fx1, t.ceil, t.z0 + 80.0], stone);
+        g.cuboid(Mat::StoneBrick, [fx0, t.floor, t.z1 - 80.0], [fx1, t.ceil, t.z1 + 40.0], stone);
+    }
+}
+
+/// The Old Town arches over the lanes.
+fn build_arches(g: &mut Geo, city: &City) {
+    let stone = [0.95, 0.9, 0.82];
+    for a in &city.arches {
+        let (dx, dz) = (a.right[0] - a.left[0], a.right[1] - a.left[1]);
+        let l = dx.hypot(dz).max(1.0);
+        let u = [dx / l, dz / l];
+        let d = [-u[1], u[0]];
+        for q in [a.left, a.right] {
+            let g0 = city.terrain.at(q[0], q[1]);
+            let ring = [[q[0] - u[0] * 100.0 - d[0] * 100.0, q[1] - u[1] * 100.0 - d[1] * 100.0], [q[0] + u[0] * 100.0 - d[0] * 100.0, q[1] + u[1] * 100.0 - d[1] * 100.0], [q[0] + u[0] * 100.0 + d[0] * 100.0, q[1] + u[1] * 100.0 + d[1] * 100.0], [q[0] - u[0] * 100.0 + d[0] * 100.0, q[1] - u[1] * 100.0 + d[1] * 100.0]];
+            g.prism(Mat::StoneBrick, Some(Mat::StoneBrick), &ring, g0 - 60.0, a.y + 900.0, 1.0, stone);
+        }
+        // The lintel with a curved underside.
+        let n = 8;
+        for k in 0..n {
+            let (f0, f1) = (k as f64 / n as f64, (k + 1) as f64 / n as f64);
+            let p = |f: f64| [a.left[0] + dx * f, a.left[1] + dz * f];
+            let under = |f: f64| a.y + 680.0 - 120.0 * (1.0 - (PI * f).sin());
+            let (p0, p1) = (p(f0), p(f1));
+            for s in [-1.0, 1.0] {
+                let o = |q: [f64; 2]| [q[0] + d[0] * 100.0 * s, q[1] + d[1] * 100.0 * s];
+                let (a0, a1) = (o(p0), o(p1));
+                g.face(Mat::StoneBrick, &[[a0[0], under(f0), a0[1]], [a1[0], under(f1), a1[1]], [a1[0], a.y + 900.0, a1[1]], [a0[0], a.y + 900.0, a0[1]]], [d[0] * s, 0.0, d[1] * s], stone);
+            }
+            let (l0, l1, r0, r1) = ([p0[0] - d[0] * 100.0, p0[1] - d[1] * 100.0], [p1[0] - d[0] * 100.0, p1[1] - d[1] * 100.0], [p0[0] + d[0] * 100.0, p0[1] + d[1] * 100.0], [p1[0] + d[0] * 100.0, p1[1] + d[1] * 100.0]);
+            g.face(Mat::StoneBrick, &[[l0[0], under(f0), l0[1]], [l1[0], under(f1), l1[1]], [r1[0], under(f1), r1[1]], [r0[0], under(f0), r0[1]]], [0.0, -1.0, 0.0], [0.8, 0.76, 0.7]);
+            g.face(Mat::Roof, &[[l0[0], a.y + 900.0, l0[1]], [l1[0], a.y + 900.0, l1[1]], [r1[0], a.y + 900.0, r1[1]], [r0[0], a.y + 900.0, r0[1]]], [0.0, 1.0, 0.0], [0.9, 0.6, 0.5]);
+        }
+    }
+}
+
+/// The harbor's cranes, crates and containers; the beach's umbrellas.
+fn build_harbor_and_beach(g: &mut Geo, city: &City) {
+    let yellow = [0.95, 0.75, 0.15];
+    let red = [0.85, 0.25, 0.2];
+    for c in &city.cranes {
+        let o = c.obb;
+        let v = o.v();
+        let at = |a: f64, b: f64| [o.c[0] + o.u[0] * a + v[0] * b, o.c[1] + o.u[1] * a + v[1] * b];
+        let (y0, top) = (c.y, c.y + 1300.0);
+        let legs = [at(-o.hu, -o.hv), at(o.hu, -o.hv), at(o.hu, o.hv), at(-o.hu, o.hv)];
+        for l in legs {
+            g.cuboid(Mat::Paint, [l[0] - 40.0, y0, l[1] - 40.0], [l[0] + 40.0, top, l[1] + 40.0], yellow);
+        }
+        for k in 0..4 {
+            g.bar(Mat::Paint, legs[k], legs[(k + 1) % 4], 70.0, top - 80.0, top, yellow);
+            g.bar(Mat::Paint, legs[k], legs[(k + 1) % 4], 40.0, y0 + 600.0, y0 + 650.0, yellow);
+        }
+        // The cab and the boom out over the water, with its counterweight behind.
+        let m = o.c;
+        g.cuboid(Mat::Paint, [m[0] - 160.0, top, m[1] - 160.0], [m[0] + 160.0, top + 260.0, m[1] + 160.0], red);
+        let tip = [m[0] + c.reach[0] * 2200.0, m[1] + c.reach[1] * 2200.0];
+        let back = [m[0] - c.reach[0] * 700.0, m[1] - c.reach[1] * 700.0];
+        g.bar(Mat::Paint, back, tip, 90.0, top + 260.0, top + 350.0, yellow);
+        g.cuboid(Mat::Paint, [back[0] - 120.0, top + 120.0, back[1] - 120.0], [back[0] + 120.0, top + 260.0, back[1] + 120.0], [0.4, 0.4, 0.45]);
+        g.cuboid(Mat::Paint, [tip[0] - 7.0, top - 400.0, tip[1] - 7.0], [tip[0] + 7.0, top + 260.0, tip[1] + 7.0], [0.2, 0.2, 0.2]);
+        g.cuboid(Mat::Paint, [tip[0] - 60.0, top - 460.0, tip[1] - 60.0], [tip[0] + 60.0, top - 400.0, tip[1] + 60.0], red);
+    }
+    for (o, y0, y1, col) in &city.crates {
+        let ring = o.ring();
+        match col {
+            None => g.prism(Mat::Crate, Some(Mat::Crate), &ring, *y0, *y1, 1.0, WHITE),
+            Some(c) => g.prism(Mat::Metal, Some(Mat::Metal), &ring, *y0, *y1 - 4.0, 1.0, [c[0] * 1.6, c[1] * 1.6, c[2] * 1.6]),
+        }
+    }
+    for (p, col) in &city.umbrellas {
+        g.cuboid(Mat::Paint, [p[0] - 10.0, p[1], p[2] - 10.0], [p[0] + 10.0, p[1] + 300.0, p[2] + 10.0], [0.9, 0.9, 0.9]);
+        let ring = circle([p[0], p[2]], 230.0, 8);
+        for k in 0..8 {
+            let (a, b) = (ring[k], ring[(k + 1) % 8]);
+            let c = if k % 2 == 0 { *col } else { WHITE };
+            g.sheet(Mat::Paint, &[[a[0], p[1] + 250.0, a[1]], [b[0], p[1] + 250.0, b[1]], [p[0], p[1] + 340.0, p[2]]], [0.0, 1.0, 0.0], c);
+        }
+        g.face(Mat::Paint, &[[p[0] + 60.0, p[1] + 8.0, p[2] + 40.0], [p[0] + 260.0, p[1] + 8.0, p[2] + 40.0], [p[0] + 260.0, p[1] + 8.0, p[2] + 140.0], [p[0] + 60.0, p[1] + 8.0, p[2] + 140.0]], [0.0, 1.0, 0.0], [col[0] * 0.8 + 0.2, col[1] * 0.8 + 0.2, col[2] * 0.8 + 0.2]);
+    }
+}
+
+/// Far scenery: a ring of peaks behind the mountains, islands out at sea.
+fn build_distance(g: &mut Geo) {
+    let haze = [0.72, 0.78, 0.9];
+    for k in 0..26 {
+        let a = PI * (0.95 + 0.62 * k as f64 / 25.0);
+        let r = 26000.0 + 3500.0 * (k as f64 * 1.7).sin();
+        let c = [-1500.0 + r * a.cos(), -2000.0 + r * a.sin() * 0.9];
+        let h = 6500.0 + 2500.0 * (k as f64 * 2.3).sin().abs();
+        let w = 4200.0 + 1500.0 * (k as f64 * 0.9).cos().abs();
+        g.cone(Mat::Rock, &circle(c, w, 7), -400.0, [c[0], h, c[1]], haze);
+        g.cone(Mat::Rock, &circle(c, w * 0.28, 7), h * 0.72, [c[0], h + 10.0, c[1]], [1.3, 1.3, 1.35]);
+    }
+    for (c, r, h) in [([24000.0, 22000.0], 3000.0, 900.0), ([-8000.0, 30000.0], 4200.0, 1500.0), ([30000.0, 4000.0], 2600.0, 700.0), ([12000.0, 32000.0], 2000.0, 500.0)] {
+        g.cone(Mat::Grass, &circle(c, r, 9), cc::SEA_LEVEL - 100.0, [c[0], h, c[1]], [0.65, 0.8, 0.65]);
+    }
+}
+
 fn build_landmarks(g: &mut Geo, city: &City, have: &dyn Fn(&str) -> bool) {
     for l in &city.landmarks {
         let a = l.at;
-        let gy = city.terrain.at(a[0], a[1]) + CURB;
+        let gy = city.terrain.at(a[0], a[1]);
         match l.kind {
             Kind::Lighthouse => {
-                let gy = city.terrain.at(a[0], a[1]);
                 // Red and white bands, tapering.
                 let bands = 6;
                 for k in 0..bands {
@@ -581,19 +940,20 @@ fn build_landmarks(g: &mut Geo, city: &City, have: &dyn Fn(&str) -> bool) {
                 g.prism(Mat::Paint, Some(Mat::Paint), &circle(a, 360.0, 14), gy + 2700.0, gy + 2760.0, 1.0, [0.2, 0.2, 0.25]);
                 g.prism(Mat::Glow, None, &circle(a, 200.0, 10), gy + 2760.0, gy + 3020.0, 1.0, [1.0, 0.95, 0.55]);
                 g.cone(Mat::Paint, &circle(a, 270.0, 10), gy + 3020.0, [a[0], gy + 3380.0, a[1]], [0.9, 0.2, 0.18]);
-                // The rocky island's edge.
-                for k in 0..10 {
-                    let t = k as f64 / 10.0 * TAU;
-                    let c = [cc::ISLAND[0] + 1050.0 * t.cos(), cc::ISLAND[1] + 1050.0 * t.sin()];
-                    if c[1] < cc::ISLAND[1] - 700.0 && (c[0] - cc::ISLAND[0]).abs() < 500.0 {
+                // Boulders round the island's edge (none where the causeway comes in).
+                for k in 0..12 {
+                    let t = k as f64 / 12.0 * TAU;
+                    let c = [cc::ISLAND[0] + 1150.0 * t.cos(), cc::ISLAND[1] + 1150.0 * t.sin()];
+                    if c[1] < cc::ISLAND[1] - 700.0 && (c[0] - cc::ISLAND[0]).abs() < 900.0 {
                         continue;
                     }
-                    g.cone(Mat::Rock, &circle(c, 260.0, 6), cc::SEA_LEVEL - 150.0, [c[0], 220.0, c[1]], [0.85, 0.85, 0.85]);
+                    g.cone(Mat::Rock, &circle(c, 280.0, 6), cc::SEA_LEVEL - 150.0, [c[0], 220.0, c[1]], [0.85, 0.85, 0.85]);
                 }
             }
             Kind::Clocktower => {
-                let s = 380.0;
-                g.prism(Mat::Sandstone, None, &rect_ring(a[0] - s, a[1] - s, a[0] + s, a[1] + s), gy - 60.0, gy + 2900.0, 1.0, [1.0, 0.95, 0.85]);
+                let gy = city.floor(a[0], a[1]);
+                let s = 350.0;
+                g.prism(Mat::Sandstone, None, &rect_ring(a[0] - s, a[1] - s, a[0] + s, a[1] + s), gy - 20.0, gy + 2900.0, 1.0, [1.0, 0.95, 0.85]);
                 g.prism(Mat::WhiteBrick, Some(Mat::Paint), &rect_ring(a[0] - s - 40.0, a[1] - s - 40.0, a[0] + s + 40.0, a[1] + s + 40.0), gy + 2900.0, gy + 3500.0, 1.0, WHITE);
                 // Clock faces on all four sides, showing ten past ten.
                 for (n, u) in [([0.0, -1.0], [1.0, 0.0]), ([0.0, 1.0], [-1.0, 0.0]), ([1.0, 0.0], [0.0, 1.0]), ([-1.0, 0.0], [0.0, -1.0])] {
@@ -603,10 +963,9 @@ fn build_landmarks(g: &mut Geo, city: &City, have: &dyn Fn(&str) -> bool) {
                         [c[0] + u[0] * 230.0 * t.cos(), c[1] + 230.0 * t.sin(), c[2] + u[1] * 230.0 * t.cos()]
                     }).collect();
                     g.face(Mat::Glow, &face, [n[0], 0.0, n[1]], [1.0, 0.97, 0.85]);
-                    for (ang, len, w) in [(PI * 0.5 - PI / 3.0 * 2.0 + PI, 140.0, 22.0), (PI * 0.5 - PI / 3.0, 200.0, 14.0)] {
+                    for (ang, len, w) in [(PI * 0.5 + PI / 3.0, 140.0, 22.0), (PI * 0.5 - PI / 3.0, 200.0, 14.0)] {
                         let (dx, dy) = (ang.cos(), ang.sin());
-                        let o = 4.0;
-                        let p = |f: f64, side: f64| [c[0] + n[0] * o + u[0] * (dx * f - dy * side), c[1] + dy * f + dx * side, c[2] + n[1] * o + u[1] * (dx * f - dy * side)];
+                        let p = |f: f64, side: f64| [c[0] + n[0] * 4.0 + u[0] * (dx * f - dy * side), c[1] + dy * f + dx * side, c[2] + n[1] * 4.0 + u[1] * (dx * f - dy * side)];
                         g.face(Mat::Paint, &[p(0.0, -w), p(len, -w), p(len, w), p(0.0, w)], [n[0], 0.0, n[1]], [0.1, 0.1, 0.12]);
                     }
                 }
@@ -616,36 +975,42 @@ fn build_landmarks(g: &mut Geo, city: &City, have: &dyn Fn(&str) -> bool) {
                 }
             }
             Kind::Market => {
+                // The arcade: brick walls, a glass roof on beams, stalls along the west wall.
+                let (x0, x1, z0, z1) = (6050.0, 7150.0, 3300.0, 5300.0);
+                let hi = city.terrain.range(&cc::Rect::new(x0, z0, x1, z1)).1;
+                for (wx0, wx1) in [(x0, x0 + 100.0), (x1 - 100.0, x1)] {
+                    g.prism(Mat::RedBrick, Some(Mat::RedBrick), &rect_ring(wx0, z0, wx1, z1), gy - 60.0, hi + 520.0, 1.0, [1.0, 0.9, 0.85]);
+                }
+                g.prism(Mat::Paint, None, &rect_ring(x0 - 30.0, z0 - 30.0, x1 + 30.0, z1 + 30.0), hi + 520.0, hi + 600.0, 1.0, [0.3, 0.4, 0.35]);
+                let xm = (x0 + x1) / 2.0;
+                let mut z = z0;
+                while z < z1 {
+                    let za = (z + 250.0).min(z1);
+                    g.face(Mat::Glass, &[[x0 - 30.0, hi + 600.0, z], [xm, hi + 820.0, z], [xm, hi + 820.0, za], [x0 - 30.0, hi + 600.0, za]], [-0.5, 1.0, 0.0], [0.7, 0.85, 1.0]);
+                    g.face(Mat::Glass, &[[x1 + 30.0, hi + 600.0, z], [xm, hi + 820.0, z], [xm, hi + 820.0, za], [x1 + 30.0, hi + 600.0, za]], [0.5, 1.0, 0.0], [0.7, 0.85, 1.0]);
+                    z = za;
+                }
+                for (gz, sign) in [(z0, -1.0), (z1, 1.0)] {
+                    g.face(Mat::RedBrick, &[[x0 - 30.0, hi + 600.0, gz], [x1 + 30.0, hi + 600.0, gz], [xm, hi + 820.0, gz]], [0.0, 0.0, sign], WHITE);
+                    // A banner over each entrance.
+                    g.sheet(Mat::Paint, &[[x0 + 100.0, hi + 420.0, gz + sign * 10.0], [x1 - 100.0, hi + 420.0, gz + sign * 10.0], [x1 - 100.0, hi + 520.0, gz + sign * 10.0], [x0 + 100.0, hi + 520.0, gz + sign * 10.0]], [0.0, 0.0, sign], l.color);
+                }
                 for (r, top) in &city.stalls {
                     let lo = city.terrain.range(r).0;
-                    g.cuboid2(Mat::Wood, Mat::Wood, [r.x0, lo, r.z0], [r.x1, top - 160.0, r.z1], WHITE);
-                    for (dx, dz) in [(r.x0 + 20.0, r.z0 + 20.0), (r.x1 - 20.0, r.z0 + 20.0), (r.x0 + 20.0, r.z1 - 20.0), (r.x1 - 20.0, r.z1 - 20.0)] {
-                        g.cuboid(Mat::Wood, [dx - 15.0, top - 160.0, dz - 15.0], [dx + 15.0, *top, dz + 15.0], [0.8, 0.7, 0.6]);
-                    }
-                    // A striped canopy.
-                    let n = 5;
+                    g.cuboid2(Mat::Wood, Mat::Wood, [r.x0, lo, r.z0], [r.x1, top - 140.0, r.z1], WHITE);
+                    let n = 4;
                     for s in 0..n {
-                        let (x0, x1) = (r.x0 - 40.0 + (r.w() + 80.0) * s as f64 / n as f64, r.x0 - 40.0 + (r.w() + 80.0) * (s + 1) as f64 / n as f64);
+                        let (za, zb) = (r.z0 + r.d() * s as f64 / n as f64, r.z0 + r.d() * (s + 1) as f64 / n as f64);
                         let c = if s % 2 == 0 { [0.95, 0.3, 0.25] } else { [1.0, 0.97, 0.9] };
-                        let zm = (r.z0 + r.z1) / 2.0;
-                        g.sheet(Mat::Paint, &[[x0, *top, r.z0 - 60.0], [x1, *top, r.z0 - 60.0], [x1, top + 120.0, zm], [x0, top + 120.0, zm]], [0.0, 1.0, -1.0], c);
-                        g.sheet(Mat::Paint, &[[x0, *top, r.z1 + 60.0], [x1, *top, r.z1 + 60.0], [x1, top + 120.0, zm], [x0, top + 120.0, zm]], [0.0, 1.0, 1.0], c);
+                        g.sheet(Mat::Paint, &[[r.x0, top + 40.0, za], [r.x0, top + 40.0, zb], [r.x1 + 90.0, *top - 30.0, zb], [r.x1 + 90.0, *top - 30.0, za]], [1.0, 1.0, 0.0], c);
                     }
-                    // Fruit on the counter.
-                    let cy = top - 160.0;
+                    let cy = top - 140.0;
                     for k in 0..3 {
-                        let x = r.x0 + 90.0 + k as f64 * 150.0;
+                        let z = r.z0 + 70.0 + k as f64 * 110.0;
                         let c = [[1.0, 0.55, 0.1], [0.95, 0.2, 0.2], [0.5, 0.85, 0.2]][k];
-                        g.cuboid(Mat::Paint, [x - 50.0, cy, r.z0 + 50.0], [x + 50.0, cy + 50.0, r.z1 - 50.0], c);
+                        g.cuboid(Mat::Paint, [r.x0 + 40.0, cy, z - 40.0], [r.x1 - 30.0, cy + 50.0, z + 40.0], c);
                     }
                 }
-                // A banner arch over the market's sea-side entrance.
-                let z = 8300.0;
-                let y = city.terrain.at(2000.0, z) + CURB;
-                for x in [700.0, 3300.0] {
-                    g.cuboid(Mat::Wood, [x - 40.0, y, z - 40.0], [x + 40.0, y + 700.0, z + 40.0], WHITE);
-                }
-                g.sheet(Mat::Paint, &[[700.0, y + 560.0, z], [3300.0, y + 560.0, z], [3300.0, y + 700.0, z], [700.0, y + 700.0, z]], [0.0, 0.0, 1.0], [1.0, 0.6, 0.2]);
             }
             Kind::Observatory => {
                 g.prism(Mat::WhiteBrick, None, &circle(a, 680.0, 18), gy - 60.0, gy + 900.0, 1.0, WHITE);
@@ -660,63 +1025,54 @@ fn build_landmarks(g: &mut Geo, city: &City, have: &dyn Fn(&str) -> bool) {
                         g.prism(Mat::Paint, None, &circle(a, r0, 18), y0, y1, r1 / r0, [0.82, 0.86, 0.92]);
                     }
                 }
-                // The open slit and the telescope poking out of it.
+                // The open slit and the telescope poking out of it (toward the sea).
                 g.sheet(Mat::Paint, &[[a[0] - 90.0, gy + 1150.0, a[1] + 640.0], [a[0] + 90.0, gy + 1150.0, a[1] + 640.0], [a[0] + 90.0, gy + 1560.0, a[1] + 300.0], [a[0] - 90.0, gy + 1560.0, a[1] + 300.0]], [0.0, 0.6, 1.0], [0.1, 0.12, 0.2]);
                 let tube: Vec<V3> = vec![[a[0] - 60.0, gy + 1350.0, a[1] + 420.0], [a[0] + 60.0, gy + 1350.0, a[1] + 420.0], [a[0] + 60.0, gy + 1600.0, a[1] + 800.0], [a[0] - 60.0, gy + 1600.0, a[1] + 800.0]];
                 g.sheet(Mat::Paint, &tube, [0.0, 1.0, -0.6], [0.85, 0.75, 0.3]);
             }
             Kind::Station => {
-                let hall = [5200.0, -8200.0, 7600.0, -7400.0];
-                let lo = city.terrain.range(&cc::Rect::new(hall[0], hall[1], hall[2], hall[3])).0;
-                let top = city.terrain.range(&cc::Rect::new(hall[0], hall[1], hall[2], hall[3])).1 + CURB + 1000.0;
-                g.prism(Mat::RedBrick, None, &rect_ring(hall[0], hall[1], hall[2], hall[3]), lo, top, 1.0, WHITE);
-                let zm = (hall[1] + hall[3]) / 2.0;
-                g.face(Mat::Roof, &[[hall[0] - 60.0, top, hall[1] - 60.0], [hall[2] + 60.0, top, hall[1] - 60.0], [hall[2] + 60.0, top + 380.0, zm], [hall[0] - 60.0, top + 380.0, zm]], [0.0, 1.0, -1.0], [0.6, 0.8, 0.6]);
-                g.face(Mat::Roof, &[[hall[0] - 60.0, top, hall[3] + 60.0], [hall[2] + 60.0, top, hall[3] + 60.0], [hall[2] + 60.0, top + 380.0, zm], [hall[0] - 60.0, top + 380.0, zm]], [0.0, 1.0, 1.0], [0.6, 0.8, 0.6]);
-                g.face(Mat::RedBrick, &[[hall[0], top, hall[1]], [hall[0], top, hall[3]], [hall[0], top + 380.0, zm]], [-1.0, 0.0, 0.0], WHITE);
-                g.face(Mat::RedBrick, &[[hall[2], top, hall[1]], [hall[2], top, hall[3]], [hall[2], top + 380.0, zm]], [1.0, 0.0, 0.0], WHITE);
+                let hall = cc::station_hall(a);
+                let (lo, hi) = city.terrain.range(&hall);
+                let top = hi + 1000.0;
+                g.prism(Mat::RedBrick, None, &hall.ring(), lo - 60.0, top, 1.0, WHITE);
+                let zm = (hall.z0 + hall.z1) / 2.0;
+                g.face(Mat::Roof, &[[hall.x0 - 60.0, top, hall.z0 - 60.0], [hall.x1 + 60.0, top, hall.z0 - 60.0], [hall.x1 + 60.0, top + 380.0, zm], [hall.x0 - 60.0, top + 380.0, zm]], [0.0, 1.0, -1.0], [0.6, 0.8, 0.6]);
+                g.face(Mat::Roof, &[[hall.x0 - 60.0, top, hall.z1 + 60.0], [hall.x1 + 60.0, top, hall.z1 + 60.0], [hall.x1 + 60.0, top + 380.0, zm], [hall.x0 - 60.0, top + 380.0, zm]], [0.0, 1.0, 1.0], [0.6, 0.8, 0.6]);
+                g.face(Mat::RedBrick, &[[hall.x0, top, hall.z0], [hall.x0, top, hall.z1], [hall.x0, top + 380.0, zm]], [-1.0, 0.0, 0.0], WHITE);
+                g.face(Mat::RedBrick, &[[hall.x1, top, hall.z0], [hall.x1, top, hall.z1], [hall.x1, top + 380.0, zm]], [1.0, 0.0, 0.0], WHITE);
                 // A clock over the doors and a canopy along the front.
-                let fy = city.terrain.at(6400.0, -7400.0) + CURB;
+                let fz = hall.z1 + 4.0;
+                let fy = city.terrain.at(a[0], hall.z1);
                 let face: Vec<V3> = (0..14).map(|k| {
                     let t = k as f64 / 14.0 * TAU;
-                    [6400.0 + 160.0 * t.cos(), fy + 760.0 + 160.0 * t.sin(), -7396.0]
+                    [a[0] + 160.0 * t.cos(), fy + 760.0 + 160.0 * t.sin(), fz]
                 }).collect();
                 g.face(Mat::Glow, &face, [0.0, 0.0, 1.0], [1.0, 0.97, 0.85]);
-                g.face(Mat::Paint, &[[6300.0, fy, -7395.0], [6500.0, fy, -7395.0], [6500.0, fy + 330.0, -7395.0], [6300.0, fy + 330.0, -7395.0]], [0.0, 0.0, 1.0], [0.3, 0.2, 0.12]);
-                g.sheet(Mat::Paint, &[[5300.0, fy + 420.0, -7400.0], [7500.0, fy + 420.0, -7400.0], [7500.0, fy + 360.0, -7100.0], [5300.0, fy + 360.0, -7100.0]], [0.0, 1.0, 0.2], [0.3, 0.6, 0.35]);
+                g.face(Mat::Paint, &[[a[0] - 100.0, fy, fz], [a[0] + 100.0, fy, fz], [a[0] + 100.0, fy + 330.0, fz], [a[0] - 100.0, fy + 330.0, fz]], [0.0, 0.0, 1.0], [0.3, 0.2, 0.12]);
+                g.sheet(Mat::Paint, &[[hall.x0 + 100.0, fy + 420.0, hall.z1], [hall.x1 - 100.0, fy + 420.0, hall.z1], [hall.x1 - 100.0, fy + 360.0, hall.z1 + 300.0], [hall.x0 + 100.0, fy + 360.0, hall.z1 + 300.0]], [0.0, 1.0, 0.2], [0.3, 0.6, 0.35]);
                 if !have("actors/warp_pipe/warp_pipe_geo.glb") {
-                    let p = [a[0], a[1] + 400.0];
-                    let py = city.terrain.at(p[0], p[1]) + CURB;
-                    g.prism(Mat::Paint, None, &circle(p, 420.0, 16), py, py + 480.0, 1.0, [0.2, 0.75, 0.25]);
-                    g.prism(Mat::Paint, Some(Mat::Paint), &circle(p, 470.0, 16), py + 480.0, py + 610.0, 1.0, [0.25, 0.85, 0.3]);
+                    let p = cc::station_pipe(a);
+                    let py = city.terrain.at(p[0], p[1]);
+                    g.prism(Mat::Paint, None, &circle(p, 340.0, 16), py, py + 380.0, 1.0, [0.2, 0.75, 0.25]);
+                    g.prism(Mat::Paint, Some(Mat::Paint), &circle(p, 380.0, 16), py + 380.0, py + 490.0, 1.0, [0.25, 0.85, 0.3]);
                 }
             }
             Kind::Stadium => {
-                let c = [10800.0, 5800.0];
-                let gy = city.terrain.at(c[0], c[1]) + CURB;
-                let ring: Vec<[f64; 2]> = (0..24).map(|k| {
-                    let t = (k as f64 + 0.5) * TAU / 24.0;
-                    [c[0] + 1150.0 * t.cos(), c[1] + 1950.0 * t.sin()]
-                }).collect();
+                let ring = cc::stadium_ring(a);
                 g.prism(Mat::WhiteBrick, None, &ring, gy - 40.0, gy + 760.0, 1.0, [0.95, 0.92, 1.0]);
                 g.prism(Mat::Paint, None, &ring, gy + 760.0, gy + 900.0, 1.0, [0.85, 0.3, 0.85]);
                 // Tiers inside and the pitch.
-                let inner: Vec<[f64; 2]> = ring.iter().map(|p| [c[0] + (p[0] - c[0]) * 0.93, c[1] + (p[1] - c[1]) * 0.93]).collect();
-                let pitch: Vec<[f64; 2]> = ring.iter().map(|p| [c[0] + (p[0] - c[0]) * 0.62, c[1] + (p[1] - c[1]) * 0.62]).collect();
+                let pitch: Vec<[f64; 2]> = ring.iter().map(|p| [a[0] + (p[0] - a[0]) * 0.62, a[1] + (p[1] - a[1]) * 0.62]).collect();
                 for k in 0..ring.len() {
                     let (o0, o1, i0, i1) = (ring[k], ring[(k + 1) % ring.len()], pitch[k], pitch[(k + 1) % ring.len()]);
-                    let _ = inner[k];
                     let col = if k % 2 == 0 { [0.35, 0.55, 0.95] } else { [0.95, 0.85, 0.3] };
-                    g.face(Mat::Paint, &[[o0[0], gy + 880.0, o0[1]], [o1[0], gy + 880.0, o1[1]], [i1[0], gy + 120.0, i1[1]], [i0[0], gy + 120.0, i0[1]]], [c[0] - o0[0], 1.0, c[1] - o0[1]], col);
+                    g.face(Mat::Paint, &[[o0[0], gy + 880.0, o0[1]], [o1[0], gy + 880.0, o1[1]], [i1[0], gy + 120.0, i1[1]], [i0[0], gy + 120.0, i0[1]]], [a[0] - o0[0], 1.0, a[1] - o0[1]], col);
                 }
                 let pts: Vec<V3> = pitch.iter().map(|p| [p[0], gy + 120.0, p[1]]).collect();
                 g.face(Mat::Grass, &pts, [0.0, 1.0, 0.0], [0.8, 1.0, 0.8]);
                 // Floodlights at four corners.
                 for (dx, dz) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-                    let p = [c[0] + dx * 1250.0, c[1] + dz * 2000.0];
-                    if !city.plinth_at(p[0], p[1]).is_some() {
-                        continue;
-                    }
+                    let p = [a[0] + dx * 1000.0, a[1] + dz * 850.0];
                     g.cuboid(Mat::Paint, [p[0] - 30.0, gy, p[1] - 30.0], [p[0] + 30.0, gy + 1500.0, p[1] + 30.0], [0.6, 0.6, 0.65]);
                     g.cuboid(Mat::Glow, [p[0] - 120.0, gy + 1500.0, p[1] - 40.0], [p[0] + 120.0, gy + 1640.0, p[1] + 40.0], [1.0, 1.0, 0.85]);
                 }
@@ -778,12 +1134,20 @@ fn build_landmarks(g: &mut Geo, city: &City, have: &dyn Fn(&str) -> bool) {
             Kind::Pier => {}
         }
     }
+    // The Star Circle's column.
+    let c = cc::STAR_CIRCLE;
+    let gy = city.terrain.at(c[0], c[1]);
+    g.prism(Mat::Curb, Some(Mat::Flowers), &circle(c, 420.0, 12), gy, gy + 160.0, 1.0, WHITE);
+    g.prism(Mat::WhiteBrick, None, &circle(c, 130.0, 8), gy + 160.0, gy + 1500.0, 0.85, WHITE);
+    g.prism(Mat::Paint, Some(Mat::Glow), &circle(c, 170.0, 8), gy + 1500.0, gy + 1560.0, 1.0, [0.9, 0.8, 0.4]);
+    if !have("actors/star/star_geo.glb") {
+        g.prism(Mat::Glow, None, &circle(c, 90.0, 5), gy + 1600.0, gy + 1800.0, 0.2, [1.0, 0.85, 0.2]);
+    }
 }
 
-/// The colour a landmark's sign board shows (procedural, so the destinations read even without the import).
+/// A landmark's flag beside its drop-off, in its colour, seen from down the street.
 fn build_signs(g: &mut Geo, city: &City) {
     for l in &city.landmarks {
-        // A tall pennant pole beside the drop-off in the landmark's colour, seen from down the street.
         let p = [l.stop[0] - 420.0, l.stop[1]];
         let y = city.floor(p[0], p[1]);
         g.cuboid(Mat::Paint, [p[0] - 18.0, y, p[1] - 18.0], [p[0] + 18.0, y + 900.0, p[1] + 18.0], [0.9, 0.9, 0.9]);
@@ -797,21 +1161,7 @@ fn build_signs(g: &mut Geo, city: &City) {
 
 const CAR_COLORS: [[f32; 3]; 8] = [[0.9, 0.2, 0.2], [0.2, 0.45, 0.9], [0.98, 0.8, 0.15], [0.2, 0.7, 0.35], [0.95, 0.95, 0.95], [0.95, 0.5, 0.1], [0.6, 0.3, 0.8], [0.3, 0.8, 0.85]];
 
-/// One car (local: forward +z, origin on the ground), vertex coloured.
-fn car_mesh(color: [f32; 3]) -> Mesh {
-    let mut g = Geo::new();
-    let dark = [0.12, 0.12, 0.14];
-    let glass = [0.25, 0.35, 0.45];
-    g.cuboid(Mat::Paint, [-105.0, 40.0, -215.0], [105.0, 140.0, 215.0], color);
-    g.cuboid(Mat::Paint, [-92.0, 140.0, -120.0], [92.0, 235.0, 95.0], glass);
-    g.cuboid(Mat::Paint, [-96.0, 232.0, -125.0], [96.0, 246.0, 100.0], color);
-    for (x, z) in [(-100.0, -140.0), (100.0, -140.0), (-100.0, 140.0), (100.0, 140.0)] {
-        g.cuboid(Mat::Paint, [x - 22.0, 0.0, z - 48.0], [x + 22.0, 90.0, z + 48.0], dark);
-    }
-    g.cuboid(Mat::Paint, [-90.0, 95.0, 213.0], [-50.0, 125.0, 218.0], [1.0, 1.0, 0.8]);
-    g.cuboid(Mat::Paint, [50.0, 95.0, 213.0], [90.0, 125.0, 218.0], [1.0, 1.0, 0.8]);
-    g.cuboid(Mat::Paint, [-90.0, 95.0, -218.0], [-50.0, 125.0, -213.0], [0.9, 0.1, 0.1]);
-    g.cuboid(Mat::Paint, [50.0, 95.0, -218.0], [90.0, 125.0, -213.0], [0.9, 0.1, 0.1]);
+fn merge(g: Geo) -> Mb {
     let mut all = Mb::default();
     for p in g.parts {
         let base = all.pos.len() as u32;
@@ -821,16 +1171,41 @@ fn car_mesh(color: [f32; 3]) -> Mesh {
         all.col.extend(p.col);
         all.idx.extend(p.idx.into_iter().map(|i| i + base));
     }
-    all.mesh()
+    all
+}
+
+/// One car (local: forward +z, origin on the ground), vertex coloured; every fourth is a little van.
+fn car_mesh(color: [f32; 3], van: bool) -> Mesh {
+    let mut g = Geo::new();
+    let dark = [0.12, 0.12, 0.14];
+    let glass = [0.25, 0.35, 0.45];
+    if van {
+        g.cuboid(Mat::Paint, [-110.0, 40.0, -230.0], [110.0, 280.0, 160.0], color);
+        g.cuboid(Mat::Paint, [-105.0, 40.0, 160.0], [105.0, 150.0, 235.0], color);
+        g.cuboid(Mat::Paint, [-100.0, 150.0, 150.0], [100.0, 260.0, 165.0], glass);
+    } else {
+        g.cuboid(Mat::Paint, [-105.0, 40.0, -215.0], [105.0, 140.0, 215.0], color);
+        g.cuboid(Mat::Paint, [-92.0, 140.0, -120.0], [92.0, 235.0, 95.0], glass);
+        g.cuboid(Mat::Paint, [-96.0, 232.0, -125.0], [96.0, 246.0, 100.0], color);
+    }
+    for (x, z) in [(-100.0, -140.0), (100.0, -140.0), (-100.0, 140.0), (100.0, 140.0)] {
+        g.cuboid(Mat::Paint, [x - 22.0, 0.0, z - 48.0], [x + 22.0, 90.0, z + 48.0], dark);
+    }
+    g.cuboid(Mat::Paint, [-90.0, 95.0, 213.0], [-50.0, 125.0, 238.0], [1.0, 1.0, 0.8]);
+    g.cuboid(Mat::Paint, [50.0, 95.0, 213.0], [90.0, 125.0, 238.0], [1.0, 1.0, 0.8]);
+    g.cuboid(Mat::Paint, [-90.0, 95.0, -238.0], [-50.0, 125.0, -213.0], [0.9, 0.1, 0.1]);
+    g.cuboid(Mat::Paint, [50.0, 95.0, -238.0], [90.0, 125.0, -213.0], [0.9, 0.1, 0.1]);
+    merge(g).mesh()
 }
 
 /// Characters from the player's import who stroll the sidewalks.
-const PEDS: [(&str, f32, [f32; 3]); 5] = [
+const PEDS: [(&str, f32, [f32; 3]); 6] = [
     ("actors/toad/toad_geo.glb", 1.15, [1.0, 0.45, 0.4]),
     ("actors/goomba/goomba_geo.glb", 1.1, [0.6, 0.35, 0.2]),
     ("actors/bobomb/bobomb_buddy_geo.glb", 1.0, [1.0, 0.6, 0.8]),
     ("actors/koopa/koopa_with_shell_geo.glb", 1.1, [0.5, 0.9, 0.4]),
     ("actors/toad/toad_geo.glb", 1.0, [0.4, 0.6, 1.0]),
+    ("actors/penguin/penguin_geo.glb", 0.9, [0.3, 0.3, 0.35]),
 ];
 
 struct Ped {
@@ -859,20 +1234,24 @@ pub struct CityView {
 impl CityView {
     pub fn spawn(host: &mut Host, city: &City) -> CityView {
         let started = std::time::Instant::now();
-        let have = |p: &str| host.asset_root.exists(p);
-        let tree_models = [Tree::Bubbly, Tree::Palm, Tree::Pine].map(|k| have(cc::tree_model(k).0));
-        let model_ok: Vec<(String, bool)> = ["actors/star/star_geo.glb", "actors/warp_pipe/warp_pipe_geo.glb", "actors/chain_chomp/chain_chomp_geo.glb", "actors/poundable_pole/wooden_post_geo.glb", "actors/door/castle_door_geo.glb"].iter().map(|p| (p.to_string(), have(p))).collect();
-        let have_model = move |p: &str| model_ok.iter().any(|(m, ok)| m == p && *ok);
+        let tree_models = [Tree::Bubbly, Tree::Palm, Tree::Pine].map(|k| host.asset_root.exists(cc::tree_model(k).0));
+        let model_ok: Vec<(&str, bool)> = ["actors/star/star_geo.glb", "actors/warp_pipe/warp_pipe_geo.glb", "actors/chain_chomp/chain_chomp_geo.glb", "actors/poundable_pole/wooden_post_geo.glb", "actors/door/castle_door_geo.glb"].iter().map(|p| (*p, host.asset_root.exists(p))).collect();
+        let have_model = move |p: &str| model_ok.iter().any(|(m, ok)| *m == p && *ok);
         let mut g = Geo::new();
         build_ground(&mut g, city);
-        build_markings(&mut g, city);
+        build_apron(&mut g, city);
+        build_roads(&mut g, city);
         build_buildings(&mut g, city);
         build_lamps(&mut g, city);
-        build_walls(&mut g, city);
-        build_ramps_and_pier(&mut g, city);
+        build_rails(&mut g, city);
+        build_ramps_pier_decks(&mut g, city);
+        build_tunnel(&mut g, city);
+        build_arches(&mut g, city);
+        build_harbor_and_beach(&mut g, city);
         build_landmarks(&mut g, city, &have_model);
         build_signs(&mut g, city);
         build_fallback_trees(&mut g, city, tree_models);
+        build_distance(&mut g);
         // One material per kind of surface.
         let mats: Vec<Handle<StandardMaterial>> = MATS.iter().map(|m| {
             let (tex, _, _, _) = m.look();
@@ -888,6 +1267,7 @@ impl CityView {
                 perceptual_roughness: if *m == Mat::Paint { 0.7 } else { 0.92 },
                 unlit,
                 emissive: if *m == Mat::Glow { LinearRgba::rgb(0.6, 0.55, 0.3) } else { LinearRgba::BLACK },
+                depth_bias: if m.overlay() { 2.0 } else { 0.0 },
                 ..default()
             })
         }).collect();
@@ -910,7 +1290,7 @@ impl CityView {
         let mut blades = None;
         let mut blade_at = Vec3::ZERO;
         if let Some(l) = city.landmarks.iter().find(|l| l.kind == Kind::Windmill) {
-            let hub = [l.at[0], city.terrain.at(l.at[0], l.at[1]) + CURB + 1650.0, l.at[1] + 430.0];
+            let hub = [l.at[0], city.terrain.at(l.at[0], l.at[1]) + 1650.0, l.at[1] + 430.0];
             let mut s = Geo::new();
             for k in 0..4 {
                 let a = k as f64 * PI / 2.0;
@@ -921,27 +1301,18 @@ impl CityView {
                 s.sheet(Mat::Paint, &[p(260.0, 20.0), p(1120.0, 20.0), p(1120.0, 230.0), p(260.0, 230.0)], [0.0, 0.0, 1.0], [0.97, 0.95, 0.9]);
             }
             s.prism(Mat::Paint, Some(Mat::Paint), &circle([0.0, 0.0], 90.0, 8), -60.0, 60.0, 1.0, [0.45, 0.3, 0.2]);
-            let mut all = Mb::default();
-            for p in s.parts {
-                let base = all.pos.len() as u32;
-                all.pos.extend(p.pos);
-                all.nor.extend(p.nor);
-                all.uv.extend(p.uv);
-                all.col.extend(p.col);
-                all.idx.extend(p.idx.into_iter().map(|i| i + base));
-            }
-            let mesh = host.meshes.add(all.mesh());
+            let mesh = host.meshes.add(merge(s).mesh());
             blade_at = to_bevy(hub);
             blades = Some(host.spawn((Mesh3d(mesh), MeshMaterial3d(mats[Mat::Paint.index()].clone()), Transform::from_translation(blade_at))));
         }
-        // Cars: one mesh per colour.
-        let car_meshes: Vec<Handle<Mesh>> = CAR_COLORS.iter().map(|c| host.meshes.add(car_mesh(*c))).collect();
+        // Cars: one mesh per colour (vans for every fourth).
+        let car_meshes: Vec<Handle<Mesh>> = CAR_COLORS.iter().enumerate().map(|(k, c)| host.meshes.add(car_mesh(*c, k % 4 == 3))).collect();
         let traffic = cc::Traffic::new(city);
         let cars = traffic.cars.iter().map(|c| host.spawn((Mesh3d(car_meshes[c.color % car_meshes.len()].clone()), MeshMaterial3d(mats[Mat::Paint.index()].clone()), Transform::default()))).collect();
         // Pedestrians.
         let body = host.meshes.add(Capsule3d::new(28.0 * SCALE, 60.0 * SCALE));
         let mut peds = vec![];
-        let n = if city.walks.is_empty() { 0 } else { 28 };
+        let n = if city.walks.is_empty() { 0 } else { 40 };
         for k in 0..n {
             let walk = (k * 7) % city.walks.len();
             let (model, scale, color) = PEDS[k % PEDS.len()];
@@ -958,7 +1329,7 @@ impl CityView {
             peds.push(Ped { e: outer, walk, s: (k as f64 * 1789.0) % 6000.0, dir: if k % 2 == 0 { 1.0 } else { -1.0 }, speed: 110.0 + (k % 5) as f64 * 15.0, side: 0.0, side_v: 0.0, scared: 0.0, pos: [0.0; 3], yaw: 0.0 });
         }
         if std::env::var_os("JUMPMAN_XP_LOG").is_some() {
-            eprintln!("courier city: {draws} draws, {tris} triangles, {} cars, {} pedestrians, built in {:?}", traffic.cars.len(), peds.len(), started.elapsed());
+            eprintln!("courier city: {draws} draws, {tris} triangles, {} buildings, {} trees, {} cars, {} pedestrians, built in {:?}", city.buildings.len(), city.trees.len(), traffic.cars.len(), peds.len(), started.elapsed());
         }
         CityView { blades, blade_at, cars, peds, t: 0.0 }
     }
@@ -980,13 +1351,13 @@ impl CityView {
                 (b[0] - a[0]).hypot(b[1] - a[1])
             }).sum();
             let at = |s: f64| -> ([f64; 2], [f64; 2]) {
-                let mut s = s.rem_euclid(len);
+                let mut s = s.rem_euclid(len.max(1.0));
                 for k in 0..walk.len() {
                     let (a, b) = (walk[k], walk[(k + 1) % walk.len()]);
                     let l = (b[0] - a[0]).hypot(b[1] - a[1]);
                     if s <= l {
                         let t = s / l.max(1e-6);
-                        return ([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t], [(b[0] - a[0]) / l, (b[1] - a[1]) / l]);
+                        return ([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t], [(b[0] - a[0]) / l.max(1e-6), (b[1] - a[1]) / l.max(1e-6)]);
                     }
                     s -= l;
                 }

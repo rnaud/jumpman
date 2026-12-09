@@ -520,7 +520,7 @@ impl Experiment for KartCourierExperiment {
         let world = host.course_world();
         let m = host.sim.mario.pos;
         let started = std::time::Instant::now();
-        self.map = RoadMap::build(&world, m, CELL, 40_000);
+        self.map = if self.in_town() { RoadMap::build_with(&world, m, CELL, 40_000, cc::KART_ROOM, &|p| cc::city().shut_in(p)) } else { RoadMap::build(&world, m, CELL, 40_000) };
         if std::env::var_os("JUMPMAN_XP_LOG").is_some() {
             eprintln!("courier: road map {} points ({} stops) in {:?}", self.map.len(), self.map.nodes.iter().filter(|n| n.stop).count(), started.elapsed());
         }
@@ -673,14 +673,20 @@ impl Experiment for KartCourierExperiment {
             let pose = |eye: [f64; 3], look: [f64; 3], up: bevy::math::DVec3, fov: f64| super::CamPose { eye: bevy::math::DVec3::from(eye) * s, look: bevy::math::DVec3::from(look) * s, up, fov, near: 50.0 * s, far: 150000.0 * s };
             match std::env::var("JUMPMAN_COURIER_OVERVIEW").ok().as_deref() {
                 Some("1") => {
-                    host.cam.pose = Some(pose([-300.0, 27000.0, 1200.0], [-300.0, 0.0, 1200.0], bevy::math::DVec3::NEG_Z, 64.0));
+                    host.cam.pose = Some(pose([0.0, 33000.0, 500.0], [0.0, 0.0, 500.0], bevy::math::DVec3::NEG_Z, 60.0));
                     host.cam.fog = Some((Color::srgb(0.78, 0.88, 0.98), 90000.0, 140000.0));
                 }
                 Some("2") => {
-                    host.cam.pose = Some(pose([-2000.0, 16000.0, 30000.0], [-500.0, 600.0, -1500.0], bevy::math::DVec3::Y, 45.0));
+                    host.cam.pose = Some(pose([-1500.0, 19000.0, 36000.0], [0.0, 600.0, -1500.0], bevy::math::DVec3::Y, 45.0));
                     host.cam.fog = Some((Color::srgb(0.78, 0.88, 0.98), 50000.0, 110000.0));
                 }
-                _ => {}
+                _ => {
+                    // Test hook: a fixed camera at "eye x,y,z,look x,y,z" (for screenshots of one street).
+                    let v: Vec<f64> = std::env::var("JUMPMAN_COURIER_EYE").ok().map(|e| e.split(',').filter_map(|t| t.trim().parse().ok()).collect()).unwrap_or_default();
+                    if v.len() == 6 {
+                        host.cam.pose = Some(pose([v[0], v[1], v[2]], [v[3], v[4], v[5]], bevy::math::DVec3::Y, 60.0));
+                    }
+                }
             }
         }
     }
@@ -777,7 +783,7 @@ mod tests {
     fn the_town_road_map_is_connected_and_reaches_every_landmark() {
         let sim = town_sim();
         let t0 = std::time::Instant::now();
-        let map = RoadMap::build(&sim.course.world, sim.mario.pos, CELL, 40_000);
+        let map = RoadMap::build_with(&sim.course.world, sim.mario.pos, CELL, 40_000, cc::KART_ROOM, &|p| cc::city().shut_in(p));
         let stops = map.nodes.iter().filter(|n| n.stop).count();
         eprintln!("town road map: {} points, {stops} stops, {:?}", map.len(), t0.elapsed());
         assert!(map.len() > 6000 && map.len() < 40_000, "{} points", map.len());
@@ -794,23 +800,33 @@ mod tests {
             let p = map.pos(*d);
             let off = (p[0] - l.stop[0]).hypot(p[2] - l.stop[1]);
             assert!(off < 250.0, "{} drop-off {off} from its road point", l.name);
-            assert!(from[*d as usize].is_finite() && from[*d as usize] > 1000.0, "{}", l.name);
+            assert!(from[*d as usize].is_finite() && from[*d as usize] > 500.0, "{}", l.name);
             eprintln!("  {:<18} {:>7.0} from the spawn", l.name, from[*d as usize]);
         }
-        // The streets are covered: a road point within a cell of every sample down the middle of each avenue and street.
+        // The streets are covered: a road point within a cell of every sample down the middle of every street (on its
+        // own storey: the bridges and the tunnel included), away from the ramps.
         let mut missing = vec![];
-        for (x, _) in cc::AVENUES {
-            let mut z = cc::WALL_N + 200.0;
-            while z < 9800.0 {
-                if city.plinth_at(x, z).is_none() && !city.ramps.iter().any(|r| (r.at[0] - x).abs() < 700.0 && (r.at[1] - z).abs() < 700.0) {
-                    let n = map.nearest([x, city.floor(x, z), z]).map(|n| map.pos(n)).unwrap();
-                    if (n[0] - x).hypot(n[2] - z) > CELL * 1.5 {
-                        missing.push((x, z));
-                    }
+        let mut samples = 0;
+        for r in &city.roads {
+            let mut s = 0.0;
+            while s <= r.length() {
+                let (p, _) = r.at(s);
+                s += 400.0;
+                if city.ramps.iter().any(|m| (m.at[0] - p[0]).hypot(m.at[1] - p[1]) < m.length + 500.0) {
+                    continue;
                 }
-                z += 400.0;
+                samples += 1;
+                let y = city.road_y(p[0], p[1]);
+                let near = map.nodes.iter().enumerate().any(|(k, _)| {
+                    let q = map.pos(k as u32);
+                    (q[0] - p[0]).abs() <= CELL * 1.5 && (q[2] - p[1]).abs() <= CELL * 1.5 && (q[1] - y).abs() < 150.0
+                });
+                if !near {
+                    missing.push((r.name, p[0].round(), p[1].round()));
+                }
             }
         }
+        eprintln!("  {samples} street samples, {} without road points", missing.len());
         assert!(missing.is_empty(), "streets without road points: {missing:?}");
     }
 
@@ -819,7 +835,7 @@ mod tests {
     #[test]
     fn the_auto_driver_delivers_fares_in_town() {
         let mut sim = town_sim();
-        let map = RoadMap::build(&sim.course.world, sim.mario.pos, CELL, 40_000);
+        let map = RoadMap::build_with(&sim.course.world, sim.mario.pos, CELL, 40_000, cc::KART_ROOM, &|p| cc::city().shut_in(p));
         let city = cc::city();
         let mut traffic = Traffic::new(city);
         let mut ride = Ride::summon(&mut sim).expect("the kart");
@@ -877,8 +893,77 @@ mod tests {
             }
         }
         eprintln!("delivered {delivered}, lost {lost}, bumps {bumps}, fares {fares:.1?}, score {}", run.score);
+        if std::env::var_os("JUMPMAN_COURIER_TRACE").is_some() {
+            let p = ride.pos();
+            for b in city.buildings.iter().filter(|b| (b.obb.c[0] - p[0]).hypot(b.obb.c[1] - p[2]) < 1500.0) {
+                eprintln!("  near: building {:?} base {:.0} top {:.0}", b.obb, b.base, b.top);
+            }
+            for s in city.solids.iter().filter(|s| s.ring.iter().any(|q| (q[0] - p[0]).hypot(q[1] - p[2]) < 800.0)) {
+                eprintln!("  near: solid {:?} {:.0}..{:.0}", s.ring, s.y0, s.y1);
+            }
+            eprintln!("  floors {:?}, road {:?}", city.floors(p[0], p[2]), city.road_at(p[0], p[2]).map(|r| r.name));
+        }
         assert!(delivered >= 4, "only {delivered} deliveries (lost {lost})");
         assert!(lost <= 1);
+    }
+
+    /// The auto driver gets from the spawn out along the causeway to the Lighthouse, and from the beach up the hill
+    /// (the far ends of the town) without getting stuck.
+    #[test]
+    fn the_auto_driver_reaches_the_far_ends_of_town() {
+        let mut sim = town_sim();
+        let map = RoadMap::build_with(&sim.course.world, sim.mario.pos, CELL, 40_000, cc::KART_ROOM, &|p| cc::city().shut_in(p));
+        let city = cc::city();
+        let mut ride = Ride::summon(&mut sim).expect("the kart");
+        let mut bot = AutoDriver::default();
+        for name in ["Lighthouse", "Windmill", "Chomp Square", "Pier"] {
+            let l = city.landmarks.iter().find(|l| l.name == name).unwrap();
+            let dest = map.nearest([l.stop[0], city.floor(l.stop[0], l.stop[1]), l.stop[1]]).unwrap();
+            let field = map.distances(dest);
+            let mut t = 0.0;
+            let mut ended = 0;
+            loop {
+                let (x, y, _) = bot.steer(&map, &field, ride.pos(), ride.yaw() * PI / 32768.0, ride.speed());
+                if let Tick::Ended(why) = ride.pre_tick(&mut sim, &pad(x, y, 0, 0)) {
+                    ended += 1;
+                    if ended < 4 {
+                        eprintln!("  the ride ended ({why:?}) at {:?}", ride.pos());
+                    }
+                    for _ in 0..30 {
+                        sim.tick(&ControllerSnapshot::default());
+                    }
+                    ride = Ride::summon(&mut sim).expect("back in the kart");
+                }
+                sim.tick(&ControllerSnapshot::default());
+                t += 1.0 / TICKS;
+                if std::env::var_os("JUMPMAN_COURIER_TRACE").is_some() && (t * TICKS) as u32 % 30 == 0 {
+                    let p = ride.pos();
+                    let n = map.nearest(p).unwrap();
+                    let g = map.pos(map.ahead(&field, n, 3));
+                    eprintln!("    t={t:.1} kart ({:.0},{:.0},{:.0}) yaw {:.2} speed {:.0} steer ({x:.0},{y:.0}) node {:?} f {:.0} goal {:?}", p[0], p[1], p[2], ride.yaw() * PI / 32768.0, ride.speed(), map.pos(n), field[n as usize], g);
+                }
+                let p = ride.pos();
+                if (p[0] - l.stop[0]).hypot(p[2] - l.stop[1]) < 400.0 {
+                    break;
+                }
+                if t >= 60.0 {
+                    for w in city.rails.iter().chain(&city.walls).filter(|w| nearest_seg(w.a, w.b, [p[0], p[2]]) < 900.0) {
+                        eprintln!("  near: wall {:?}-{:?} {:.0}..{:.0}", w.a, w.b, w.y0, w.y1);
+                    }
+                    for s in city.solids.iter().filter(|s| s.ring.iter().any(|q| (q[0] - p[0]).hypot(q[1] - p[2]) < 900.0)) {
+                        eprintln!("  near: solid {:?} {:.0}..{:.0}", s.ring, s.y0, s.y1);
+                    }
+                    let n = map.nearest(p).unwrap();
+                    eprintln!("  floors {:?} road {:?} node {:?} field {}", city.floors(p[0], p[2]), city.road_at(p[0], p[2]).map(|r| r.name), map.pos(n), field[n as usize]);
+                }
+                assert!(t < 60.0, "stuck on the way to the {name} at {p:?}");
+            }
+            eprintln!("  reached the {name} in {t:.1}s");
+        }
+    }
+
+    fn nearest_seg(a: [f64; 2], b: [f64; 2], p: [f64; 2]) -> f64 {
+        cc::nearest_on(&[a, b], p).0
     }
 
     fn assets() -> Option<std::path::PathBuf> {
