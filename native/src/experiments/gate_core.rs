@@ -423,10 +423,163 @@ pub struct Preview {
     pub air: bool,
 }
 
-/// Preview of wave `wave` (1-based); empty past the last wave.
+/// The six harder waves of the Heroic challenge (Castle Lawn): dense columns, two bosses, flyers throughout.
+pub const HEROIC_TABLE: [&[Group]; 6] = [
+    &[g(Goomba, 24, 16, 0), g(Bomb, 10, 24, 120), g(Bat, 8, 30, 200)],
+    &[g(Bully, 6, 60, 0), g(Spiny, 8, 50, 60), g(Wolfos, 6, 50, 160), g(Boo, 10, 30, 90)],
+    &[g(KingBomb, 1, 1, 60), g(Koopa, 3, 140, 0), g(Lakitu, 3, 120, 100), g(Tektite, 8, 34, 140)],
+    &[g(Boo, 16, 24, 0), g(Peahat, 2, 200, 60), g(Bully, 6, 60, 80), g(Bigbutt, 2, 200, 160), g(Bat, 10, 22, 220)],
+    &[g(Chomp, 1, 1, 90), g(Spiny, 10, 40, 0), g(Lakitu, 4, 100, 60), g(Koopa, 4, 120, 120), g(Wolfos, 8, 30, 200)],
+    &[g(Whomp, 1, 1, 60), g(Bully, 10, 40, 0), g(Boo, 14, 26, 40), g(Bigbutt, 3, 160, 120), g(Spiny, 8, 50, 160), g(Peahat, 2, 180, 200)],
+];
+
+/// How hard a campaign run is: foe health, starting coins and march speed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[repr(u8)]
+pub enum Difficulty {
+    Casual = 0,
+    #[default]
+    Normal = 1,
+    Veteran = 2,
+}
+
+pub const ALL_DIFFS: [Difficulty; 3] = [Difficulty::Casual, Difficulty::Normal, Difficulty::Veteran];
+
+impl Difficulty {
+    pub fn from_u8(v: u8) -> Self {
+        ALL_DIFFS[(v as usize).min(2)]
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Casual => "Casual",
+            Self::Normal => "Normal",
+            Self::Veteran => "Veteran",
+        }
+    }
+    pub fn blurb(self) -> &'static str {
+        match self {
+            Self::Casual => "Softer foes, more coins",
+            Self::Normal => "The intended fight",
+            Self::Veteran => "Tough, fast foes, fewer coins",
+        }
+    }
+    /// Foe health multiplier.
+    pub fn hp(self) -> f32 {
+        match self {
+            Self::Casual => 0.72,
+            Self::Normal => 1.0,
+            Self::Veteran => 1.32,
+        }
+    }
+    /// Foe speed multiplier.
+    pub fn speed(self) -> f32 {
+        match self {
+            Self::Veteran => 1.1,
+            _ => 1.0,
+        }
+    }
+    pub fn coins(self) -> u32 {
+        match self {
+            Self::Casual => 520,
+            Self::Normal => START_COINS,
+            Self::Veteran => 340,
+        }
+    }
+}
+
+/// The campaign or a map's challenge (unlocked by three stars on that map).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Mode {
+    #[default]
+    Campaign,
+    /// Six harder waves; the gate falls at the first leak.
+    Heroic,
+    /// The last six campaign waves with at most [`IRON_TOWERS`] towers and a single life.
+    Iron,
+}
+
+pub const IRON_TOWERS: usize = 8;
+pub const CHALLENGE_WAVES: u32 = 6;
+
+impl Mode {
+    /// Each map's one challenge.
+    pub fn challenge_of(map: usize) -> Mode {
+        if map % 2 == 0 { Mode::Heroic } else { Mode::Iron }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Campaign => "Campaign",
+            Self::Heroic => "Heroic",
+            Self::Iron => "Iron",
+        }
+    }
+    pub fn blurb(self) -> &'static str {
+        match self {
+            Self::Campaign => "15 waves",
+            Self::Heroic => "Six harder waves. One leak and the gate falls.",
+            Self::Iron => "The last six waves with eight towers and one life.",
+        }
+    }
+    pub fn waves(self) -> u32 {
+        match self {
+            Self::Campaign => WAVES,
+            _ => CHALLENGE_WAVES,
+        }
+    }
+    pub fn lives(self) -> i32 {
+        match self {
+            Self::Campaign => START_LIVES,
+            _ => 1,
+        }
+    }
+    pub fn max_towers(self) -> usize {
+        match self {
+            Self::Iron => IRON_TOWERS,
+            _ => MAX_TOWERS,
+        }
+    }
+    /// The groups of wave `wave` (1-based) in this mode, and the wave number its health scales with.
+    pub fn groups(self, wave: u32) -> Option<(&'static [Group], u32)> {
+        let i = (wave as usize).checked_sub(1)?;
+        match self {
+            Self::Campaign => WAVE_TABLE.get(i).map(|g| (*g, wave)),
+            Self::Heroic => HEROIC_TABLE.get(i).map(|g| (*g, wave * 2 + 1)),
+            Self::Iron => WAVE_TABLE.get(i + (WAVES - CHALLENGE_WAVES) as usize).map(|g| (*g, wave + WAVES - CHALLENGE_WAVES)),
+        }
+    }
+    pub fn start_coins(self, diff: Difficulty) -> u32 {
+        match self {
+            Self::Campaign => diff.coins(),
+            Self::Heroic => 900,
+            Self::Iron => 1500,
+        }
+    }
+}
+
+/// Stars for a won run: three with nearly every life kept, two with most, one otherwise (0 for a loss).
+pub fn stars_for(won: bool, lives: i32, max_lives: i32) -> u8 {
+    if !won {
+        return 0;
+    }
+    let (l, m) = (lives.max(0), max_lives.max(1));
+    if l * 10 >= m * 9 {
+        3
+    } else if l * 10 >= m * 3 {
+        2
+    } else {
+        1
+    }
+}
+
+/// Preview of campaign wave `wave` (1-based); empty past the last wave.
 pub fn preview(wave: u32) -> Preview {
+    preview_in(Mode::Campaign, wave)
+}
+
+/// Preview of wave `wave` (1-based) of `mode`; empty past the last wave.
+pub fn preview_in(mode: Mode, wave: u32) -> Preview {
     let mut p = Preview::default();
-    let Some(groups) = WAVE_TABLE.get((wave as usize).wrapping_sub(1)) else { return p };
+    let Some((groups, _)) = mode.groups(wave) else { return p };
     for gr in groups.iter().take(6) {
         p.kinds[p.n] = gr.kind as u8;
         p.counts[p.n] = gr.count;
@@ -466,11 +619,16 @@ pub struct Enemy {
     pub cd: u16,
     pub dash_t: u16,
     pub flash: u8,
+    /// Ticks a Hex Eye's mark lasts (a marked foe takes [`HEX_MULT`] damage from everything).
+    pub hex_t: u16,
 }
+
+/// Damage multiplier on a foe marked by a Hex Eye.
+pub const HEX_MULT: f32 = 1.3;
 
 impl Default for Enemy {
     fn default() -> Self {
-        Self { alive: false, kind: EKind::Goomba, uid: 0, lane: 0, air: false, seg: 0, off: 0.0, lat: 0.0, pos: [0.0; 2], prev: [0.0; 2], dir: [1.0, 0.0], hp: 0.0, max_hp: 1.0, armor: 0.0, speed: 0.0, radius: 40.0, slow: 1.0, slow_t: 0, burn: 0.0, burn_t: 0, stun_t: 0, cd: 0, dash_t: 0, flash: 0 }
+        Self { alive: false, kind: EKind::Goomba, uid: 0, lane: 0, air: false, seg: 0, off: 0.0, lat: 0.0, pos: [0.0; 2], prev: [0.0; 2], dir: [1.0, 0.0], hp: 0.0, max_hp: 1.0, armor: 0.0, speed: 0.0, radius: 40.0, slow: 1.0, slow_t: 0, burn: 0.0, burn_t: 0, stun_t: 0, cd: 0, dash_t: 0, flash: 0, hex_t: 0 }
     }
 }
 
@@ -550,7 +708,96 @@ impl TKind {
             Self::Spout => s([80, 70, 120], [0.0; 3], [90.0, 90.0, 90.0], [0.0; 3], [0.0; 3], [2.0, 4.0, 7.0]),
         }
     }
+    /// The two specialisations of the final upgrade (`b` = 1 or 2).
+    pub fn branch_name(self, b: u8) -> &'static str {
+        match (self, b) {
+            (Self::Bombard, 1) => "Big Bertha",
+            (Self::Bombard, _) => "Cluster Mortar",
+            (Self::Slab, 1) => "Quake Slab",
+            (Self::Slab, _) => "Iron Slab",
+            (Self::Bloom, 1) => "Inferno",
+            (Self::Bloom, _) => "Twin Bloom",
+            (Self::Eye, 1) => "Frost Eye",
+            (Self::Eye, _) => "Hex Eye",
+            (Self::Prism, 1) => "Sun Lance",
+            (Self::Prism, _) => "Splitter",
+            (Self::Spout, 1) => "Mint",
+            (Self::Spout, _) => "Treasury",
+        }
+    }
+    pub fn branch_blurb(self, b: u8) -> &'static str {
+        match (self, b) {
+            (Self::Bombard, 1) => "Huge shells: double damage, wider blast, slower",
+            (Self::Bombard, _) => "Each shell bursts into three bomblets",
+            (Self::Slab, 1) => "Wider slam, stuns twice as long",
+            (Self::Slab, _) => "Crushing slams that ignore armor",
+            (Self::Bloom, 1) => "Burns twice as hot and spreads to neighbours",
+            (Self::Bloom, _) => "Fires at two foes at once",
+            (Self::Eye, 1) => "Deep slow; freezes foes solid now and then",
+            (Self::Eye, _) => "Marks foes: they take 30% more from everything",
+            (Self::Prism, 1) => "A longer, far stronger beam",
+            (Self::Prism, _) => "Three beams in a fan",
+            (Self::Spout, 1) => "Pays twice as much",
+            (Self::Spout, _) => "Pays interest on your coins each wave",
+        }
+    }
+    /// Price of the final upgrade (either branch).
+    pub fn branch_cost(self) -> u32 {
+        (self.spec(2).cost * 13 / 10).div_ceil(5) * 5
+    }
+    /// Stats of a tower at `level` with specialisation `branch` (0 = none).
+    pub fn spec_of(self, level: u8, branch: u8) -> TSpec {
+        let mut s = self.spec(level);
+        if branch == 0 || level < 2 {
+            return s;
+        }
+        match (self, branch) {
+            (Self::Bombard, 1) => {
+                s.damage *= 1.9;
+                s.radius *= 1.35;
+                s.interval *= 1.25;
+                s.range += 60.0;
+            }
+            (Self::Bombard, _) => s.damage *= 1.05,
+            (Self::Slab, 1) => {
+                s.range *= 1.3;
+                s.radius *= 1.3;
+                s.effect *= 2.0;
+            }
+            (Self::Slab, _) => s.damage *= 2.0,
+            (Self::Bloom, 1) => {
+                s.effect *= 2.0;
+                s.damage *= 1.15;
+            }
+            (Self::Bloom, _) => s.damage *= 1.15,
+            (Self::Eye, 1) => {
+                s.effect = 0.65;
+                s.damage = 0.0;
+                s.interval = 75.0;
+            }
+            (Self::Eye, _) => {
+                s.damage = 8.0;
+                s.range *= 1.1;
+            }
+            (Self::Prism, 1) => {
+                s.damage *= 1.75;
+                s.range *= 1.15;
+                s.radius *= 1.4;
+            }
+            (Self::Prism, _) => s.damage *= 1.05,
+            (Self::Spout, 1) => s.effect *= 2.0,
+            (Self::Spout, _) => {}
+        }
+        s
+    }
 }
+
+/// Frost Eye: how long a freeze holds (ticks) and Treasury's interest (percent of coins held, capped).
+pub const FROST_TICKS: f32 = 30.0;
+pub const TREASURY_PERCENT: u32 = 12;
+pub const TREASURY_CAP: u32 = 90;
+/// Inferno: how far a burn spreads from the foe a fireball hits.
+pub const INFERNO_SPREAD: f32 = 170.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
@@ -600,11 +847,13 @@ pub struct Tower {
     /// View: yaw toward the last target and a short "just fired" counter.
     pub aim: f32,
     pub fired: u8,
+    /// The final upgrade's specialisation: 0 none yet, 1 or 2 (see [`TKind::branch_name`]).
+    pub branch: u8,
 }
 
 impl Default for Tower {
     fn default() -> Self {
-        Self { alive: false, kind: TKind::Bombard, level: 0, cell: (0, 0), pos: [0.0; 2], cd: 0.0, mode: Target::First, spent: 0, jam: 0, rally: false, od_t: 0, od_cd: 0, dealt: 0.0, kills: 0, aim: 0.0, fired: 0 }
+        Self { alive: false, kind: TKind::Bombard, level: 0, cell: (0, 0), pos: [0.0; 2], cd: 0.0, mode: Target::First, spent: 0, jam: 0, rally: false, od_t: 0, od_cd: 0, dealt: 0.0, kills: 0, aim: 0.0, fired: 0, branch: 0 }
     }
 }
 
@@ -750,23 +999,44 @@ pub struct Gate {
     next_uid: u32,
     pub kills: u32,
     pub earned: u32,
+    /// Damage per tower kind over the whole run (survives selling), and towers specialised.
+    pub dealt_by_kind: [f32; 6],
+    pub branches: u32,
     pub ev: Events,
     pub cap: usize,
     spawn_count: u32,
+    pub diff: Difficulty,
+    pub mode: Mode,
+    /// Waves in this run (15 for the campaign, 6 for a challenge).
+    pub waves: u32,
+    pub max_towers: usize,
+    /// Coins the last early call paid (for the toast).
+    pub last_call_bonus: u32,
 }
 
 const NO_SRC: usize = usize::MAX;
 
 impl Gate {
     pub fn new(seed: u64, map: usize) -> Self {
+        Self::with(seed, map, Difficulty::Normal, Mode::Campaign)
+    }
+
+    /// A run of `map` at `diff` in `mode` (a challenge ignores the difficulty's coins but keeps its foe scaling).
+    pub fn with(seed: u64, map: usize, diff: Difficulty, mode: Mode) -> Self {
+        let lives = mode.lives();
         Self {
+            diff,
+            mode,
+            waves: mode.waves(),
+            max_towers: mode.max_towers(),
+            last_call_bonus: 0,
             map: Map::new(map),
             rng: Rng::new(seed),
             tick: 0,
             phase: Phase::Playing,
-            coins: START_COINS,
-            lives: START_LIVES,
-            max_lives: START_LIVES,
+            coins: mode.start_coins(diff),
+            lives,
+            max_lives: lives,
             wave: 0,
             waves_cleared: 0,
             timer: FIRST_WAVE_SECS * TICKS_PER_SEC,
@@ -787,6 +1057,8 @@ impl Gate {
             next_uid: 1,
             kills: 0,
             earned: 0,
+            dealt_by_kind: [0.0; 6],
+            branches: 0,
             ev: Events::default(),
             cap: enemy_cap(),
             spawn_count: 0,
@@ -804,7 +1076,19 @@ impl Gate {
     }
     /// Wave number the preview panel should show (the one that comes next, else the current).
     pub fn next_wave(&self) -> u32 {
-        (self.wave + 1).min(WAVES)
+        (self.wave + 1).min(self.waves)
+    }
+    /// Stars this run earns as it stands (0 unless won).
+    pub fn stars(&self) -> u8 {
+        stars_for(self.phase == Phase::Won, self.lives, self.max_lives)
+    }
+    /// Coins calling the next wave right now would pay: more for more time skipped, more in later waves.
+    pub fn call_bonus(&self) -> u32 {
+        if self.over() || self.spawning || self.wave >= self.waves {
+            return 0;
+        }
+        let secs = self.timer / TICKS_PER_SEC;
+        secs * (4 + self.wave) / 4
     }
     pub fn hero_damage_mult(&self) -> f32 {
         1.0 + 0.10 * (self.wave.max(1) - 1) as f32
@@ -822,7 +1106,7 @@ impl Gate {
         if self.tower_at(cell).is_some() {
             return Err(BuildError::Occupied);
         }
-        if self.tower_count() >= MAX_TOWERS {
+        if self.tower_count() >= self.max_towers {
             return Err(BuildError::TowerCap);
         }
         if self.coins < kind.spec(0).cost {
@@ -861,6 +1145,38 @@ impl Gate {
         Ok(())
     }
 
+    /// Price of tower `i`'s final upgrade (pick a branch), or `None` until it is at level 3 or once it has one.
+    pub fn branch_cost(&self, i: usize) -> Option<u32> {
+        let t = self.towers.get(i).filter(|t| t.alive)?;
+        (t.level == 2 && t.branch == 0).then(|| t.kind.branch_cost())
+    }
+
+    /// Specialise tower `i` into branch `b` (1 or 2).
+    pub fn specialise(&mut self, i: usize, b: u8) -> Result<(), BuildError> {
+        if self.over() {
+            return Err(BuildError::Over);
+        }
+        if !(1..=2).contains(&b) {
+            return Err(BuildError::NotBuildable);
+        }
+        let cost = self.branch_cost(i).ok_or(BuildError::NotBuildable)?;
+        if self.coins < cost {
+            return Err(BuildError::NoCoins);
+        }
+        self.coins -= cost;
+        self.branches += 1;
+        let t = &mut self.towers[i];
+        t.branch = b;
+        t.spent += cost;
+        Ok(())
+    }
+
+    /// Current stats of tower `i` (level and branch).
+    pub fn tspec(&self, i: usize) -> TSpec {
+        let t = &self.towers[i];
+        t.kind.spec_of(t.level, t.branch)
+    }
+
     pub fn sell_value(&self, i: usize) -> u32 {
         self.towers.get(i).filter(|t| t.alive).map_or(0, |t| t.spent * SELL_PERCENT / 100)
     }
@@ -880,12 +1196,13 @@ impl Gate {
         }
     }
 
-    /// Start the next wave now (only between waves); pays a small bonus for the time saved.
+    /// Start the next wave now (only between waves); pays [`Gate::call_bonus`] for the time saved.
     pub fn call_wave(&mut self) -> bool {
-        if self.over() || self.spawning || self.wave >= WAVES {
+        if self.over() || self.spawning || self.wave >= self.waves {
             return false;
         }
-        let bonus = self.timer / (3 * TICKS_PER_SEC);
+        let bonus = self.call_bonus();
+        self.last_call_bonus = bonus;
         self.coins += bonus;
         self.earned += bonus;
         self.timer = 0;
@@ -911,8 +1228,9 @@ impl Gate {
         let lane = lane % lanes.len();
         let mut seg = 0;
         let (pos, dir) = lanes[lane].sample(&mut seg, off, lat);
-        let hp = st.hp * wave_hp_mult(self.wave);
-        self.enemies[i] = Enemy { alive: true, kind, uid: self.next_uid, lane: lane as u8, air, seg, off, lat, pos, prev: pos, dir, hp, max_hp: hp, armor: st.armor, speed: st.speed, radius: st.radius, cd: ability_period(kind), ..Enemy::default() };
+        let scale_wave = self.mode.groups(self.wave.max(1)).map_or(self.wave, |g| g.1);
+        let hp = st.hp * wave_hp_mult(scale_wave) * self.diff.hp();
+        self.enemies[i] = Enemy { alive: true, kind, uid: self.next_uid, lane: lane as u8, air, seg, off, lat, pos, prev: pos, dir, hp, max_hp: hp, armor: st.armor, speed: st.speed * self.diff.speed(), radius: st.radius, cd: ability_period(kind), ..Enemy::default() };
         self.next_uid = self.next_uid.wrapping_add(1).max(1);
         self.alive_enemies += 1;
         if kind.is_boss() {
@@ -922,7 +1240,7 @@ impl Gate {
     }
 
     fn run_spawns(&mut self) {
-        let groups = WAVE_TABLE[(self.wave - 1) as usize];
+        let groups = self.mode.groups(self.wave).map_or(&[][..], |g| g.0);
         let mut pending = false;
         for (gi, gr) in groups.iter().enumerate().take(6) {
             if self.spawned[gi] >= gr.count {
@@ -942,7 +1260,7 @@ impl Gate {
         self.wave_tick += 1;
         if !pending {
             self.spawning = false;
-            if self.wave < WAVES {
+            if self.wave < self.waves {
                 self.timer = INTERWAVE_SECS * TICKS_PER_SEC;
             }
         }
@@ -963,10 +1281,15 @@ impl Gate {
             return false;
         }
         let eff = if ignore_armor { dmg } else { (dmg - e.armor).max(dmg * 0.2) };
+        let eff = if e.hex_t > 0 { eff * HEX_MULT } else { eff };
         e.hp -= eff;
         e.flash = 4;
         if src != NO_SRC {
             self.towers[src].dealt += eff;
+            let k = self.towers[src].kind as usize + 1;
+            if (1..=6).contains(&k) {
+                self.dealt_by_kind[k - 1] += eff;
+            }
         }
         if self.enemies[i].hp <= 0.0 {
             self.kill(i, src);
@@ -1050,7 +1373,7 @@ impl Gate {
     /// The enemy tower `ti` would shoot, by its targeting mode (ties go to the lowest slot).
     pub fn pick_target(&self, ti: usize) -> Option<usize> {
         let t = &self.towers[ti];
-        let range = t.kind.spec(t.level).range;
+        let range = self.tspec(ti).range;
         let ground_only = t.kind.ground_only();
         let mut best: Option<(usize, f32)> = None;
         for (i, e) in self.enemies.iter().enumerate() {
@@ -1091,7 +1414,7 @@ impl Gate {
         // Wave director.
         if self.spawning {
             self.run_spawns();
-        } else if self.wave < WAVES {
+        } else if self.wave < self.waves {
             self.timer = self.timer.saturating_sub(1);
             if self.timer == 0 {
                 self.start_wave();
@@ -1110,11 +1433,19 @@ impl Gate {
             let bonus = 20 + 6 * self.wave;
             self.coins += bonus;
             self.earned += bonus;
+            // Treasury spouts pay interest on the coins held.
+            let banks = self.towers.iter().filter(|t| t.alive && t.kind == TKind::Spout && t.branch == 2).count() as u32;
+            if banks > 0 {
+                let interest = (self.coins * TREASURY_PERCENT / 100).min(TREASURY_CAP) * banks;
+                self.coins += interest;
+                self.earned += interest;
+                self.ev.income = true;
+            }
         }
         if self.lives <= 0 && !self.god {
             self.phase = Phase::Lost;
             self.ev.lost = true;
-        } else if self.wave >= WAVES && !self.spawning && self.alive_enemies == 0 {
+        } else if self.wave >= self.waves && !self.spawning && self.alive_enemies == 0 {
             self.phase = Phase::Won;
             self.ev.won = true;
         }
@@ -1126,8 +1457,9 @@ impl Gate {
             if !self.towers[ti].alive {
                 continue;
             }
-            let (kind, level) = (self.towers[ti].kind, self.towers[ti].level);
-            let spec = kind.spec(level);
+            let kind = self.towers[ti].kind;
+            let branch = self.towers[ti].branch;
+            let spec = self.tspec(ti);
             let pos = self.towers[ti].pos;
             let hd = (pos[0] - hero.pos[0]).hypot(pos[1] - hero.pos[1]);
             {
@@ -1151,6 +1483,25 @@ impl Gate {
                     continue;
                 }
             }
+            if kind == TKind::Eye {
+                // The aura holds every tick: slow (and a Hex Eye's mark) on everything in range.
+                let slow = spec.effect + if self.towers[ti].rally { 0.05 } else { 0.0 };
+                let mut any = false;
+                for i in 0..ENEMY_SLOTS {
+                    let e = &self.enemies[i];
+                    if !e.alive || (e.pos[0] - pos[0]).hypot(e.pos[1] - pos[1]) > spec.range + e.radius {
+                        continue;
+                    }
+                    any = true;
+                    self.set_slow(i, slow);
+                    if branch == 2 {
+                        self.enemies[i].hex_t = 6;
+                    }
+                }
+                if any {
+                    self.towers[ti].fired = self.towers[ti].fired.max(2);
+                }
+            }
             let rate = (if self.towers[ti].rally { 1.3 } else { 1.0 }) * (if self.towers[ti].od_t > 0 { 1.6 } else { 1.0 });
             self.towers[ti].cd -= rate;
             if self.towers[ti].cd > 0.0 {
@@ -1166,9 +1517,15 @@ impl Gate {
                     self.towers[ti].fired = 6;
                 }
                 TKind::Eye => {
-                    // Aura: slow everyone in range every tick; chip damage on the interval at level 3.
+                    // Aura: slow everyone in range every tick; chip damage on the interval at level 3. A Frost Eye
+                    // freezes everyone in range on its interval instead; a Hex Eye marks them (more damage taken).
+                    // (The slow and the mark were applied above, every tick.)
                     let chip = spec.damage > 0.0;
-                    let slow = spec.effect + if self.towers[ti].rally { 0.05 } else { 0.0 };
+                    let freeze = branch == 1;
+                    if !(chip || freeze) {
+                        self.towers[ti].cd = 0.0;
+                        continue;
+                    }
                     let mut any = false;
                     for i in 0..ENEMY_SLOTS {
                         let e = &self.enemies[i];
@@ -1176,15 +1533,20 @@ impl Gate {
                             continue;
                         }
                         any = true;
-                        self.set_slow(i, slow);
+                        if freeze {
+                            self.apply_stun(i, FROST_TICKS);
+                        }
                         if chip {
                             self.damage(i, spec.damage, true, ti);
                         }
                     }
-                    // Level 3 pulses its chip damage on the interval; the slow is applied every tick.
-                    self.towers[ti].cd = if chip { self.towers[ti].cd + spec.interval } else { 0.0 };
+                    // The pulse waits out the interval once it has hit someone.
+                    self.towers[ti].cd = if any { self.towers[ti].cd + spec.interval } else { 0.0 };
                     if any {
-                        self.towers[ti].fired = 2;
+                        self.towers[ti].fired = if freeze { 10 } else { 4 };
+                        if freeze {
+                            self.fx_push(4, pos, spec.range, 12);
+                        }
                     }
                 }
                 TKind::Slab => {
@@ -1198,7 +1560,8 @@ impl Gate {
                         if !e.alive || e.air || (e.pos[0] - pos[0]).hypot(e.pos[1] - pos[1]) > spec.range + e.radius {
                             continue;
                         }
-                        self.damage(i, spec.damage, false, ti);
+                        // An Iron Slab crushes through armor.
+                        self.damage(i, spec.damage, branch == 2, ti);
                         if self.enemies[i].alive {
                             self.apply_stun(i, spec.effect);
                         }
@@ -1228,28 +1591,47 @@ impl Gate {
                             let flight = (dist / 24.0).clamp(8.0, 34.0);
                             let v = e.speed * e.slow * if e.stun_t > 0 { 0.0 } else { 1.0 };
                             let dest = [e.pos[0] + e.dir[0] * v * flight, e.pos[1] + e.dir[1] * v * flight];
-                            self.spawn_proj(Proj { alive: true, kind: 1, pos, prev: pos, dest, target: 0, t: flight as u16, total: flight as u16, damage: spec.damage, radius: spec.radius, burn: 0.0, src: ti as u8 });
+                            // A Cluster Mortar's shell carries three bomblets (`burn` > 0 marks it).
+                            let cluster = if branch == 2 { 1.0 } else { 0.0 };
+                            self.spawn_proj(Proj { alive: true, kind: 1, pos, prev: pos, dest, target: 0, t: flight as u16, total: flight as u16, damage: spec.damage, radius: spec.radius, burn: cluster, src: ti as u8 });
                         }
                         TKind::Bloom => {
-                            self.spawn_proj(Proj { alive: true, kind: 2, pos, prev: pos, dest: e.pos, target: e.uid, t: 40, total: 40, damage: spec.damage, radius: 0.0, burn: spec.effect, src: ti as u8 });
-                        }
-                        _ => {
-                            let d = [to[0] / dist, to[1] / dist];
-                            let end = [pos[0] + d[0] * spec.range, pos[1] + d[1] * spec.range];
-                            for i in 0..ENEMY_SLOTS {
-                                let e = &self.enemies[i];
-                                if !e.alive {
-                                    continue;
-                                }
-                                let r = [e.pos[0] - pos[0], e.pos[1] - pos[1]];
-                                let along = r[0] * d[0] + r[1] * d[1];
-                                let across = (r[0] * d[1] - r[1] * d[0]).abs();
-                                if along > 0.0 && along <= spec.range + e.radius && across <= spec.radius + e.radius {
-                                    self.damage(i, spec.damage, false, ti);
+                            // An Inferno's fireball (negative burn) spreads its flames on impact.
+                            let burn = if branch == 1 { -spec.effect } else { spec.effect };
+                            self.spawn_proj(Proj { alive: true, kind: 2, pos, prev: pos, dest: e.pos, target: e.uid, t: 40, total: 40, damage: spec.damage, radius: 0.0, burn, src: ti as u8 });
+                            // A Twin Bloom fires a second fireball at another foe in range.
+                            if branch == 2 {
+                                if let Some(j) = self.second_target(ti, target) {
+                                    let f = self.enemies[j];
+                                    self.spawn_proj(Proj { alive: true, kind: 2, pos, prev: pos, dest: f.pos, target: f.uid, t: 40, total: 40, damage: spec.damage, radius: 0.0, burn: spec.effect, src: ti as u8 });
                                 }
                             }
-                            if let Some(b) = self.beams.iter().position(|b| !b.alive) {
-                                self.beams[b] = Beam { alive: true, from: pos, to: end, ttl: 6 };
+                        }
+                        _ => {
+                            // A Splitter fans out three beams.
+                            let angles: &[f32] = if branch == 2 { &[0.0, -0.32, 0.32] } else { &[0.0] };
+                            let mut hit = [false; ENEMY_SLOTS];
+                            for &a in angles {
+                                let base = [to[0] / dist, to[1] / dist];
+                                let (s, c) = a.sin_cos();
+                                let d = [base[0] * c - base[1] * s, base[0] * s + base[1] * c];
+                                let end = [pos[0] + d[0] * spec.range, pos[1] + d[1] * spec.range];
+                                for i in 0..ENEMY_SLOTS {
+                                    let e = &self.enemies[i];
+                                    if !e.alive || hit[i] {
+                                        continue;
+                                    }
+                                    let r = [e.pos[0] - pos[0], e.pos[1] - pos[1]];
+                                    let along = r[0] * d[0] + r[1] * d[1];
+                                    let across = (r[0] * d[1] - r[1] * d[0]).abs();
+                                    if along > 0.0 && along <= spec.range + e.radius && across <= spec.radius + e.radius {
+                                        hit[i] = true;
+                                        self.damage(i, spec.damage, false, ti);
+                                    }
+                                }
+                                if let Some(b) = self.beams.iter().position(|b| !b.alive) {
+                                    self.beams[b] = Beam { alive: true, from: pos, to: end, ttl: 6 };
+                                }
                             }
                             self.ev.beam = true;
                         }
@@ -1257,6 +1639,38 @@ impl Gate {
                 }
             }
         }
+    }
+
+    /// Ground splash damage with falloff (half at the edge).
+    fn splash(&mut self, at: [f32; 2], radius: f32, damage: f32, src: usize) {
+        for i in 0..ENEMY_SLOTS {
+            let e = &self.enemies[i];
+            if !e.alive || e.air {
+                continue;
+            }
+            let d = (e.pos[0] - at[0]).hypot(e.pos[1] - at[1]);
+            if d <= radius + e.radius {
+                let fall = 1.0 - 0.5 * (d / (radius + e.radius)).min(1.0);
+                self.damage(i, damage * fall, false, src);
+            }
+        }
+    }
+
+    /// Another foe in tower `ti`'s range than `not` (the one furthest along), for a Twin Bloom.
+    fn second_target(&self, ti: usize, not: usize) -> Option<usize> {
+        let t = &self.towers[ti];
+        let range = self.tspec(ti).range;
+        let mut best: Option<(usize, f32)> = None;
+        for (i, e) in self.enemies.iter().enumerate() {
+            if !e.alive || i == not || (e.pos[0] - t.pos[0]).hypot(e.pos[1] - t.pos[1]) > range + e.radius {
+                continue;
+            }
+            let p = self.progress(e);
+            if best.is_none_or(|b| p > b.1) {
+                best = Some((i, p));
+            }
+        }
+        best.map(|b| b.0)
     }
 
     fn spawn_proj(&mut self, p: Proj) {
@@ -1283,15 +1697,15 @@ impl Gate {
                     self.ev.splash = true;
                     self.ev.at = p.dest;
                     self.fx_push(1, p.dest, p.radius, 8);
-                    for i in 0..ENEMY_SLOTS {
-                        let e = &self.enemies[i];
-                        if !e.alive || e.air {
-                            continue;
-                        }
-                        let d = (e.pos[0] - p.dest[0]).hypot(e.pos[1] - p.dest[1]);
-                        if d <= p.radius + e.radius {
-                            let fall = 1.0 - 0.5 * (d / (p.radius + e.radius)).min(1.0);
-                            self.damage(i, p.damage * fall, false, p.src as usize);
+                    self.splash(p.dest, p.radius, p.damage, p.src as usize);
+                    if p.burn > 0.0 {
+                        // Cluster Mortar: three bomblets burst around the landing point.
+                        let dir = self.rng.range(0.0, std::f32::consts::TAU);
+                        for k in 0..3 {
+                            let a = dir + k as f32 * std::f32::consts::TAU / 3.0;
+                            let at = [p.dest[0] + a.sin() * p.radius * 1.1, p.dest[1] + a.cos() * p.radius * 1.1];
+                            self.fx_push(1, at, p.radius * 0.6, 8);
+                            self.splash(at, p.radius * 0.6, p.damage * 0.45, p.src as usize);
                         }
                     }
                 }
@@ -1305,9 +1719,19 @@ impl Gate {
                 if dist <= step + 12.0 {
                     self.projs[pi].alive = false;
                     if let Some(i) = tgt {
+                        let at = self.enemies[i].pos;
                         self.damage(i, p.damage, false, p.src as usize);
                         if self.enemies[i].alive {
-                            self.apply_burn(i, p.burn);
+                            self.apply_burn(i, p.burn.abs());
+                        }
+                        if p.burn < 0.0 {
+                            // Inferno: the flames leap to every ground or air foe close by.
+                            for j in 0..ENEMY_SLOTS {
+                                let e = &self.enemies[j];
+                                if j != i && e.alive && (e.pos[0] - at[0]).hypot(e.pos[1] - at[1]) <= INFERNO_SPREAD + e.radius {
+                                    self.apply_burn(j, -p.burn * 0.6);
+                                }
+                            }
                         }
                     }
                 } else {
@@ -1327,6 +1751,7 @@ impl Gate {
             {
                 let e = &mut self.enemies[i];
                 e.flash = e.flash.saturating_sub(1);
+                e.hex_t = e.hex_t.saturating_sub(1);
                 if e.slow_t > 0 {
                     e.slow_t -= 1;
                     if e.slow_t == 0 {
@@ -1552,7 +1977,9 @@ impl Gate {
         let want = [TKind::Bombard, TKind::Bloom, TKind::Prism, TKind::Bloom, TKind::Slab, TKind::Eye, TKind::Prism, TKind::Bombard, TKind::Spout, TKind::Bloom];
         let n = self.tower_count();
         let kind = want[n % want.len()];
-        let target = (5 + self.wave as usize * 4 / 5).min(20);
+        // Challenges start rich: spend the purse on towers before upgrading.
+        let base = if self.mode == Mode::Campaign { 5 } else { 10 };
+        let target = (base + self.wave as usize * 4 / 5).min(20).min(self.max_towers);
         if n < target {
             if self.coins < kind.spec(0).cost {
                 return;
@@ -1579,18 +2006,42 @@ impl Gate {
                 return;
             }
         }
-        // Otherwise upgrade the cheapest upgrade available.
-        let mut pick: Option<(usize, u32)> = None;
+        // Otherwise the cheapest upgrade available, a final branch included.
+        let mut pick: Option<(usize, u32, bool)> = None;
         for i in 0..TOWER_SLOTS {
-            if let Some(c) = self.upgrade_cost(i) {
+            let next = self.upgrade_cost(i).map(|c| (c, false)).or_else(|| self.branch_cost(i).map(|c| (c, true)));
+            if let Some((c, branch)) = next {
                 if self.coins >= c && pick.is_none_or(|p| c < p.1) {
-                    pick = Some((i, c));
+                    pick = Some((i, c, branch));
                 }
             }
         }
-        if let Some((i, _)) = pick {
-            let _ = self.upgrade(i);
+        match pick {
+            Some((i, _, true)) => {
+                let b = self.bot_branch(i);
+                let _ = self.specialise(i, b);
+            }
+            Some((i, _, false)) => {
+                let _ = self.upgrade(i);
+            }
+            None => {}
         }
+    }
+
+    /// The bot's specialisation for tower `i`: alternate between the two branches across towers of a kind,
+    /// starting with the one that suits the bot's plain layout.
+    pub fn bot_branch(&self, i: usize) -> u8 {
+        let kind = self.towers[i].kind;
+        let first = match kind {
+            TKind::Bombard | TKind::Eye | TKind::Spout => 2,
+            _ => 1,
+        };
+        let (a, b) = self.towers.iter().filter(|t| t.alive && t.kind == kind).fold((0, 0), |acc, t| match t.branch {
+            1 => (acc.0 + 1, acc.1),
+            2 => (acc.0, acc.1 + 1),
+            _ => acc,
+        });
+        if a == b { first } else if a < b { 1 } else { 2 }
     }
 }
 
@@ -2162,10 +2613,228 @@ mod tests {
     fn calling_the_wave_early_pays_a_bonus_once() {
         let mut g = Gate::new(7, 0);
         let c = g.coins;
+        assert_eq!(g.call_bonus(), FIRST_WAVE_SECS, "a coin per second skipped on the first wave");
         assert!(g.call_wave());
         assert_eq!(g.wave, 1);
-        assert_eq!(g.coins, c + FIRST_WAVE_SECS / 3);
+        assert_eq!(g.coins, c + FIRST_WAVE_SECS);
+        assert_eq!(g.last_call_bonus, FIRST_WAVE_SECS);
         assert!(!g.call_wave(), "not while spawning");
+        assert_eq!(g.call_bonus(), 0);
+    }
+
+    #[test]
+    fn the_call_bonus_scales_with_the_time_skipped_and_the_wave() {
+        let mut g = Gate::new(7, 0);
+        g.timer = 20 * TICKS_PER_SEC;
+        let full = g.call_bonus();
+        g.timer = 5 * TICKS_PER_SEC;
+        let late = g.call_bonus();
+        assert!(full == 4 * late && late > 0, "{full} vs {late}");
+        g.wave = 8;
+        g.timer = 20 * TICKS_PER_SEC;
+        assert!(g.call_bonus() > full * 2, "later waves pay more per second: {}", g.call_bonus());
+    }
+
+    #[test]
+    fn stars_follow_the_lives_kept() {
+        assert_eq!(stars_for(false, 20, 20), 0, "a lost run earns nothing");
+        assert_eq!(stars_for(true, 20, 20), 3);
+        assert_eq!(stars_for(true, 18, 20), 3);
+        assert_eq!(stars_for(true, 17, 20), 2);
+        assert_eq!(stars_for(true, 6, 20), 2);
+        assert_eq!(stars_for(true, 5, 20), 1);
+        assert_eq!(stars_for(true, 1, 20), 1);
+        let mut g = Gate::new(1, 0);
+        assert_eq!(g.stars(), 0, "not before the run is won");
+        g.phase = Phase::Won;
+        g.lives = 12;
+        assert_eq!(g.stars(), 2);
+    }
+
+    #[test]
+    fn difficulty_scales_foe_health_speed_and_starting_coins() {
+        let mk = |d| Gate::with(1, 0, d, Mode::Campaign);
+        let (mut c, mut n, mut v) = (mk(Difficulty::Casual), mk(Difficulty::Normal), mk(Difficulty::Veteran));
+        assert!(c.coins > n.coins && n.coins > v.coins);
+        assert_eq!(n.coins, START_COINS);
+        let hp = |g: &mut Gate| {
+            let i = g.spawn_enemy(EKind::Goomba, 0, 0.0, 0.0).unwrap();
+            (g.enemies[i].hp, g.enemies[i].speed)
+        };
+        let (hc, sc) = hp(&mut c);
+        let (hn, sn) = hp(&mut n);
+        let (hv, sv) = hp(&mut v);
+        assert!(hc < hn && hn < hv, "{hc} {hn} {hv}");
+        assert!((hv / hn - Difficulty::Veteran.hp()).abs() < 1e-3);
+        assert!(sv > sn && (sc - sn).abs() < 1e-4);
+        for d in ALL_DIFFS {
+            assert_eq!(Difficulty::from_u8(d as u8), d);
+            assert!(!d.name().is_empty() && !d.blurb().is_empty());
+        }
+    }
+
+    #[test]
+    fn challenges_have_their_own_rules() {
+        let h = Gate::with(1, 0, Difficulty::Normal, Mode::Heroic);
+        assert_eq!((h.waves, h.lives, h.max_lives), (CHALLENGE_WAVES, 1, 1), "one life, six waves");
+        let i = Gate::with(1, 1, Difficulty::Normal, Mode::Iron);
+        assert_eq!(i.max_towers as usize, IRON_TOWERS);
+        assert!(i.coins > h.coins);
+        assert_eq!(Mode::challenge_of(0), Mode::Heroic);
+        assert_eq!(Mode::challenge_of(1), Mode::Iron);
+        for w in 1..=CHALLENGE_WAVES {
+            for m in [Mode::Heroic, Mode::Iron] {
+                assert!(m.groups(w).is_some_and(|(g, _)| !g.is_empty()), "{m:?} wave {w}");
+            }
+        }
+        let mut g = Gate::with(1, 1, Difficulty::Normal, Mode::Iron);
+        g.coins = 100_000;
+        let cells: Vec<(i32, i32)> = (0..g.map.h).flat_map(|y| (0..g.map.w).map(move |x| (x, y))).filter(|c| g.map.tile(c.0, c.1) == Some(Tile::Grass)).collect();
+        let mut built = 0;
+        for c in cells {
+            if g.build(TKind::Bombard, c).is_ok() {
+                built += 1;
+            }
+        }
+        assert_eq!(built, IRON_TOWERS, "Iron caps the towers");
+    }
+
+    /// A level-2 tower with branch `b` (0 = none), alone on spot 0.
+    fn branched(kind: TKind, b: u8) -> (Gate, usize) {
+        let mut g = Gate::new(1, 0);
+        g.coins = 100_000;
+        let t = g.build(kind, spot(&g, 0)).unwrap();
+        g.upgrade(t).unwrap();
+        g.upgrade(t).unwrap();
+        assert_eq!(g.towers[t].level, 2);
+        if b > 0 {
+            g.specialise(t, b).unwrap();
+        }
+        (g, t)
+    }
+
+    #[test]
+    fn the_final_upgrade_is_a_choice_of_two_branches() {
+        for k in ALL_TKINDS {
+            let (mut g, t) = branched(k, 0);
+            let cost = g.branch_cost(t).expect("on offer at level 3");
+            assert_eq!(cost, k.branch_cost());
+            assert!(g.upgrade(t).is_err(), "no plain fourth level");
+            let c = g.coins;
+            g.specialise(t, 1).unwrap();
+            assert_eq!(g.coins, c - cost);
+            assert_eq!(g.branches, 1);
+            assert!(g.branch_cost(t).is_none() && g.specialise(t, 2).is_err(), "one branch per tower");
+            assert!(k.branch_name(1) != k.branch_name(2) && !k.branch_blurb(1).is_empty() && !k.branch_blurb(2).is_empty());
+            // The two branches and the plain tower differ in their stats.
+            let (s0, s1, s2) = (k.spec_of(2, 0), k.spec_of(2, 1), k.spec_of(2, 2));
+            let key = |s: TSpec| (s.damage, s.range, s.interval, s.radius, s.effect);
+            assert!(key(s0) != key(s1) || k == TKind::Bloom, "{k:?} branch 1");
+            assert!(key(s1) != key(s2) || matches!(k, TKind::Bloom), "{k:?} branches differ");
+        }
+        let (mut g, t) = branched(TKind::Bombard, 0);
+        g.coins = 0;
+        assert_eq!(g.specialise(t, 1), Err(BuildError::NoCoins));
+        let (mut g, t) = branched(TKind::Bombard, 0);
+        assert!(g.specialise(t, 3).is_err());
+        let mut g = Gate::new(1, 0);
+        g.coins = 10_000;
+        let t = g.build(TKind::Bombard, spot(&g, 0)).unwrap();
+        assert!(g.branch_cost(t).is_none() && g.specialise(t, 1).is_err(), "not before level 3");
+    }
+
+    /// Total damage a lone tower deals to a pack of tough foes parked in its range over `ticks`.
+    fn pack_damage(kind: TKind, b: u8, foe: EKind, n: usize, ticks: u32) -> (Gate, f32) {
+        let (mut g, t) = branched(kind, b);
+        let at = g.towers[t].pos;
+        // Park the pack on the stretch of road closest to the tower (positions follow the lane offset).
+        let lane = g.map.lanes[0].clone();
+        let mut near = (0.0f32, f32::MAX);
+        let mut off = 0.0;
+        while off < lane.len {
+            let mut seg = 0u16;
+            let (p, _) = lane.sample(&mut seg, off, 0.0);
+            let d = (p[0] - at[0]).hypot(p[1] - at[1]);
+            if d < near.1 {
+                near = (off, d);
+            }
+            off += 20.0;
+        }
+        for j in 0..n {
+            let i = g.spawn_enemy(foe, 0, (near.0 + 30.0 * j as f32 - 15.0 * n as f32).max(0.0), 0.0).unwrap();
+            g.enemies[i].hp = 1.0e6;
+            g.enemies[i].max_hp = 1.0e6;
+            g.enemies[i].speed = 0.0;
+        }
+        let mut dealt = 0.0;
+        for _ in 0..ticks {
+            for e in g.enemies.iter_mut().filter(|e| e.alive) {
+                e.speed = 0.0;
+            }
+            g.tick(&quiet());
+            dealt = g.enemies.iter().filter(|e| e.alive).map(|e| 1.0e6 - e.hp).sum::<f32>();
+        }
+        (g, dealt)
+    }
+
+    #[test]
+    fn each_branch_changes_how_the_tower_fights() {
+        // Big Bertha hits one target much harder; Cluster Mortar spreads more total damage into a pack.
+        let (_, b0) = pack_damage(TKind::Bombard, 0, EKind::Goomba, 1, 300);
+        let (_, b1) = pack_damage(TKind::Bombard, 1, EKind::Goomba, 1, 300);
+        assert!(b1 > b0 * 1.2, "Big Bertha {b1} vs plain {b0}");
+        let (_, p0) = pack_damage(TKind::Bombard, 0, EKind::Goomba, 6, 300);
+        let (_, p2) = pack_damage(TKind::Bombard, 2, EKind::Goomba, 6, 300);
+        assert!(p2 > p0 * 1.15, "Cluster Mortar {p2} vs plain {p0}");
+        // Iron Slab ignores armor: more damage to armored foes than Quake Slab.
+        let (_, s1) = pack_damage(TKind::Slab, 1, EKind::Bully, 1, 300);
+        let (_, s2) = pack_damage(TKind::Slab, 2, EKind::Bully, 1, 300);
+        assert!(s2 > s1, "Iron Slab {s2} vs Quake {s1}");
+        // Quake Slab stuns for longer.
+        assert!(TKind::Slab.spec_of(2, 1).effect > TKind::Slab.spec_of(2, 0).effect);
+        // Twin Bloom throws at two foes; Inferno spreads fire to neighbours.
+        let (g, _) = pack_damage(TKind::Bloom, 2, EKind::Goomba, 3, 200);
+        assert!(g.enemies.iter().filter(|e| e.alive && e.hp < 1.0e6).count() >= 2, "Twin Bloom hits two");
+        let (g, _) = pack_damage(TKind::Bloom, 1, EKind::Goomba, 4, 200);
+        assert!(g.enemies.iter().filter(|e| e.alive && e.burn > 0.0).count() >= 2, "Inferno spreads its burn");
+        // Frost Eye freezes, Hex Eye marks foes to take more damage.
+        let (g, _) = pack_damage(TKind::Eye, 1, EKind::Goomba, 2, 90);
+        assert!(g.enemies.iter().any(|e| e.alive && e.stun_t > 0), "Frost Eye freezes");
+        let (g, _) = pack_damage(TKind::Eye, 2, EKind::Goomba, 2, 10);
+        assert!(g.enemies.iter().any(|e| e.alive && e.hex_t > 0), "Hex Eye marks");
+        // Splitter fans three beams; Sun Lance hits one line harder.
+        let (_, l0) = pack_damage(TKind::Prism, 0, EKind::Goomba, 1, 300);
+        let (_, l1) = pack_damage(TKind::Prism, 1, EKind::Goomba, 1, 300);
+        assert!(l1 > l0 * 1.3, "Sun Lance {l1} vs {l0}");
+        // Mint pays more per pulse; Treasury pays interest on banked coins when a wave is cleared.
+        assert!(TKind::Spout.spec_of(2, 1).effect > TKind::Spout.spec_of(2, 0).effect * 1.5);
+        let gain = |b: u8| {
+            let (mut g, t) = branched(TKind::Spout, b);
+            g.towers[t].cd = 1.0e9;
+            g.coins = 500;
+            g.wave = 1;
+            g.waves_cleared = 0;
+            g.spawning = false;
+            g.timer = 1000;
+            let c = g.coins;
+            g.tick(&quiet());
+            g.coins - c
+        };
+        let clear = 20 + 6;
+        assert_eq!(gain(1), clear);
+        assert_eq!(gain(2), clear + ((500 + clear) * TREASURY_PERCENT / 100).min(TREASURY_CAP), "Treasury interest");
+    }
+
+    #[test]
+    fn hex_marked_foes_take_extra_damage() {
+        let mut g = Gate::new(1, 0);
+        let a = put(&mut g, EKind::Goomba, 0.0, 1000.0);
+        let b = put(&mut g, EKind::Goomba, 0.0, 1000.0);
+        g.enemies[b].hex_t = 10;
+        g.damage(a, 100.0, true, NO_SRC);
+        g.damage(b, 100.0, true, NO_SRC);
+        assert!((1000.0 - g.enemies[b].hp - 100.0 * HEX_MULT).abs() < 1e-3);
+        assert!((1000.0 - g.enemies[a].hp - 100.0).abs() < 1e-3);
     }
 
     #[test]
@@ -2182,7 +2851,11 @@ mod tests {
     }
 
     fn bot_run(seed: u64, map: usize) -> Gate {
-        let mut g = Gate::new(seed, map);
+        bot_run_on(seed, map, Difficulty::Normal, Mode::Campaign)
+    }
+
+    fn bot_run_on(seed: u64, map: usize, diff: Difficulty, mode: Mode) -> Gate {
+        let mut g = Gate::with(seed, map, diff, mode);
         let h = quiet();
         let mut t = 0u32;
         while !g.over() && t < 30 * 60 * 25 {
@@ -2206,9 +2879,69 @@ mod tests {
                 let g = bot_run(seed, map);
                 assert_eq!(g.phase, Phase::Won, "map {map} seed {seed}: wave {} cleared {} lives {} towers {}", g.wave, g.waves_cleared, g.lives, g.tower_count());
                 assert_eq!(g.waves_cleared, WAVES);
-                assert!(g.lives >= 3, "map {map} seed {seed}: only {} lives left", g.lives);
+                assert!(g.stars() >= 2, "map {map} seed {seed}: only {} lives left ({} stars)", g.lives, g.stars());
                 assert!(g.kills > 400);
+                assert!(g.branches >= 2, "map {map} seed {seed}: the bot specialised only {} towers", g.branches);
+                let picks: Vec<u8> = g.towers.iter().filter(|t| t.alive && t.branch > 0).map(|t| t.branch).collect();
+                assert!(picks.contains(&1) && picks.contains(&2), "map {map} seed {seed}: both branches used: {picks:?}");
             }
+        }
+    }
+
+    /// The same bot on every difficulty: Casual and Normal are won with stars to spare, Veteran costs it more lives
+    /// (and may cost the run).
+    #[test]
+    fn veteran_is_harder_than_normal_and_casual_easier() {
+        for map in 0..MAPS.len() {
+            let mut lives = [0i32; 3];
+            for d in ALL_DIFFS {
+                for seed in [21u64, 22, 23] {
+                    let g = bot_run_on(seed, map, d, Mode::Campaign);
+                    lives[d as usize] += if g.phase == Phase::Won { g.lives } else { -(WAVES as i32 - g.waves_cleared as i32) };
+                    eprintln!("map {map} {:?} seed {seed}: {:?} wave {} lives {} stars {}", d, g.phase, g.waves_cleared, g.lives, g.stars());
+                }
+            }
+            assert!(lives[0] >= lives[1] && lives[1] > lives[2], "map {map}: lives kept casual/normal/veteran {lives:?}");
+        }
+    }
+
+    /// The builder bot plus the fighting hero (the challenges are meant to be played hands-on).
+    fn hero_run_on(seed: u64, map: usize, diff: Difficulty, mode: Mode) -> Gate {
+        let mut g = Gate::with(seed, map, diff, mode);
+        let mut h = HeroFrame { pos: g.map.gate, ..Default::default() };
+        let mut t = 0u32;
+        while !g.over() && t < 30 * 60 * 25 {
+            if t % 20 == 0 {
+                g.bot_step();
+            }
+            if t % 30 == 0 && !g.spawning && g.timer > 150 && g.alive_enemies == 0 && g.wave > 0 {
+                g.call_wave();
+            }
+            fighter(&g, &mut h, t);
+            g.tick(&h);
+            t += 1;
+        }
+        g
+    }
+
+    /// The challenges: the builder alone must not be enough (they are no freebie), while the builder with a fighting
+    /// hero wins at least one seed of each.
+    #[test]
+    fn challenges_are_beatable_but_not_free() {
+        for map in 0..MAPS.len() {
+            let mode = Mode::challenge_of(map);
+            let mut wins = 0;
+            let mut solo = 0;
+            for seed in [31u64, 32, 33, 34] {
+                solo += (bot_run_on(seed, map, Difficulty::Normal, mode).phase == Phase::Won) as u32;
+                let g = hero_run_on(seed, map, Difficulty::Normal, mode);
+                eprintln!("map {map} {:?} seed {seed}: {:?} wave {} towers {}", mode, g.phase, g.waves_cleared, g.tower_count());
+                wins += (g.phase == Phase::Won) as u32;
+                assert!(g.tower_count() <= g.max_towers as usize);
+            }
+            eprintln!("map {map} {mode:?}: builder alone {solo}/4, with the hero {wins}/4");
+            assert!(wins >= 1, "map {map}: the {mode:?} challenge was never won with the hero");
+            assert!(solo < 4, "map {map}: the {mode:?} challenge falls to the builder alone every time");
         }
     }
 

@@ -23,8 +23,11 @@
 //! Test hooks (none of them touch the saved record): `JUMPMAN_GATE_SEED=<n>`, `_MAP=0|1`
 //! (skips the picker), `_WAVE=<n>` (start with wave n), `_COINS=<n>`, `_GOD=1`, `_BOT=1` (an
 //! automatic builder), `_TOWERS="kind:level@x,y;..."` (pre-built towers), `_MENU=build@x,y|card@x,y`,
-//! `_SPEED=2`, `_END=won|lost` (jump to the summary), `_LIVES=<n>`.
-//! The best wave per map is kept in `gate.json` next to the save files.
+//! `_SPEED=2`, `_END=won|lost` (jump to the summary), `_LIVES=<n>`, `_DIFF=0|1|2` (Casual, Normal, Veteran),
+//! `_CHALLENGE=1` (the map's challenge), `_STARS="3,2"` (Normal stars per map, opens challenges), `_HOLD=1` (the bot
+//! waits on the map picker). `_TOWERS` levels 3 and 4 are a level-3 tower with branch 1 or 2.
+//! `gate.json` next to the save files keeps the best wave and the stars (per map and difficulty), cleared challenges
+//! and the last difficulty picked. Each tower's third upgrade is a choice of two specialisations.
 use super::foes::Pose;
 use super::foes_view::FoeItem;
 use super::gate_core::*;
@@ -32,7 +35,7 @@ use super::gate_view::*;
 use super::swarm_view::RItem;
 use super::textures::{textured, tiled_box};
 use super::{CamPose, Experiment, ExperimentId, Host, StepOverride};
-use crate::render::{scene, to_bevy};
+use crate::render::{scene, to_bevy, SCALE};
 use bevy::math::DVec3;
 use bevy::prelude::*;
 use bevy::render::mesh::PrimitiveTopology;
@@ -85,18 +88,26 @@ fn best_path() -> std::path::PathBuf {
     crate::progress::save::data_dir().join("gate.json")
 }
 
-pub fn load_best() -> [u32; 2] {
-    let v = std::fs::read_to_string(best_path()).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
-    let get = |i: usize| v.as_ref().and_then(|v| v["best_wave"][i].as_u64()).unwrap_or(0) as u32;
-    [get(0), get(1)]
+/// The saved record (`gate.json`); older files with only `best_wave` still load.
+pub fn load_record() -> GateRecord {
+    let mut r = std::fs::read_to_string(best_path()).ok().map(|s| GateRecord::from_json(&s)).unwrap_or_default();
+    // `JUMPMAN_GATE_STARS="3,2"` shows that many stars per map (Normal) without saving: screenshots of the unlocks.
+    if let Ok(list) = std::env::var("JUMPMAN_GATE_STARS") {
+        for (m, s) in list.split(',').enumerate().take(MAPS.len()) {
+            if let Ok(n) = s.trim().parse::<u8>() {
+                r.stars[m][1] = n.min(3);
+            }
+        }
+    }
+    r
 }
 
-fn save_best(best: [u32; 2]) {
+fn save_record(r: &GateRecord) {
     let path = best_path();
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let _ = std::fs::write(path, serde_json::json!({ "best_wave": best }).to_string());
+    let _ = std::fs::write(path, r.to_json());
 }
 
 fn env_num<T: std::str::FromStr>(key: &str) -> Option<T> {
@@ -109,7 +120,7 @@ fn run_seed() -> u64 {
 
 /// Test hooks that make a run ineligible for the record.
 fn cheating() -> bool {
-    ["JUMPMAN_GATE_WAVE", "JUMPMAN_GATE_COINS", "JUMPMAN_GATE_GOD", "JUMPMAN_GATE_BOT", "JUMPMAN_GATE_TOWERS", "JUMPMAN_GATE_END", "JUMPMAN_GATE_LIVES"].iter().any(|k| std::env::var_os(k).is_some())
+    ["JUMPMAN_GATE_WAVE", "JUMPMAN_GATE_COINS", "JUMPMAN_GATE_GOD", "JUMPMAN_GATE_BOT", "JUMPMAN_GATE_TOWERS", "JUMPMAN_GATE_END", "JUMPMAN_GATE_LIVES", "JUMPMAN_GATE_STARS"].iter().any(|k| std::env::var_os(k).is_some())
 }
 
 /// The real course the boards lie on: Peach's castle grounds (the gate you hold is the castle's).
@@ -217,8 +228,10 @@ pub struct HoldTheGateExperiment {
     /// Seconds since entering (render clock, keeps running while paused).
     t: f64,
     last_action: u32,
-    best: [u32; 2],
-    new_best: bool,
+    record: GateRecord,
+    /// The difficulty and mode of the run being played (or about to be).
+    diff: Difficulty,
+    mode: Mode,
     menu: Menu,
     /// A tile picked by tapping; the tile in front of Mario is used otherwise.
     pin: Option<(i32, i32)>,
@@ -239,6 +252,8 @@ pub struct HoldTheGateExperiment {
     script: Vec<(f64, Cmd)>,
     script_next: usize,
     run_started: f64,
+    /// With `JUMPMAN_GATE_BOT`, when the bot picks a map on the picker (render clock).
+    bot_pick_at: f64,
 }
 
 impl HoldTheGateExperiment {
@@ -251,8 +266,9 @@ impl HoldTheGateExperiment {
             stage: Stage::MapSelect,
             t: 0.0,
             last_action: 0,
-            best: load_best(),
-            new_best: false,
+            record: GateRecord::default(),
+            diff: Difficulty::Normal,
+            mode: Mode::Campaign,
             menu: Menu::None,
             pin: None,
             over_at: 0.0,
@@ -268,6 +284,7 @@ impl HoldTheGateExperiment {
             script: vec![],
             script_next: 0,
             run_started: 0.0,
+            bot_pick_at: 2.0,
         }
     }
 
@@ -304,6 +321,60 @@ impl HoldTheGateExperiment {
         mesh
     }
 
+    /// Octagonal build pads, one per cell: a draped top `lift` above the lawn of radius `r` (fraction of a tile)
+    /// and a wall down to `lift - depth`, UVs tiling every `tile` units.
+    fn pads_mesh(map: &Map, ground: &BoardGround, cells: &[(i32, i32)], r: f32, lift: f32, depth: f32, tile: f32) -> Mesh {
+        const N: usize = 8;
+        let rad = TILE * 0.5 * r;
+        let (mut pos, mut nor, mut uv, mut idx) = (vec![], vec![], vec![], vec![]);
+        let t = tile * SCALE;
+        for &(cx, cy) in cells {
+            let c = map.center(cx, cy);
+            let centre = ground.at(c, lift);
+            let ring: Vec<[f32; 2]> = (0..N).map(|k| {
+                let a = (k as f32 + 0.5) * std::f32::consts::TAU / N as f32;
+                [c[0] + rad * a.cos(), c[1] + rad * a.sin()]
+            }).collect();
+            // Top: a fan from the centre.
+            let base = pos.len() as u32;
+            pos.push(centre.to_array());
+            nor.push([0.0, 1.0, 0.0]);
+            uv.push([centre.x / t, centre.z / t]);
+            for p in &ring {
+                let v = ground.at(*p, lift);
+                pos.push(v.to_array());
+                nor.push([0.0, 1.0, 0.0]);
+                uv.push([v.x / t, v.z / t]);
+            }
+            for k in 0..N as u32 {
+                let (a, b) = (base + 1 + k, base + 1 + (k + 1) % N as u32);
+                idx.extend([base, a, b, base, b, a]);
+            }
+            // Wall: one quad per edge, both windings so the turn never hides it.
+            for k in 0..N {
+                let (p0, p1) = (ring[k], ring[(k + 1) % N]);
+                let (a0, a1) = (ground.at(p0, lift), ground.at(p1, lift));
+                let (b0, b1) = (ground.at(p0, lift - depth), ground.at(p1, lift - depth));
+                let mid = (a0 + a1) * 0.5 - centre;
+                let n = Vec3::new(mid.x, 0.0, mid.z).normalize_or_zero();
+                let base = pos.len() as u32;
+                let run = (a1 - a0).length() / t;
+                for (v, u) in [(a0, [0.0, 0.0]), (a1, [run, 0.0]), (b1, [run, depth * SCALE / t]), (b0, [0.0, depth * SCALE / t])] {
+                    pos.push(v.to_array());
+                    nor.push(n.to_array());
+                    uv.push(u);
+                }
+                idx.extend([base, base + 1, base + 2, base, base + 2, base + 3, base, base + 2, base + 1, base, base + 3, base + 2]);
+            }
+        }
+        let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, Default::default());
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, nor);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
+        mesh.insert_indices(bevy::render::mesh::Indices::U32(idx));
+        mesh
+    }
+
     fn spawn_ent(&mut self, host: &mut Host, bundle: impl Bundle) {
         let e = host.spawn(bundle);
         self.map_ents.push(e);
@@ -311,7 +382,7 @@ impl HoldTheGateExperiment {
 
     /// A fresh rules state for the current map, with the tiles the real lawn cannot hold turned to rock.
     fn fresh_core(&self, seed: u64) -> Gate {
-        let mut g = Gate::new(seed, self.map);
+        let mut g = Gate::with(seed, self.map, self.diff, self.mode);
         let w = g.map.w;
         for &(x, y) in &self.ground.blocked {
             g.map.tiles[(y * w + x) as usize] = Tile::Rock;
@@ -351,33 +422,56 @@ impl HoldTheGateExperiment {
         let road_mat = textured(host, "sandstone", Color::srgb(0.95, 0.85, 0.65));
         let mesh = host.meshes.add(Self::cells_mesh(&m, &g, &road, 3.0));
         self.spawn_ent(host, (Mesh3d(mesh), MeshMaterial3d(road_mat), Transform::IDENTITY));
-        // The map's rock tiles are flagstone plazas (nothing can be built on them).
-        let stone = textured(host, "stone", Color::srgb(0.78, 0.76, 0.84));
-        let mesh = host.meshes.add(Self::cells_mesh(&m, &g, &rocks, 2.5));
-        self.spawn_ent(host, (Mesh3d(mesh), MeshMaterial3d(stone), Transform::IDENTITY));
-        for (cells, rgba) in [(&light, [1.0f32, 1.0, 0.85, 0.16]), (&dark, [0.75, 1.0, 0.6, 0.10])] {
-            let mat = host.materials.add(StandardMaterial { base_color: Color::srgba(rgba[0], rgba[1], rgba[2], rgba[3]), unlit: true, alpha_mode: AlphaMode::Blend, ..default() });
-            let mesh = host.meshes.add(Self::cells_mesh(&m, &g, cells, 2.0));
-            self.spawn_ent(host, (Mesh3d(mesh), MeshMaterial3d(mat), Transform::IDENTITY));
+        // The map's rock tiles are boulder outcrops on a low cobbled mound (nothing can be built on them).
+        let stone = textured(host, "stone", Color::srgb(0.8, 0.78, 0.86));
+        let mesh = host.meshes.add(Self::pads_mesh(&m, &g, &rocks, 0.96, 10.0, 16.0, 120.0));
+        self.spawn_ent(host, (Mesh3d(mesh), MeshMaterial3d(stone.clone()), Transform::IDENTITY));
+        let boulder = host.meshes.add(Sphere::new(1.0).mesh().ico(1).unwrap());
+        let rock_mat = textured(host, "stone", Color::srgb(0.92, 0.88, 0.82));
+        for (n, &(x, y)) in rocks.iter().enumerate() {
+            let c = m.center(x, y);
+            // Two or three boulders per tile, placed by a fixed hash so the board looks the same every run.
+            let h = (x * 73 + y * 151 + n as i32 * 7).unsigned_abs();
+            for b in 0..(2 + h % 2) {
+                let a = (h % 360) as f32 * 0.01745 + b as f32 * 2.2;
+                let off = TILE * (0.08 + 0.17 * b as f32);
+                let p = [c[0] + off * a.cos(), c[1] + off * a.sin()];
+                let r = TILE * (0.34 - 0.08 * b as f32) * SCALE;
+                let pos = g.at(p, 10.0 + r / SCALE * 0.25);
+                let tf = Transform::from_translation(pos).with_rotation(Quat::from_rotation_y(a * 1.7)).with_scale(Vec3::new(r * 1.15, r * 0.72, r));
+                self.spawn_ent(host, (Mesh3d(boulder.clone()), MeshMaterial3d(rock_mat.clone()), tf));
+            }
         }
+        // Build tiles are raised octagonal pads: a stone rim around a plank deck, inviting a tower.
+        let pads: Vec<(i32, i32)> = light.iter().chain(dark.iter()).copied().collect();
+        let rim = textured(host, "flagstone", Color::srgb(1.0, 0.95, 0.88));
+        let mesh = host.meshes.add(Self::pads_mesh(&m, &g, &pads, 0.8, 9.0, 14.0, 90.0));
+        self.spawn_ent(host, (Mesh3d(mesh), MeshMaterial3d(rim), Transform::IDENTITY));
+        let deck = textured(host, "planks", Color::srgb(1.05, 0.95, 0.8));
+        let mesh = host.meshes.add(Self::pads_mesh(&m, &g, &pads, 0.6, 12.0, 4.0, 70.0));
+        self.spawn_ent(host, (Mesh3d(mesh), MeshMaterial3d(deck), Transform::IDENTITY));
         // The gate: two pillars and a lintel across the end of the road, a star above (meshes only: the course keeps
         // its own collision).
         let gate = m.gate;
         let out = g.frame.dir_to_world([1.0, 0.0]);
         let side = g.frame.dir_to_world([0.0, 1.0]);
         let gp = g.world([gate[0] + TILE * 0.62, gate[1]], 0.0);
-        let yaw = (side[0]).atan2(side[1]) as f32;
         let brick = textured(host, "brick", Color::srgb(1.0, 0.9, 0.9));
-        for sgn in [-1.0f64, 1.0] {
+        let mut tops = [Vec3::ZERO; 2];
+        for (k, sgn) in [-1.0f64, 1.0].into_iter().enumerate() {
             let size = [150.0, 330.0, 150.0];
             let c = [gp[0] + side[0] * sgn * TILE as f64 * 0.62, gp[1] + 165.0, gp[2] + side[1] * sgn * TILE as f64 * 0.62];
+            tops[k] = to_bevy(c);
             let mesh = host.meshes.add(tiled_box(size, 110.0));
-            self.spawn_ent(host, (Mesh3d(mesh), MeshMaterial3d(brick.clone()), Transform::from_translation(to_bevy(c))));
+            self.spawn_ent(host, (Mesh3d(mesh), MeshMaterial3d(brick.clone()), Transform::from_translation(to_bevy(c)).with_rotation(Quat::from_rotation_y((out[0]).atan2(out[1]) as f32))));
         }
-        let lintel = [150.0, 80.0, TILE as f64 * 1.62 + 150.0];
+        // The lintel spans pillar to pillar, across the road.
+        let span = tops[1] - tops[0];
+        let lintel = [span.length() as f64 / SCALE as f64 + 150.0, 80.0, 150.0];
         let mesh = host.meshes.add(tiled_box(lintel, 110.0));
-        self.spawn_ent(host, (Mesh3d(mesh), MeshMaterial3d(brick.clone()), Transform::from_translation(to_bevy([gp[0], gp[1] + 370.0, gp[2]])).with_rotation(Quat::from_rotation_y(yaw))));
-        let _ = out;
+        let mid = (tops[0] + tops[1]) * 0.5 + Vec3::Y * (205.0 * SCALE);
+        let rot = Quat::from_rotation_arc(Vec3::X, Vec3::new(span.x, 0.0, span.z).normalize_or(Vec3::X));
+        self.spawn_ent(host, (Mesh3d(mesh), MeshMaterial3d(brick.clone()), Transform::from_translation(mid).with_rotation(rot)));
         if host.asset_root.exists(STAR) {
             let e = crate::render::object_view::spawn_model(host.commands, host.assets, host.asset_root, STAR, true).insert((super::XpEntity, Transform::from_translation(to_bevy([gp[0], gp[1] + 520.0, gp[2]])).with_scale(Vec3::splat(2.2)), Visibility::Inherited)).id();
             self.map_ents.push(e);
@@ -434,7 +528,7 @@ impl HoldTheGateExperiment {
         self.core = self.fresh_core(seed);
         self.stage = Stage::Playing;
         if let Some(w) = env_num::<u32>("JUMPMAN_GATE_WAVE") {
-            self.core.wave = w.clamp(1, WAVES) - 1;
+            self.core.wave = w.clamp(1, self.core.waves) - 1;
             self.core.timer = 30;
         }
         if let Some(c) = env_num::<u32>("JUMPMAN_GATE_COINS") {
@@ -447,7 +541,8 @@ impl HoldTheGateExperiment {
         self.core.god = std::env::var_os("JUMPMAN_GATE_GOD").is_some();
         self.core.speed = env_num::<u8>("JUMPMAN_GATE_SPEED").unwrap_or(1).clamp(1, 2);
         self.bot = std::env::var_os("JUMPMAN_GATE_BOT").is_some();
-        // `JUMPMAN_GATE_TOWERS="0:2@5,3;2:1@6,3"` pre-builds towers (kind:level@x,y).
+        // `JUMPMAN_GATE_TOWERS="0:2@5,3;2:1@6,3"` pre-builds towers (kind:level@x,y; level 3 / 4 = top level with
+        // branch 1 / 2).
         if let Ok(list) = std::env::var("JUMPMAN_GATE_TOWERS") {
             let had = self.core.coins;
             self.core.coins = 1_000_000;
@@ -462,6 +557,9 @@ impl HoldTheGateExperiment {
                     if let Ok(i) = self.core.build(kind, cell) {
                         for _ in 0..level.min(2) {
                             let _ = self.core.upgrade(i);
+                        }
+                        if level >= 3 {
+                            let _ = self.core.specialise(i, level.min(4) - 2);
                         }
                     }
                 }
@@ -482,7 +580,6 @@ impl HoldTheGateExperiment {
             }
         }
         self.core.paused = std::env::var_os("JUMPMAN_GATE_FREEZE").is_some();
-        self.new_best = false;
         self.last_action = 0;
         self.pin = None;
         self.menu = Menu::None;
@@ -495,8 +592,9 @@ impl HoldTheGateExperiment {
         host.gate.frame = self.ground.frame;
         host.gate.active = true;
         host.gate.stage = Stage::Playing;
-        host.gate.best = self.best;
-        host.gate.hint = true;
+        host.gate.record = self.record;
+        host.gate.diff = self.diff;
+        host.gate.hint = self.mode == Mode::Campaign;
         if let Ok(spec) = std::env::var("JUMPMAN_GATE_MENU") {
             if let Some((kind, xy)) = spec.split_once('@') {
                 if let Some((x, y)) = xy.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))) {
@@ -511,16 +609,24 @@ impl HoldTheGateExperiment {
             }
         }
         if let Ok(end) = std::env::var("JUMPMAN_GATE_END") {
-            self.core.waves_cleared = if end == "won" { WAVES } else { 7 };
-            self.core.wave = if end == "won" { WAVES } else { 8 };
+            let n = self.core.waves;
+            self.core.waves_cleared = if end == "won" { n } else { n / 2 };
+            self.core.wave = if end == "won" { n } else { n / 2 + 1 };
+            if end == "lost" {
+                self.core.lives = 0;
+            }
             self.core.kills = 317;
             self.core.earned = 2480;
             self.core.phase = if end == "won" { Phase::Won } else { Phase::Lost };
             self.finish(host);
         }
         self.load_script();
-        let msg = if self.first_run { "HOLD THE GATE!" } else { "AGAIN!" };
-        host.toast(msg, 1.6);
+        let msg = match self.mode {
+            Mode::Campaign if self.first_run => format!("HOLD THE GATE!  {}", self.diff.name().to_uppercase()),
+            Mode::Campaign => "AGAIN!".to_string(),
+            m => format!("{} CHALLENGE", m.name().to_uppercase()),
+        };
+        host.toast(&msg, 1.6);
         self.first_run = false;
     }
 
@@ -546,6 +652,14 @@ impl HoldTheGateExperiment {
                 match what {
                     "map0" => Cmd::PickMap(0),
                     "map1" => Cmd::PickMap(1),
+                    "challenge0" => Cmd::PickChallenge(0),
+                    "challenge1" => Cmd::PickChallenge(1),
+                    "casual" => Cmd::SetDiff(0),
+                    "normal" => Cmd::SetDiff(1),
+                    "veteran" => Cmd::SetDiff(2),
+                    "branch1" => Cmd::Branch(1),
+                    "branch2" => Cmd::Branch(2),
+                    "mapselect" => Cmd::MapSelect,
                     "retry" => Cmd::Retry,
                     "othermap" => Cmd::OtherMap,
                     "confirm" => Cmd::Confirm,
@@ -567,18 +681,55 @@ impl HoldTheGateExperiment {
     fn finish(&mut self, host: &mut Host) {
         let cleared = self.core.waves_cleared;
         let m = self.map;
-        self.new_best = !cheating() && cleared > self.best[m];
-        if self.new_best {
-            self.best[m] = cleared;
-            save_best(self.best);
+        let won = self.core.phase == Phase::Won;
+        let stars = if self.mode == Mode::Campaign { self.core.stars() } else { 0 };
+        // Test hooks never touch the saved record, but the card still shows what the run would have banked.
+        let mut rec = self.record;
+        let (new_best, unlocked) = rec.bank(m, self.diff, self.mode, won, cleared, stars);
+        if !cheating() {
+            self.record = rec;
+            save_record(&self.record);
         }
         self.over_at = self.t;
         self.stage = Stage::Over;
         self.menu = Menu::None;
         host.gate.stage = Stage::Over;
-        host.gate.summary = Some(Summary { won: self.core.phase == Phase::Won, map: m, waves_cleared: cleared, kills: self.core.kills, coins: self.core.earned, best: self.best[m], new_best: self.new_best });
+        host.gate.summary = Some(Summary {
+            won,
+            map: m,
+            waves_cleared: cleared,
+            waves: self.core.waves,
+            kills: self.core.kills,
+            coins: self.core.earned,
+            best: rec.best_wave[m],
+            new_best,
+            lives: self.core.lives.max(0),
+            max_lives: self.core.max_lives,
+            stars,
+            best_stars: rec.stars[m][self.diff as usize],
+            diff: self.diff,
+            mode: self.mode,
+            unlocked,
+            tower_dmg: self.core.dealt_by_kind.map(|d| d as u32),
+            branches: self.core.branches,
+        });
         host.gate.summary_ready = false;
-        host.gate.best = self.best;
+        host.gate.record = self.record;
+    }
+
+    /// Back to the map picker: a fresh, idle board behind it.
+    fn to_map_select(&mut self, host: &mut Host) {
+        self.stage = Stage::MapSelect;
+        self.menu = Menu::None;
+        self.pin = None;
+        self.mode = Mode::Campaign;
+        self.core = self.fresh_core(self.seed);
+        host.gate.reset();
+        host.gate.frame = self.ground.frame;
+        host.gate.stage = Stage::MapSelect;
+        host.gate.record = self.record;
+        host.gate.diff = self.diff;
+        self.bot_pick_at = self.t + 1.5;
     }
 
     // ----- menu state machine ---------------------------------------------------------------
@@ -661,7 +812,24 @@ impl HoldTheGateExperiment {
 
     fn apply(&mut self, host: &mut Host, cmd: Cmd) {
         match cmd {
-            Cmd::PickMap(m) if self.stage == Stage::MapSelect => {
+            Cmd::SetDiff(d) if self.stage == Stage::MapSelect => {
+                self.diff = Difficulty::from_u8(d);
+                self.record.diff = self.diff as u8;
+                if !cheating() {
+                    save_record(&self.record);
+                }
+                host.gate.diff = self.diff;
+                host.gate.record = self.record;
+                Self::cue(host, "move_menu");
+            }
+            Cmd::PickMap(m) | Cmd::PickChallenge(m) if self.stage == Stage::MapSelect => {
+                let challenge = matches!(cmd, Cmd::PickChallenge(_));
+                if challenge && !self.record.challenge_open(m) && !cheating() {
+                    Self::cue(host, "bonk");
+                    host.toast("Earn three stars on this map to open its challenge", 1.6);
+                    return;
+                }
+                self.mode = if challenge { Mode::challenge_of(m) } else { Mode::Campaign };
                 if m != self.map {
                     self.switch_map(host, m);
                 }
@@ -671,10 +839,15 @@ impl HoldTheGateExperiment {
             Cmd::Retry | Cmd::OtherMap if self.stage == Stage::Over && host.gate.summary_ready => {
                 if cmd == Cmd::OtherMap {
                     let next = (self.map + 1) % MAPS.len();
+                    self.mode = Mode::Campaign;
                     self.switch_map(host, next);
                 }
                 Self::cue(host, "select_mission");
                 self.start_run(host);
+            }
+            Cmd::MapSelect if self.stage == Stage::Over && host.gate.summary_ready => {
+                Self::cue(host, "select_mission");
+                self.to_map_select(host);
             }
             _ if self.stage != Stage::Playing => {}
             Cmd::Tap(p) => match self.core.map.cell_at(p) {
@@ -726,10 +899,39 @@ impl HoldTheGateExperiment {
                         Ok(()) => {
                             let p = self.core.towers[tower].pos;
                             host.fx("star_sound", self.ground.world(p, 60.0));
+                            if self.core.towers[tower].level == 2 {
+                                // The card now offers the two specialisations.
+                                self.ui_gen = self.ui_gen.wrapping_add(1);
+                                host.gate.ui_gen = self.ui_gen;
+                            }
                         }
                         Err(BuildError::NotBuildable) => {
                             Self::cue(host, "bonk");
-                            host.toast("Already at max level", 1.0)
+                            let msg = if self.core.branch_cost(tower).is_some() { "Pick a specialisation" } else { "Fully upgraded" };
+                            host.toast(msg, 1.0)
+                        }
+                        Err(e) => {
+                            Self::cue(host, "bonk");
+                            host.toast(e.text(), 1.2)
+                        }
+                    }
+                }
+            }
+            Cmd::Branch(b) => {
+                if let Menu::Card { tower } = self.menu {
+                    match self.core.specialise(tower, b) {
+                        Ok(()) => {
+                            let t = self.core.towers[tower];
+                            host.fx("star_sound", self.ground.world(t.pos, 60.0));
+                            host.particles.burst(self.ground.world(t.pos, 160.0), crate::fx::particles::BurstOptions { color: 0xffe066, count: 18, speed: 380.0, life: 0.6, gravity: -200.0, size: 54.0, upward: 260.0, spread: 1.0, ..Default::default() });
+                            host.toast(&format!("{}!", t.kind.branch_name(b).to_uppercase()), 1.4);
+                            // The card changes shape (branch buttons give way to the stats): rebuild it.
+                            self.ui_gen = self.ui_gen.wrapping_add(1);
+                            host.gate.ui_gen = self.ui_gen;
+                        }
+                        Err(BuildError::NotBuildable) => {
+                            Self::cue(host, "bonk");
+                            host.toast("Reach level 3 first", 1.0)
                         }
                         Err(e) => {
                             Self::cue(host, "bonk");
@@ -762,9 +964,14 @@ impl HoldTheGateExperiment {
                 Self::cue(host, "cap_switch");
             }
             Cmd::NextWave => {
-                if !self.core.call_wave() {
+                if self.core.call_wave() {
+                    if self.core.last_call_bonus > 0 {
+                        host.fx("coin", self.ground.world(self.core.map.gate, 80.0));
+                        host.toast(&format!("CALLED EARLY  +{} coins", self.core.last_call_bonus), 1.4);
+                    }
+                } else {
                     Self::cue(host, "bonk");
-                    host.toast(if self.core.wave >= WAVES { "That was the last wave" } else { "A wave is still arriving" }, 1.0);
+                    host.toast(if self.core.wave >= self.core.waves { "That was the last wave" } else { "A wave is still arriving" }, 1.0);
                 }
             }
             _ => {}
@@ -775,8 +982,9 @@ impl HoldTheGateExperiment {
 
     fn card_view(&self, tower: usize) -> Option<CardView> {
         let t = self.core.towers.get(tower).filter(|t| t.alive)?;
-        let s = t.kind.spec(t.level);
+        let s = self.core.tspec(tower);
         let up = self.core.upgrade_cost(tower);
+        let branch_cost = self.core.branch_cost(tower);
         Some(CardView {
             kind: t.kind as u8 + 1,
             level: t.level,
@@ -793,6 +1001,9 @@ impl HoldTheGateExperiment {
             damage: s.damage,
             per_sec: TICKS_PER_SEC as f32 / s.interval.max(1.0),
             effect: if t.kind == TKind::Bombard { s.radius } else { s.effect },
+            branch: t.branch,
+            branch_cost,
+            branch_afford: branch_cost.is_some_and(|c| self.core.coins >= c),
         })
     }
 
@@ -857,7 +1068,7 @@ impl HoldTheGateExperiment {
                 item.kind = 0;
                 continue;
             }
-            *item = TowerItem { kind: tw.kind as u8 + 1, level: tw.level, pos: g.at(tw.pos, 0.0), yaw: tw.aim, kick: tw.fired as f32 / 10.0, jam: tw.jam > 0, rally: tw.rally || tw.od_t > 0, selected: sel_tower == Some(i) };
+            *item = TowerItem { kind: tw.kind as u8 + 1, level: tw.level, pos: g.at(tw.pos, 0.0), yaw: tw.aim, kick: tw.fired as f32 / 10.0, jam: tw.jam > 0, rally: tw.rally || tw.od_t > 0, selected: sel_tower == Some(i), branch: tw.branch };
         }
         for (i, p) in core.projs.iter().enumerate() {
             let item = &mut b.projs[i];
@@ -908,23 +1119,29 @@ impl HoldTheGateExperiment {
             lives: core.lives,
             max_lives: core.max_lives,
             wave: core.wave,
-            waves: WAVES,
+            waves: core.waves,
             timer: (core.timer as f32 / TICKS_PER_SEC as f32).ceil() as u32,
             spawning: core.spawning || core.alive_enemies > 0 && core.timer == 0,
             alive: core.alive_enemies as u32,
             speed: core.speed,
             paused: core.paused,
-            can_call: !core.spawning && core.wave < WAVES && !core.over(),
-            preview_current: core.wave > 0 && (core.spawning || core.wave >= WAVES),
-            preview_wave: if core.wave > 0 && (core.spawning || core.wave >= WAVES) { core.wave } else { core.next_wave() },
+            can_call: !core.spawning && core.wave < core.waves && !core.over(),
+            preview_current: core.wave > 0 && (core.spawning || core.wave >= core.waves),
+            preview_wave: if core.wave > 0 && (core.spawning || core.wave >= core.waves) { core.wave } else { core.next_wave() },
+            call_bonus: core.call_bonus(),
+            stars_now: stars_for(true, core.lives, core.max_lives),
+            mode: core.mode,
+            diff: core.diff,
+            towers: core.tower_count() as u8,
+            max_towers: core.max_towers.min(255) as u8,
         };
-        b.hud.spawning = core.spawning || (core.wave >= WAVES && core.alive_enemies > 0);
-        b.preview = preview(b.hud.preview_wave);
+        b.hud.spawning = core.spawning || (core.wave >= core.waves && core.alive_enemies > 0);
+        b.preview = preview_in(core.mode, b.hud.preview_wave);
         // Menu and cursor.
         let blocked_reason = |cell: (i32, i32)| -> Option<&'static str> {
             match core.map.tile(cell.0, cell.1) {
                 Some(Tile::Grass) if core.tower_at(cell).is_none() => {
-                    if core.tower_count() >= MAX_TOWERS {
+                    if core.tower_count() >= core.max_towers {
                         Some("Tower limit reached")
                     } else {
                         None
@@ -948,10 +1165,7 @@ impl HoldTheGateExperiment {
                 let buildable = blocked_reason(cell).is_none();
                 let (range, tint) = match (self.menu, tower) {
                     (Menu::Build { sel: Some(k), .. }, _) => (k.spec(0).range, TOWER_TINTS[k as usize]),
-                    (_, Some(i)) => {
-                        let t = &core.towers[i];
-                        (t.kind.spec(t.level).range, TOWER_TINTS[t.kind as usize])
-                    }
+                    (_, Some(i)) => (core.tspec(i).range, TOWER_TINTS[core.towers[i].kind as usize]),
                     _ => (0.0, [1.0; 3]),
                 };
                 CursorView { show: true, pos: g.at(c, 1.0), ok: buildable || tower.is_some(), range, tint }
@@ -1027,7 +1241,13 @@ impl Experiment for HoldTheGateExperiment {
         host.set_sky(crate::fx::sky::SkyPalette::from_hex(0x3a78d0, 0x8cc4ff, 0xfff0c8).with_clouds(0.6));
         host.cam.fog = Some((Color::srgb(0.7, 0.85, 1.0), 9000.0, 30000.0));
         host.shell.plain_camera = true;
-        self.best = load_best();
+        self.record = load_record();
+        // `JUMPMAN_GATE_DIFF=0|1|2` picks the difficulty (else the last one played).
+        self.diff = Difficulty::from_u8(env_num::<u8>("JUMPMAN_GATE_DIFF").unwrap_or(self.record.diff));
+        // `JUMPMAN_GATE_CHALLENGE=1` plays the map's challenge (with `_MAP` or the bot's pick).
+        if std::env::var_os("JUMPMAN_GATE_CHALLENGE").is_some() {
+            self.mode = Mode::challenge_of(env_num::<usize>("JUMPMAN_GATE_MAP").unwrap_or(0));
+        }
         // The map chosen on the front end's setup page starts the run at once (no map picker over the lawn).
         let map = env_num::<usize>("JUMPMAN_GATE_MAP").or(host.shell.direct.then(super::start_setup::gate_map));
         self.map = map.unwrap_or(0) % MAPS.len();
@@ -1039,8 +1259,10 @@ impl Experiment for HoldTheGateExperiment {
         host.drape.set_world(host.course_world());
         self.switch_map(host, self.map);
         host.gate.active = true;
-        host.gate.best = self.best;
+        host.gate.record = self.record;
+        host.gate.diff = self.diff;
         host.gate.stage = Stage::MapSelect;
+        self.bot_pick_at = self.t + 2.0;
         if map.is_some() {
             self.start_run(host);
         }
@@ -1138,6 +1360,12 @@ impl Experiment for HoldTheGateExperiment {
 
     fn frame(&mut self, host: &mut Host, dt: f64) {
         self.t += dt;
+        // The demo bot does not wait on the map picker: it starts the chosen map (or the first) after a moment.
+        if self.stage == Stage::MapSelect && self.t >= self.bot_pick_at && std::env::var_os("JUMPMAN_GATE_BOT").is_some() && std::env::var_os("JUMPMAN_GATE_HOLD").is_none() {
+            let m = env_num::<usize>("JUMPMAN_GATE_MAP").unwrap_or(self.map) % MAPS.len();
+            host.gate.cmds.push(if self.mode == Mode::Campaign { Cmd::PickMap(m) } else { Cmd::PickChallenge(m) });
+            self.bot_pick_at = f64::MAX;
+        }
         while let Some(&(at, cmd)) = self.script.get(self.script_next) {
             if self.t - self.run_started < at {
                 break;
@@ -1256,7 +1484,7 @@ impl HoldTheGateExperiment {
         if ev.wave_started {
             host.fx("select_mission", hero);
             let w = self.core.wave;
-            let boss = preview(w).boss;
+            let boss = preview_in(self.core.mode, w).boss;
             host.toast(&if boss { format!("WAVE {w}  -  BOSS!") } else { format!("WAVE {w}") }, 1.8);
         }
         if ev.boss_killed {

@@ -198,7 +198,24 @@ impl Map {
 // ---------------------------------------------------------------------------------------------
 
 pub fn encounter(kind: NodeKind, row: usize, rng: &mut Rng) -> Vec<EnemyKind> {
+    encounter_in(1, kind, row, rng)
+}
+
+/// Foes for a node of `act`: the first act's lawn crowd, or the second act's high-country set.
+pub fn encounter_in(act: u8, kind: NodeKind, row: usize, rng: &mut Rng) -> Vec<EnemyKind> {
     use EnemyKind::*;
+    if act >= 2 {
+        return match kind {
+            NodeKind::Boss => vec![Bulwark],
+            NodeKind::Elite => vec![if rng.chance(0.5) { Grabber } else { IvoryKeys }],
+            _ => {
+                let easy: &[&[EnemyKind]] = &[&[Creepmite, Creepmite], &[Peeper], &[Glider, Creepmite], &[Frostkite, Frostkite], &[Puffcap, Swooper]];
+                let hard: &[&[EnemyKind]] = &[&[Burrower, Frostkite], &[Peeper, Glider], &[Puffcap, Creepmite], &[Burrower], &[Glider, Creepmite], &[Peeper, Swooper], &[Frostkite, Puffcap], &[Creepmite, Creepmite, Swooper]];
+                let pool = if row <= 1 || (row == 2 && rng.chance(0.4)) { easy } else { hard };
+                pool[rng.below(pool.len() as u32) as usize].to_vec()
+            }
+        };
+    }
     match kind {
         NodeKind::Boss => vec![FuseKing],
         NodeKind::Elite => vec![if rng.chance(0.5) { TetherHound } else { HornCaptain }],
@@ -233,12 +250,16 @@ pub fn roll_rarity(w: [u32; 3], rng: &mut Rng) -> Rarity {
 
 /// `n` distinct card choices.
 pub fn roll_cards(n: usize, kind: NodeKind, rng: &mut Rng) -> Vec<Card> {
+    roll_cards_in(n, kind, 1, rng)
+}
+
+pub fn roll_cards_in(n: usize, kind: NodeKind, act: u8, rng: &mut Rng) -> Vec<Card> {
     let mut out: Vec<Card> = vec![];
     let w = rarity_weights(kind);
     let mut guard = 0;
     while out.len() < n && guard < 100 {
         guard += 1;
-        let pool = reward_pool(roll_rarity(w, rng));
+        let pool = reward_pool_in(roll_rarity(w, rng), act);
         let id = pool[rng.below(pool.len() as u32) as usize];
         if !out.iter().any(|c| c.id == id) {
             out.push(Card::new(id));
@@ -342,12 +363,62 @@ pub enum Screen {
     Rest,
     Event,
     Treasure,
+    /// The Act 1 boss is down: the road climbs to the second act.
+    ActClear,
     Won,
     Lost,
 }
 
+/// Acts in a full run.
+pub const ACTS: u8 = 2;
+
+/// The Ascension ladder: each level adds one modifier on top of all the lower ones, and winning a run at the highest
+/// unlocked level opens the next.
+pub const ASCENSIONS: u8 = 6;
+
+pub fn ascension_text(level: u8) -> &'static str {
+    match level {
+        0 => "The standard climb.",
+        1 => "Foes have 10% more health.",
+        2 => "Elites and bosses start every fight Pumped 1.",
+        3 => "You start with a Bruise in your deck.",
+        4 => "Campfires heal 20% instead of 30%.",
+        5 => "Start with 8 less max health.",
+        _ => "Bosses have 20% more health and 10 Shell.",
+    }
+}
+
+/// Short title of an Ascension level (picker chips, the results card).
+pub fn ascension_name(level: u8) -> String {
+    if level == 0 { "Standard".into() } else { format!("Ascension {level}") }
+}
+
+/// The combat side of the Ascension ladder: foe health, elite and boss Pumped, boss health and Shell.
+pub fn apply_ascension(c: &mut Combat, level: u8) {
+    for f in c.foes.iter_mut() {
+        let info = f.kind.info();
+        let mut pct = 100;
+        if level >= 1 {
+            pct += 10;
+        }
+        if level >= 6 && info.boss {
+            pct += 20;
+            f.shell += 10;
+        }
+        if pct != 100 {
+            f.max_hp = f.max_hp * pct / 100;
+            f.hp = (f.hp * pct / 100).max(1);
+        }
+        if level >= 2 && (info.elite || info.boss) {
+            f.st.add(Status::Pumped, 1);
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct Stats {
+    /// Bosses beaten (one per act).
+    pub bosses: u32,
     pub nodes_cleared: u32,
     pub battles: u32,
     pub elites: u32,
@@ -381,22 +452,38 @@ pub struct Run {
     pub rested: bool,
     pub seen_events: Vec<EventId>,
     pub stats: Stats,
+    /// 1 or 2: which act's map the hero walks.
+    pub act: u8,
+    /// Ascension level the run was started on (0 = standard).
+    pub ascension: u8,
     /// Node being fought (kind, row) for rewards.
     fight_node: Option<usize>,
 }
 
 impl Run {
     pub fn new(seed: u64, hero: Hero) -> Run {
+        Run::with(seed, hero, 0)
+    }
+
+    pub fn with(seed: u64, hero: Hero, ascension: u8) -> Run {
         let mut rng = Rng::new(seed ^ 0x57A2_DEC4);
         let map = Map::generate(&mut rng);
+        let ascension = ascension.min(ASCENSIONS);
+        let max_hp = hero.max_hp() - if ascension >= 5 { 8 } else { 0 };
+        let mut deck = hero.starter_deck();
+        if ascension >= 3 {
+            deck.push(Card::new(card_id("bruise")));
+        }
         Run {
+            act: 1,
+            ascension,
             seed,
             hero,
             rng,
-            hp: hero.max_hp(),
-            max_hp: hero.max_hp(),
+            hp: max_hp,
+            max_hp,
             coins: START_COINS,
-            deck: hero.starter_deck(),
+            deck,
             relics: vec![],
             potions: [None; POTION_SLOTS],
             map,
@@ -447,7 +534,7 @@ impl Run {
     }
 
     pub fn random_relic(&mut self) -> Option<Relic> {
-        let pool: Vec<Relic> = RELICS.iter().copied().filter(|r| !self.has(*r)).collect();
+        let pool: Vec<Relic> = RELICS.iter().copied().filter(|r| !self.has(*r) && r.act() <= self.act).collect();
         if pool.is_empty() {
             return None;
         }
@@ -485,7 +572,7 @@ impl Run {
         let node = self.map.nodes[id].clone();
         match node.kind {
             NodeKind::Battle | NodeKind::Elite | NodeKind::Boss => {
-                let foes = encounter(node.kind, node.row, &mut self.rng);
+                let foes = encounter_in(self.act, node.kind, node.row, &mut self.rng);
                 self.start_combat(&foes);
                 self.fight_node = Some(id);
             }
@@ -517,7 +604,9 @@ impl Run {
     /// Start a fight with an explicit foe list (also used by test hooks).
     pub fn start_combat(&mut self, foes: &[EnemyKind]) {
         let seed = self.rng.next_u32() as u64 | (self.rng.next_u32() as u64) << 32;
-        self.combat = Some(Combat::new(seed, self.hero, self.hp, self.max_hp, &self.deck, &self.relics, self.potions, foes));
+        let mut c = Combat::new(seed, self.hero, self.hp, self.max_hp, &self.deck, &self.relics, self.potions, foes);
+        apply_ascension(&mut c, self.ascension);
+        self.combat = Some(c);
         self.screen = Screen::Combat;
     }
 
@@ -544,22 +633,42 @@ impl Run {
             NodeKind::Boss => 60,
             _ => 12 + self.rng.below(10) as i32,
         };
+        // The high country pays better.
+        if self.act >= 2 {
+            gold = gold * 3 / 2;
+        }
+        if kind == NodeKind::Boss {
+            self.stats.bosses += 1;
+        }
         if self.has(Relic::CoinPouch) {
             gold += 6;
         }
         if kind == NodeKind::Elite {
             self.stats.elites += 1;
         }
-        let mut r = Reward { gold, cards: roll_cards(3, kind, &mut self.rng), ..Default::default() };
+        let mut r = Reward { gold, cards: roll_cards_in(3, kind, self.act, &mut self.rng), ..Default::default() };
         if kind == NodeKind::Elite {
             r.relic = self.random_relic();
         }
         if kind != NodeKind::Boss && self.rng.chance(0.4) && self.potions.iter().any(|p| p.is_none()) {
             r.potion = Some(POTIONS[self.rng.below(POTIONS.len() as u32) as usize]);
         }
-        if kind == NodeKind::Boss {
+        if kind == NodeKind::Boss && self.act >= ACTS {
             r.cards.clear();
             r.card_done = true;
+        } else if kind == NodeKind::Boss {
+            // The Act 1 boss drops a rare pick and a relic for the climb ahead.
+            let pool = reward_pool_in(Rarity::Rare, 2);
+            r.cards.clear();
+            let mut guard = 0;
+            while r.cards.len() < 3 && guard < 60 {
+                guard += 1;
+                let c = Card::new(pool[self.rng.below(pool.len() as u32) as usize]);
+                if !r.cards.contains(&c) {
+                    r.cards.push(c);
+                }
+            }
+            r.relic = self.random_relic();
         }
         self.reward = Some(r);
         self.screen = Screen::Reward;
@@ -570,11 +679,26 @@ impl Run {
             self.cleared.push(p);
             self.stats.nodes_cleared += 1;
             if self.map.nodes[p].kind == NodeKind::Boss {
-                self.screen = Screen::Won;
+                self.screen = if self.act >= ACTS { Screen::Won } else { Screen::ActClear };
                 return;
             }
         }
         self.screen = Screen::Map;
+    }
+
+    /// Leave the act-clear screen: a fresh map for the next act, and a rest on the way up (heal three quarters of what is missing).
+    pub fn begin_next_act(&mut self) -> bool {
+        if self.screen != Screen::ActClear {
+            return false;
+        }
+        self.act += 1;
+        self.map = Map::generate(&mut self.rng);
+        self.pos = None;
+        self.cleared.clear();
+        let missing = self.max_hp - self.hp;
+        self.heal((missing * 3 + 3) / 4);
+        self.screen = Screen::Map;
+        true
     }
 
     // Rewards -------------------------------------------------------------------------------
@@ -636,7 +760,7 @@ impl Run {
     // Shop ----------------------------------------------------------------------------------
 
     fn stock_shop(&mut self) -> Shop {
-        let cards = roll_cards(5, NodeKind::Shop, &mut self.rng);
+        let cards = roll_cards_in(5, NodeKind::Shop, self.act, &mut self.rng);
         let mut shop = Shop::default();
         for c in cards {
             let p = card_price(c, &mut self.rng);
@@ -720,9 +844,13 @@ impl Run {
             return false;
         }
         self.rested = true;
-        let n = (self.max_hp as f32 * 0.3).round() as i32;
+        let n = (self.max_hp as f32 * self.rest_fraction()).round() as i32;
         self.heal(n);
         true
+    }
+    /// Share of max health a campfire rest heals (less from Ascension 4).
+    pub fn rest_fraction(&self) -> f32 {
+        if self.ascension >= 4 { 0.2 } else { 0.3 }
     }
     pub fn rest_upgrade(&mut self, i: usize) -> bool {
         if self.rested || i >= self.deck.len() || !self.deck[i].can_upgrade() {
@@ -864,8 +992,10 @@ impl Run {
     /// Score shown on the summary.
     pub fn score(&self) -> i32 {
         let s = &self.stats;
-        let boss = (self.screen == Screen::Won) as i32 * 250;
-        s.nodes_cleared as i32 * 15 + s.elites as i32 * 25 + s.battles as i32 * 10 + s.best_chain * 5 + self.coins / 2 + self.hp + boss
+        let boss = s.bosses as i32 * 250 + (self.screen == Screen::Won) as i32 * 150;
+        let base = s.nodes_cleared as i32 * 15 + s.elites as i32 * 25 + s.battles as i32 * 10 + s.best_chain * 5 + self.coins / 2 + self.hp + boss;
+        // Each Ascension level is worth a tenth more.
+        base * (10 + self.ascension as i32) / 10
     }
 
     pub fn won(&self) -> bool {
@@ -946,6 +1076,9 @@ impl Run {
                 self.leave_event();
             }
             Screen::Treasure => self.take_treasure(),
+            Screen::ActClear => {
+                self.begin_next_act();
+            }
             Screen::Won | Screen::Lost => {}
         }
     }
@@ -1162,7 +1295,7 @@ mod tests {
         let run_once = |seed: u64, hero: Hero| {
             let mut run = Run::new(seed, hero);
             let mut steps = 0;
-            while !run.ended() && steps < 400 {
+            while !run.ended() && steps < 900 {
                 run.bot_act();
                 steps += 1;
             }
@@ -1183,30 +1316,60 @@ mod tests {
         assert!(wins <= 12);
     }
 
-    /// The four heroes stay within a healthy band for the policy bot (a lopsided hero spread was a known problem).
+    /// The four heroes stay within a healthy band for the policy bot (a lopsided hero spread was a known problem):
+    /// the Act 1 boss falls in a third to two thirds of runs, and the second act is a real step up but winnable.
     #[test]
     fn every_hero_has_a_healthy_bot_win_rate() {
         let n = 600u64;
         let mut rates = [0.0f64; 4];
+        let mut act1 = [0u32; 4];
         let mut wins = [0u32; 4];
         for seed in 0..n {
             let h = (seed % 4) as usize;
             let mut run = Run::new(seed, Hero::ALL[h]);
             let mut steps = 0;
-            while !run.ended() && steps < 400 {
+            while !run.ended() && steps < 900 {
                 run.bot_act();
                 steps += 1;
             }
             assert!(run.ended(), "{:?} seed {seed} never ended", Hero::ALL[h]);
+            act1[h] += (run.stats.bosses >= 1) as u32;
             wins[h] += run.won() as u32;
         }
         for h in 0..4 {
-            rates[h] = wins[h] as f64 / (n / 4) as f64;
+            rates[h] = act1[h] as f64 / (n / 4) as f64;
         }
-        eprintln!("hero win rates: {rates:?}");
+        let full: Vec<f64> = (0..4).map(|h| wins[h] as f64 / act1[h].max(1) as f64).collect();
+        eprintln!("hero act 1 clear rates: {rates:?}; act 2 wins of those: {full:?}");
         for (h, r) in rates.iter().enumerate() {
-            assert!((0.33..=0.67).contains(r), "{:?} wins {:.0}% (all: {rates:?})", Hero::ALL[h], r * 100.0);
+            assert!((0.33..=0.67).contains(r), "{:?} clears act 1 {:.0}% (all: {rates:?})", Hero::ALL[h], r * 100.0);
         }
+        let total_full = wins.iter().sum::<u32>() as f64 / act1.iter().sum::<u32>().max(1) as f64;
+        assert!((0.15..=0.8).contains(&total_full), "act 2 win rate of act 1 clears: {:.0}% ({full:?})", total_full * 100.0);
+    }
+
+    /// The autoplayer clears Act 1, walks into the second act and fights its foes.
+    #[test]
+    fn the_autoplayer_reaches_act_two() {
+        let mut reached = 0;
+        for seed in 0..40u64 {
+            let mut run = Run::new(seed, Hero::ALL[seed as usize % 4]);
+            let mut steps = 0;
+            let mut fought_act2 = false;
+            while !run.ended() && steps < 900 {
+                run.bot_act();
+                if run.act == 2 && run.combat.as_ref().is_some_and(|c| c.foes.iter().all(|f| f.kind.act() == 2 || f.kind == EnemyKind::Swooper)) {
+                    fought_act2 = true;
+                }
+                steps += 1;
+            }
+            if run.act == 2 {
+                reached += 1;
+                assert!(run.stats.bosses >= 1);
+                assert!(fought_act2 || run.stats.nodes_cleared <= ROW_WIDTHS.len() as u32 + 1, "seed {seed}: no Act 2 fight");
+            }
+        }
+        assert!(reached >= 10, "the bot reaches Act 2 in {reached}/40 runs");
     }
 
     /// `cargo test --release deck_run::tests::win_rate_report -- --ignored --nocapture`: the policy bot's results over many seeds.
@@ -1220,7 +1383,7 @@ mod tests {
             let h = (seed % 4) as usize;
             let mut run = Run::new(seed, Hero::ALL[h]);
             let mut steps = 0;
-            while !run.ended() && steps < 400 {
+            while !run.ended() && steps < 900 {
                 run.bot_act();
                 steps += 1;
             }
@@ -1249,9 +1412,127 @@ mod tests {
         assert_eq!(c.outcome, Outcome::Won);
         run.finish_combat();
         assert_eq!(run.screen, Screen::Reward);
+        let r = run.reward.clone().unwrap();
+        assert!(r.cards.len() == 3 && r.cards.iter().all(|c| c.def().rarity == Rarity::Rare), "the Act 1 boss offers rares");
+        assert!(r.relic.is_some());
+        run.leave_reward();
+        assert_eq!(run.screen, Screen::ActClear, "the first boss opens the second act");
+        assert!(!run.won() && !run.ended());
+        assert!(run.score() > 250);
+        run.hp = 20;
+        assert!(run.begin_next_act());
+        assert_eq!((run.act, run.screen, run.pos), (2, Screen::Map, None));
+        assert!(run.cleared.is_empty());
+        assert_eq!(run.hp, 20 + ((run.max_hp - 20) * 3 + 3) / 4, "most of the missing health back on the climb");
+        assert!(!run.begin_next_act(), "only from the act-clear screen");
+        // The Act 2 boss ends the run.
+        let boss = run.map.boss();
+        run.pos = Some(run.map.rows[BOSS_ROW - 1][0]);
+        run.enter_node(boss).unwrap();
+        let c = run.combat.as_mut().unwrap();
+        assert_eq!(c.foes[0].kind, EnemyKind::Bulwark);
+        c.foes[0].hp = 1;
+        c.foes[0].shell = 0;
+        c.hand.clear();
+        c.hand.push(Inst { card: Card::new(card_id("punch")), uid: 77 });
+        c.play(0, Some(0)).unwrap();
+        run.finish_combat();
+        let r = run.reward.clone().unwrap();
+        assert!(r.cards.is_empty());
         run.leave_reward();
         assert!(run.won());
-        assert!(run.score() > 250);
+        assert!(run.score() > 650);
+    }
+
+    #[test]
+    fn act_two_has_its_own_foes_elites_boss_cards_and_relics() {
+        let mut rng = Rng::new(9);
+        for row in 0..BOSS_ROW {
+            for _ in 0..40 {
+                let e = encounter_in(2, NodeKind::Battle, row, &mut rng);
+                assert!((1..=3).contains(&e.len()) && e.iter().all(|k| !k.info().elite && !k.info().boss));
+                assert!(e.iter().filter(|k| k.act() == 2).count() * 2 >= e.len(), "mostly Act 2 foes: {e:?}");
+            }
+        }
+        for _ in 0..20 {
+            let e = encounter_in(2, NodeKind::Elite, 3, &mut rng);
+            assert!(e[0].info().elite && e[0].act() == 2);
+        }
+        assert_eq!(encounter_in(2, NodeKind::Boss, BOSS_ROW, &mut rng), vec![EnemyKind::Bulwark]);
+        assert!(ENEMY_KINDS.iter().filter(|k| k.act() == 2 && !k.info().elite && !k.info().boss).count() >= 6);
+        // The Act 2 finds are not offered in Act 1, and are in Act 2.
+        let act2: Vec<u8> = ACT2_CARDS.iter().map(|k| card_id(k)).collect();
+        let (mut seen1, mut seen2) = (false, false);
+        for _ in 0..600 {
+            seen1 |= roll_cards_in(3, NodeKind::Elite, 1, &mut rng).iter().any(|c| act2.contains(&c.id));
+            seen2 |= roll_cards_in(3, NodeKind::Elite, 2, &mut rng).iter().any(|c| act2.contains(&c.id));
+        }
+        assert!(!seen1 && seen2);
+        let mut run = Run::new(5, Hero::Mario);
+        for _ in 0..40 {
+            if let Some(r) = run.random_relic() {
+                assert_eq!(r.act(), 1);
+            }
+        }
+        run.act = 2;
+        let mut found = false;
+        for _ in 0..200 {
+            found |= run.random_relic().is_some_and(|r| r.act() == 2);
+        }
+        assert!(found, "Act 2 relics turn up in Act 2");
+        // Act 2 pays better.
+        let mut a = Run::new(8, Hero::Mario);
+        let mut b = Run::new(8, Hero::Mario);
+        b.act = 2;
+        for run in [&mut a, &mut b] {
+            let first = run.map.rows[0][0];
+            run.enter_node(first).unwrap();
+            run.combat.as_mut().unwrap().outcome = Outcome::Won;
+            run.finish_combat();
+        }
+        assert!(b.reward.as_ref().unwrap().gold > a.reward.as_ref().unwrap().gold);
+    }
+
+    #[test]
+    fn ascension_modifiers_apply() {
+        assert!(ASCENSIONS >= 5);
+        for l in 0..=ASCENSIONS {
+            assert!(!ascension_text(l).is_empty() && !ascension_name(l).is_empty());
+        }
+        let base = Run::with(3, Hero::Mario, 0);
+        let a3 = Run::with(3, Hero::Mario, 3);
+        let a5 = Run::with(3, Hero::Mario, 5);
+        assert_eq!(a3.deck.len(), base.deck.len() + 1, "A3 adds a Bruise");
+        assert!(a3.deck.iter().any(|c| c.def().key == "bruise"));
+        assert_eq!(a5.max_hp, base.max_hp - 8);
+        assert_eq!(a5.hp, a5.max_hp);
+        assert_eq!(Run::with(3, Hero::Mario, 99).ascension, ASCENSIONS);
+        // Rest: 30% normally, 20% from A4.
+        let mut r = Run::with(3, Hero::Mario, 4);
+        r.screen = Screen::Rest;
+        r.hp = 10;
+        r.rest_heal();
+        assert_eq!(r.hp, 10 + (r.max_hp as f32 * 0.2).round() as i32);
+        // Combat: A1 foe health, A2 elite Pumped, A6 boss health and Shell.
+        let fight = |level: u8, foes: &[EnemyKind]| {
+            let mut c = Combat::new(77, Hero::Mario, 60, 60, &Hero::Mario.starter_deck(), &[], [None; POTION_SLOTS], foes);
+            apply_ascension(&mut c, level);
+            c
+        };
+        let (c0, c1) = (fight(0, &[EnemyKind::Scuttler]), fight(1, &[EnemyKind::Scuttler]));
+        assert_eq!(c1.foes[0].max_hp, c0.foes[0].max_hp * 110 / 100);
+        assert_eq!(c1.foes[0].st.get(Status::Pumped), c0.foes[0].st.get(Status::Pumped));
+        let (e1, e2) = (fight(1, &[EnemyKind::Grabber]), fight(2, &[EnemyKind::Grabber]));
+        assert_eq!(e2.foes[0].st.get(Status::Pumped), e1.foes[0].st.get(Status::Pumped) + 1);
+        let (b5, b6) = (fight(5, &[EnemyKind::FuseKing]), fight(6, &[EnemyKind::FuseKing]));
+        assert!(b6.foes[0].max_hp > b5.foes[0].max_hp && b6.foes[0].shell >= b5.foes[0].shell + 10);
+        // The ladder raises the score.
+        let mut s0 = Run::with(3, Hero::Mario, 0);
+        let mut s6 = Run::with(3, Hero::Mario, 6);
+        s0.stats.nodes_cleared = 10;
+        s6.stats.nodes_cleared = 10;
+        s6.hp = s0.hp;
+        assert!(s6.score() > s0.score());
     }
 
     #[test]
