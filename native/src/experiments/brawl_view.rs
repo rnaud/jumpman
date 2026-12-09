@@ -1315,9 +1315,10 @@ fn spawn_hud(commands: &mut Commands, a: &UiAssets, area: &SafeArea, n: usize, t
             }
         });
         // Banner and sub-banner in the upper third; warning line and hint below the cards.
-        p.spawn((Node { position_type: PositionType::Absolute, top: Val::Percent(24.0), left: Val::Px(0.0), width: Val::Percent(100.0), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, ..default() },)).with_children(|c| {
-            c.spawn((HudText::Banner, Text::new(""), font(&a.display, if compact { 38.0 } else { 56.0 }), TextColor(GOLD_HI), TextShadow { offset: Vec2::new(0.0, 3.0), color: NAVY }));
-            c.spawn((HudText::Sub, Text::new(""), font(&a.body, if compact { 14.0 } else { 18.0 }), TextColor(CREAM), TextShadow { offset: Vec2::new(0.0, 2.0), color: NAVY }));
+        // On a phone the band above the fighters is thin (the camera keeps them below its top quarter): a smaller banner sits higher.
+        p.spawn((Node { position_type: PositionType::Absolute, top: Val::Percent(if compact { 14.0 } else { 24.0 }), left: Val::Px(0.0), width: Val::Percent(100.0), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, ..default() },)).with_children(|c| {
+            c.spawn((HudText::Banner, Text::new(""), font(&a.display, if compact { 30.0 } else { 56.0 }), TextColor(GOLD_HI), TextShadow { offset: Vec2::new(0.0, 3.0), color: NAVY }));
+            c.spawn((HudText::Sub, Text::new(""), font(&a.body, if compact { 12.0 } else { 18.0 }), TextColor(CREAM), TextShadow { offset: Vec2::new(0.0, 2.0), color: NAVY }));
         });
         p.spawn((Node { position_type: PositionType::Absolute, top: Val::Px(if compact { 58.0 } else { 74.0 }), left: Val::Px(0.0), width: Val::Percent(100.0), justify_content: JustifyContent::Center, ..default() },)).with_children(|c| {
             c.spawn((HudText::Warn, Text::new(""), font(&a.display, if compact { 17.0 } else { 22.0 }), TextColor(RED_HI), TextShadow { offset: Vec2::new(0.0, 2.0), color: NAVY }));
