@@ -164,6 +164,8 @@ pub struct SwarmBridge {
     pub card_gen: u32,
     /// The cards come from a chest.
     pub cards_chest: bool,
+    /// Which hand of a stop with several (banked level-ups) this is: (n, of).
+    pub card_stop: Option<(u32, u32)>,
     pub cards_ready: bool,
     pub focus: usize,
     /// Set by the UI; the experiment applies it.
@@ -834,28 +836,36 @@ fn evo_color() -> Color {
     hex(0xffb13a)
 }
 
-fn spawn_cards(commands: &mut Commands, a: &UiAssets, area: &SafeArea, cards: &[CardView], tools: [u8; 3], level: u32, window_w: f32, chest: bool, icons: &super::swarm_icons::SwarmIcons) -> Entity {
+fn spawn_cards(commands: &mut Commands, a: &UiAssets, area: &SafeArea, cards: &[CardView], tools: [u8; 3], level: u32, stop: Option<(u32, u32)>, (window_w, window_h): (f32, f32), chest: bool, icons: &super::swarm_icons::SwarmIcons) -> Entity {
     // Keep clear of the touch stick (left) and buttons (right) on phones.
     let card_w = ((window_w - area.left.max(52.0) - area.right.max(52.0) - 2.0 * 112.0) / 3.0 - 12.0).clamp(120.0, 214.0);
+    // A phone in landscape is short: the hand starts under the HUD (it used to overflow onto the timer and health bar) with
+    // lower cards and no key hint.
+    let short = window_h < 520.0;
     let mut node = root_node(area);
-    node.justify_content = JustifyContent::Center;
-    node.row_gap = Val::Px(6.0);
-    node.padding.top = Val::Px(area.top + 84.0);
+    node.justify_content = if short { JustifyContent::FlexStart } else { JustifyContent::Center };
+    node.row_gap = Val::Px(if short { 2.0 } else { 6.0 });
+    node.padding.top = Val::Px(area.top + if short { 96.0 } else { 84.0 });
     let root = commands.spawn((XpEntity, Overlay, CardsRoot, GlobalZIndex(22), node, BackgroundColor(Color::srgba(0.02, 0.04, 0.14, 0.66)))).id();
     commands.entity(root).with_children(|p| {
         if chest {
             outlined(p, a, "CHEST!", 30.0, GOLD);
             p.spawn(text(a, "A rare reward - pick one", 14.0, CREAM));
         } else {
-            outlined(p, a, "LEVEL UP!", 30.0, GOLD);
-            p.spawn(text(a, &format!("Level {level} - pick an upgrade"), 14.0, CREAM));
+            if let Some((n, of)) = stop {
+                outlined(p, a, &format!("LEVEL UP x{of}!"), 30.0, GOLD);
+                p.spawn(text(a, &format!("Level {level} - pick {n} of {of}"), 14.0, CREAM));
+            } else {
+                outlined(p, a, "LEVEL UP!", 30.0, GOLD);
+                p.spawn(text(a, &format!("Level {level} - pick an upgrade"), 14.0, CREAM));
+            }
         }
         p.spawn(Node { column_gap: Val::Px(10.0), margin: UiRect::vertical(Val::Px(4.0)), width: Val::Vw(62.0), max_width: Val::Px(690.0), ..default() }).with_children(|row| {
             for (i, c) in cards.iter().enumerate() {
                 row.spawn((
                     Button,
                     CardIdx(i),
-                    Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), min_width: Val::Px(0.0), max_width: Val::Px(card_w), height: Val::Px(198.0), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, padding: UiRect::all(Val::Px(7.0)), row_gap: Val::Px(2.0), border: UiRect::all(Val::Px(4.0)), ..default() },
+                    Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), min_width: Val::Px(0.0), max_width: Val::Px(card_w), height: Val::Px(if short { 168.0 } else { 198.0 }), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, padding: UiRect::all(Val::Px(7.0)), row_gap: Val::Px(2.0), border: UiRect::all(Val::Px(4.0)), ..default() },
                     BackgroundColor(NAVY_2),
                     BorderColor::from(card_color(c)),
                     BorderRadius::all(Val::Px(16.0)),
@@ -870,7 +880,8 @@ fn spawn_cards(commands: &mut Commands, a: &UiAssets, area: &SafeArea, cards: &[
                     let up = super::swarm_icons::upgrade_named(c.name);
                     let cat = up.map(super::swarm_icons::category);
                     if let Some(img) = icons.named(c.name) {
-                        k.spawn((ImageNode::new(img), Node { width: Val::Px(44.0), height: Val::Px(44.0), margin: UiRect::vertical(Val::Px(1.0)), ..default() }));
+                        let icon = if short { 34.0 } else { 44.0 };
+                        k.spawn((ImageNode::new(img), Node { width: Val::Px(icon), height: Val::Px(icon), margin: UiRect::vertical(Val::Px(1.0)), ..default() }));
                     }
                     if let Some(cat) = cat {
                         k.spawn(text(a, super::swarm_icons::category_label(cat), 9.0, hex(super::swarm_icons::category_rgb(cat))));
@@ -882,14 +893,14 @@ fn spawn_cards(commands: &mut Commands, a: &UiAssets, area: &SafeArea, cards: &[
                         let lit = hex(cat.map_or(0x9fe0ff, super::swarm_icons::category_rgb));
                         k.spawn(Node { column_gap: Val::Px(3.0), margin: UiRect::vertical(Val::Px(2.0)), ..default() }).with_children(|pips| {
                             for i in 1..=max {
-                                let (fill, border) = if i <= c.from { (lit, lit) } else if i == c.to { (Color::WHITE, GOLD_HI) } else { (Color::srgba(1.0, 1.0, 1.0, 0.08), Color::srgba(1.0, 1.0, 1.0, 0.35)) };
+                                let (fill, border) = if i <= c.from { (lit, lit) } else if i <= c.to { (Color::WHITE, GOLD_HI) } else { (Color::srgba(1.0, 1.0, 1.0, 0.08), Color::srgba(1.0, 1.0, 1.0, 0.35)) };
                                 pips.spawn((Node { width: Val::Px(8.0), height: Val::Px(8.0), border: UiRect::all(Val::Px(1.0)), ..default() }, BackgroundColor(fill), BorderColor::all(border)));
                             }
                         });
                     } else {
                         k.spawn(text(a, if c.from == 0 { "NEW" } else { "MAX" }, 12.0, hex(0x9fe0ff)));
                     }
-                    k.spawn((Text::new(clean(c.desc.clone())), font(&a.body, 12.0), TextColor(Color::WHITE), TextLayout::justify(Justify::Center), Node { width: Val::Percent(100.0), ..default() }));
+                    k.spawn((Text::new(clean(c.desc.clone())), font(&a.body, if short { 11.0 } else { 12.0 }), TextColor(Color::WHITE), TextLayout::justify(Justify::Center), Node { width: Val::Percent(100.0), ..default() }));
                 });
             }
         });
@@ -906,7 +917,9 @@ fn spawn_cards(commands: &mut Commands, a: &UiAssets, area: &SafeArea, cards: &[
         });
         let hint = "Tap a card or press 1 / 2 / 3   R reroll   X banish   Z skip";
         crate::hints::note(hint);
-        p.spawn((crate::hints::ControlHint, text(a, hint, 11.0, CREAM.with_alpha(0.8))));
+        if !short {
+            p.spawn((crate::hints::ControlHint, text(a, hint, 11.0, CREAM.with_alpha(0.8))));
+        }
     });
     root
 }
@@ -1317,10 +1330,10 @@ fn manage_ui(
     match (ui.cards, want_cards) {
         (Some((e, gen)), true) if gen != bridge.card_gen => {
             commands.entity(e).despawn();
-            ui.cards = Some((spawn_cards(&mut commands, &a, &area, &bridge.cards, bridge.card_tools, bridge.hud.level, windows.single().map_or(874.0, |w| w.width()), bridge.cards_chest, &icons), bridge.card_gen));
+            ui.cards = Some((spawn_cards(&mut commands, &a, &area, &bridge.cards, bridge.card_tools, bridge.hud.level, bridge.card_stop, windows.single().map_or((874.0, 600.0), |w| (w.width(), w.height())), bridge.cards_chest, &icons), bridge.card_gen));
         }
         (None, true) => {
-            ui.cards = Some((spawn_cards(&mut commands, &a, &area, &bridge.cards, bridge.card_tools, bridge.hud.level, windows.single().map_or(874.0, |w| w.width()), bridge.cards_chest, &icons), bridge.card_gen));
+            ui.cards = Some((spawn_cards(&mut commands, &a, &area, &bridge.cards, bridge.card_tools, bridge.hud.level, bridge.card_stop, windows.single().map_or((874.0, 600.0), |w| (w.width(), w.height())), bridge.cards_chest, &icons), bridge.card_gen));
         }
         (Some((e, _)), false) => {
             commands.entity(e).despawn();

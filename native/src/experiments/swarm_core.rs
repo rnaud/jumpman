@@ -180,6 +180,17 @@ fn test_knob(key: &str, v: usize) -> usize {
 /// `xp_to_next(l) = a + b l + c l^2 / 10`.
 const XP_CURVE: (u32, u32, u32) = (5, 3, 5);
 
+/// Level-ups come every 7-8 s in a busy run, and each one stopped the game for a hand of cards (8.6 stops a minute).
+/// Now a level-up right after a stop is banked until a second one arrives (or this many seconds pass), and both are paid
+/// out in one stop as back-to-back hands (one card per level, up to [`HAND_MAX_LEVELS`]): the build is the same and the
+/// stops are about half (4.7 a minute). Tests can set `SWARM_HAND_GAP=0` for the old one-stop-per-level rule.
+pub fn hand_gap_ticks() -> u32 {
+    test_knob("SWARM_HAND_GAP", 20) as u32 * TICKS_PER_SEC
+}
+
+/// Most hands in one stop; anything banked past this waits for the next stop.
+pub const HAND_MAX_LEVELS: u32 = 3;
+
 fn minutes(secs: f32) -> f32 {
     secs / 60.0
 }
@@ -1543,6 +1554,11 @@ pub struct Swarm {
     pub choices: Option<Choices>,
     pub pending_levels: u32,
     pub pending_chests: u32,
+    /// Level hands in the current stop, and how many of them are still to come (this one included); see [`hand_gap_ticks`].
+    pub stop_total: u32,
+    pub stop_left: u32,
+    /// The tick before which no new stop for level cards opens.
+    pub next_hand: u32,
     pub over: bool,
     /// The run ended by killing the Star Tyrant rather than by dying.
     pub won: bool,
@@ -1680,6 +1696,9 @@ impl Swarm {
             choices: None,
             pending_levels: 0,
             pending_chests: 0,
+            stop_total: 0,
+            stop_left: 0,
+            next_hand: 0,
             rerolls: START_REROLLS,
             banishes: START_BANISHES,
             skips: START_SKIPS,
@@ -1793,7 +1812,7 @@ impl Swarm {
         if c.chest {
             self.pending_chests = self.pending_chests.saturating_sub(1);
         } else {
-            self.pending_levels = self.pending_levels.saturating_sub(1);
+            self.level_hand_done();
         }
         self.offer();
         true
@@ -1848,10 +1867,20 @@ impl Swarm {
         if c.chest {
             self.pending_chests = self.pending_chests.saturating_sub(1);
         } else {
-            self.pending_levels = self.pending_levels.saturating_sub(1);
+            self.level_hand_done();
         }
         self.offer();
         true
+    }
+
+    /// A level hand was answered: the stop goes on while it has hands left, else the gap to the next stop starts.
+    fn level_hand_done(&mut self) {
+        self.pending_levels = self.pending_levels.saturating_sub(1);
+        self.stop_left = self.stop_left.saturating_sub(1);
+        if self.stop_left == 0 || self.pending_levels == 0 {
+            self.stop_left = 0;
+            self.next_hand = self.tick + hand_gap_ticks();
+        }
     }
 
     fn redeal(&mut self, chest: bool) {
@@ -1863,8 +1892,17 @@ impl Swarm {
 
     /// Roll the next card set when a level-up or a chest is waiting (chests first).
     pub(super) fn offer(&mut self) {
-        while (self.pending_levels > 0 || self.pending_chests > 0) && self.choices.is_none() {
+        // A new stop for level cards waits out the gap since the last one (chests open at once: they are rare and earned).
+        while (self.pending_levels > 0 && (self.stop_left > 0 || self.tick >= self.next_hand || self.pending_levels >= test_knob("SWARM_STOP_PAIR", 2) as u32) || self.pending_chests > 0) && self.choices.is_none() {
             let chest = self.pending_chests > 0;
+            if !chest && self.stop_left == 0 {
+                self.stop_left = if hand_gap_ticks() == 0 { 1 } else { self.pending_levels.min(HAND_MAX_LEVELS) };
+                self.stop_total = self.stop_left;
+                // A banked level-up arrived late: it pays a little health for the wait.
+                if self.stop_total > 1 {
+                    self.heal(test_knob("SWARM_STOP_HEAL", 10) as f32 / 100.0 * (self.stop_total - 1) as f32 * self.player.max_hp);
+                }
+            }
             let c = roll_choices_ex(&mut self.rng, &self.up, self.player.level, chest);
             if c.len == 0 {
                 // Everything is maxed: take a heal instead.
@@ -1872,7 +1910,7 @@ impl Swarm {
                 if chest {
                     self.pending_chests -= 1;
                 } else {
-                    self.pending_levels -= 1;
+                    self.level_hand_done();
                 }
             } else {
                 self.choices = Some(c);
@@ -1897,6 +1935,10 @@ impl Swarm {
         self.ev = Events::default();
         self.src = None;
         self.nums.clear();
+        // Banked level-ups open their hand once the gap since the last one has passed.
+        if self.choices.is_none() && self.pending_levels > 0 {
+            self.offer();
+        }
         if self.paused() {
             return;
         }
@@ -3054,6 +3096,8 @@ impl Swarm {
                     continue;
                 }
                 self.enemies[i].boom_cd = 8;
+                // Booked to the boomerang (the summary's damage breakdown showed it at 0%: the hits went to whatever fired last).
+                self.src = Some(Upgrade::Boomerang);
                 self.damage_enemy(i, b.dmg);
             }
         }
@@ -4322,12 +4366,30 @@ mod tests {
         let mut s = Swarm::with_cap(5, 50);
         s.add_xp(200);
         assert!(s.player.level >= 4);
-        let mut picks = 0;
-        while s.choices.is_some() {
-            assert!(s.pick(0));
-            picks += 1;
+        // Banked level-ups are paid out one card per level, up to three hands back to back in one stop, one stop per gap.
+        let mut hands = 0;
+        let mut stops = 0;
+        for _ in 0..30 * 120 {
+            if s.choices.is_some() {
+                // The first hand of a stop (the stop's later hands follow without a gap).
+                if s.stop_left == s.stop_total || hand_gap_ticks() == 0 {
+                    stops += 1;
+                    assert!(s.stop_total >= 1 && s.stop_total <= HAND_MAX_LEVELS);
+                }
+                hands += 1;
+                assert!(s.pick(0));
+                continue;
+            }
+            if s.pending_levels == 0 {
+                break;
+            }
+            s.player.hp = s.player.max_hp;
+            s.tick(&frame_at(0.0, 0.0));
         }
-        assert_eq!(picks, s.player.level - 1);
+        assert_eq!(hands, s.player.level - 1, "every level is one card");
+        if hand_gap_ticks() > 0 {
+            assert!(stops < hands && stops * HAND_MAX_LEVELS >= hands, "{stops} stops for {hands} hands");
+        }
         assert_eq!(s.pending_levels, 0);
     }
 
@@ -4521,7 +4583,12 @@ mod tests {
     }
 
     /// As [`kite_skill`], calling `obs` after every tick with the core and the cards picked during it (audits).
-    fn kite_obs(mut s: Swarm, until_secs: f32, hp_cheat: bool, speed_k: f32, obs: &mut dyn FnMut(&Swarm, &[(Choices, usize)])) -> Swarm {
+    fn kite_obs(s: Swarm, until_secs: f32, hp_cheat: bool, speed_k: f32, obs: &mut dyn FnMut(&Swarm, &[(Choices, usize)])) -> Swarm {
+        kite_pick(s, until_secs, hp_cheat, speed_k, obs, None)
+    }
+
+    /// As [`kite_obs`] with an optional card chooser (`None`: the priority list below).
+    fn kite_pick(mut s: Swarm, until_secs: f32, hp_cheat: bool, speed_k: f32, obs: &mut dyn FnMut(&Swarm, &[(Choices, usize)]), mut chooser: Option<&mut dyn FnMut(&Swarm, &Choices) -> usize>) -> Swarm {
         const PRIORITY: &[Upgrade] = &[
             Upgrade::StarStorm,
             Upgrade::Supernova,
@@ -4675,7 +4742,10 @@ mod tests {
             let mut np = 0;
             while s.choices.is_some() {
                 let c = s.choices.unwrap();
-                let best = (0..c.len).min_by_key(|&i| PRIORITY.iter().position(|u| *u == c.items[i]).unwrap_or(99)).unwrap();
+                let best = match chooser.as_mut() {
+                    Some(f) => f(&s, &c).min(c.len.saturating_sub(1)),
+                    None => (0..c.len).min_by_key(|&i| PRIORITY.iter().position(|u| *u == c.items[i]).unwrap_or(99)).unwrap(),
+                };
                 if np < picked.len() {
                     picked[np] = (c, best);
                     np += 1;
@@ -4881,6 +4951,66 @@ mod tests {
                 }
                 eprintln!("HERO {hero:?} [{label}]: mean survival {:.0}s, kills@2:00 {:.0}, total kills {:.0}, level {:.1}, reached 7:00 in {reached}/8", secs / 8.0, k120 / 8.0, kills / 8.0, lvl / 8.0);
             }
+        }
+    }
+
+    /// Which weapons pull their weight: kiting runs whose cards are picked at random (so every weapon gets taken), per
+    /// weapon its share of all damage dealt while it was owned, how often it was taken, and the survival of runs that took
+    /// it. `SWARM_AUDIT_SEEDS` (default 12), `SWARM_TUNE_TIER`. `cargo test --release -p jumpman --lib weapon_audit -- --ignored
+    /// --nocapture`.
+    #[test]
+    #[ignore]
+    fn weapon_audit() {
+        let seeds: u64 = std::env::var("SWARM_AUDIT_SEEDS").ok().and_then(|v| v.parse().ok()).unwrap_or(12);
+        let t = env_tier();
+        // per upgrade: (runs that took it, share-of-damage sum, survival sum, wins)
+        let mut acc = [(0u32, 0.0f32, 0.0f32, 0u32); UPGRADE_COUNT];
+        let (mut runs, mut surv_all) = (0u32, 0.0f32);
+        for hero in [Hero::Mario, Hero::Link, Hero::Banjo] {
+            for seed in 1..=seeds {
+                let s = Swarm::start(seed, 300, hero, t, Perks { damage: 1.0, max_hp: 0.0, xp: 1.0 });
+                let mut total_at = [None::<f32>; UPGRADE_COUNT];
+                for u in ALL_UPGRADES {
+                    if s.up.level(u) > 0 {
+                        total_at[u.index()] = Some(0.0);
+                    }
+                }
+                let mut rng = Rng::new(seed * 977 + hero as u64);
+                let mut chooser = |_: &Swarm, c: &Choices| {
+                    // a weapon card when one is offered (half the time the first such), else any card
+                    let w: Vec<usize> = (0..c.len).filter(|&i| c.items[i].is_weapon() || c.items[i].is_evolution()).collect();
+                    if !w.is_empty() && rng.chance(0.75) { w[rng.below(w.len() as u32) as usize] } else { rng.below(c.len as u32) as usize }
+                };
+                let mut obs = |s: &Swarm, picks: &[(Choices, usize)]| {
+                    for (c, i) in picks {
+                        let u = c.items[*i];
+                        if total_at[u.index()].is_none() {
+                            total_at[u.index()] = Some(s.dmg_by.iter().sum());
+                        }
+                    }
+                };
+                let s = kite_pick(s, FINAL_SECS + 240.0, false, 1.0, &mut obs, Some(&mut chooser));
+                let total: f32 = s.dmg_by.iter().sum();
+                runs += 1;
+                surv_all += s.secs();
+                for u in ALL_UPGRADES {
+                    let Some(at) = total_at[u.index()] else { continue };
+                    if !(u.is_weapon() || u.is_evolution()) {
+                        continue;
+                    }
+                    let a = &mut acc[u.index()];
+                    a.0 += 1;
+                    a.1 += s.dmg_by[u.index()] / (total - at).max(1.0);
+                    a.2 += s.secs();
+                    a.3 += s.won as u32;
+                }
+            }
+        }
+        eprintln!("WEAPONS {} {runs} runs, mean survival {:.0}s", t.name, surv_all / runs as f32);
+        let mut rows: Vec<(Upgrade, (u32, f32, f32, u32))> = ALL_UPGRADES.iter().map(|u| (*u, acc[u.index()])).filter(|(_, a)| a.0 > 0).collect();
+        rows.sort_by(|a, b| (b.1 .1 / b.1 .0 as f32).total_cmp(&(a.1 .1 / a.1 .0 as f32)));
+        for (u, (n, share, surv, won)) in rows {
+            eprintln!("WEAPON {:<12} taken {:>3}/{runs}  damage share while owned {:>5.1}%  survival {:>4.0}s  won {won}", u.info().name, n, 100.0 * share / n as f32, surv / n as f32);
         }
     }
 
@@ -5096,6 +5226,10 @@ mod tests {
 
     #[derive(Default)]
     struct RunAudit {
+        /// Times the game stopped for level cards (a stop can hold several hands), level hands, and seconds played.
+        stops: u32,
+        level_hands: u32,
+        played: f32,
         first_level: Vec<f32>,
         gaps_3min: Vec<f32>,
         max_gap_3min: Vec<f32>,
@@ -5130,8 +5264,12 @@ mod tests {
             let mut boss_at: Vec<(u32, usize)> = vec![];
             let mut lull: Vec<f32> = vec![];
             let fight: f32 = std::env::var("SWARM_TUNE_FIGHT").ok().and_then(|v| v.parse().ok()).unwrap_or(240.0);
+            let (mut stops, mut level_hands) = (0u32, 0u32);
             let s = kite_obs(s, FINAL_SECS + fight, false, k, &mut |s, picks| {
                 let t = s.secs();
+                let lv = picks.iter().filter(|(c, _)| !c.chest).count() as u32;
+                stops += (lv > 0) as u32;
+                level_hands += lv;
                 if s.ev.boss_killed && !s.final_spawned {
                     boss_at.push((s.tick + 10 * TICKS_PER_SEC, s.alive_enemies.max(1)));
                 }
@@ -5202,6 +5340,9 @@ mod tests {
             worst = worst.max(end - prev);
             self.max_spike_gap.push(worst);
             self.offers += offers;
+            self.stops += stops;
+            self.level_hands += level_hands;
+            self.played += s.secs();
             self.offers_two_visible += two;
             self.lull.extend(lull);
             if s.secs() >= FINAL_SECS {
@@ -5231,7 +5372,8 @@ mod tests {
                 }
                 curve += &format!("{:.0} ", if n > 0 { sum / n as f32 } else { 0.0 });
             }
-            format!(
+            let mins = self.played.max(1.0) / 60.0;
+            format!("card stops a minute {:.1} (level hands {:.1}); ", self.stops as f32 / mins, self.level_hands as f32 / mins) + &format!(
                 "lull after a boss {:.2} (live 10 s after / at the kill, {} bosses); last minute before the Tyrant / busiest earlier 30 s {:.2}; first level-up {:.1}s (max {:.1}); level-up gap to 3:00 mean {:.1}s, worst run's longest gap {:.1}s (mean of longest {:.1}); level at 3/5/7 min {:.1}/{:.1}/{:.1}; first evolution {:.0}s in {}/{} runs, {:.1} evolutions a run; power-spike gap mean {:.0}s, longest {:.0}s (mean longest {:.0}s, runs with a >90 s gap {}/{}); offers with 2+ visible cards {}/{} ({:.0}%); reached Tyrant {}/{}, won {}; mean survival {:.0}s; live foes per 30 s: {}",
                 mean(&self.lull),
                 self.lull.len(),

@@ -1357,6 +1357,7 @@ impl StarSwarmExperiment {
                     b.cards.push(CardView { name: info.name, desc: u.card_text(core.hero, c.rarity[i]), from: lv, to: lv + 1, rarity: c.rarity[i], evo: u.is_evolution() });
                 }
                 b.cards_chest = c.chest;
+                b.card_stop = if c.chest || core.stop_total < 2 { None } else { Some((core.stop_total - core.stop_left + 1, core.stop_total)) };
                 b.focus = 0;
                 self.cards_at = self.t;
                 self.card_gen_shown = 1;

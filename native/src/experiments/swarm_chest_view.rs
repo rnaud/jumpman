@@ -215,6 +215,7 @@ fn sync_compass(
     mut dots: Query<(&CompassDot, &mut Node, &mut BackgroundColor, &mut Visibility), Without<CompassRoot>>,
     mut root: Query<&mut Node, With<CompassRoot>>,
     mut label: Query<&mut Text, With<CompassText>>,
+    touch: Option<Res<crate::touch::TouchControls>>,
 ) {
     let Some(assets) = assets else { return };
     let shown = *state == AppState::Playing && bridge.briefing.is_none() && bridge.world.total > 0;
@@ -237,10 +238,15 @@ fn sync_compass(
         pools.compass = Some(e);
         return;
     }
+    // On touch the pause button owns the top-right corner: the compass sits just left of it.
+    let right = Val::Px(area.right.max(10.0) + if touch.is_some_and(|t| t.visible) { 62.0 } else { 0.0 });
     for mut n in &mut root {
         let d = if shown { Display::Flex } else { Display::None };
         if n.display != d {
             n.display = d;
+        }
+        if n.right != right {
+            n.right = right;
         }
     }
     let size = 112.0f32;
