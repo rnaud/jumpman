@@ -895,3 +895,113 @@ fn gem_clash_pace_report() {
         assert!(pct(&PaceLog::secs(&l.match_ticks), 1.0) <= 300.0, "{name}: a match ran over five minutes");
     }
 }
+
+/// One four-way match: (your seat won, match seconds, per round (fight seconds, reached sudden death)).
+fn fourway_match(a: Arena, seed: u64, hero: Hero, smash: Option<SmashFighter>) -> (bool, f32, Vec<(f32, bool)>) {
+    let mut cfg = Config { seed, humans: 1, bots: 3, diff: Diff::Normal, arena: ArenaKind::Field, rounds_to_win: 2, monsters: Monsters::Few, hero, ..Default::default() };
+    cfg.smash[0] = smash;
+    let mut b = Brawl::with_arena(cfg, Some(a));
+    b.brains[0] = Some(Brain::new(Diff::Normal, false, seed ^ 77));
+    b.f[0].human = false;
+    let mut fight_t = 0u32;
+    let mut was_sudden = false;
+    let mut rounds = vec![];
+    for _ in 0..30 * 60 * 8 {
+        b.tick(&idle());
+        if b.phase == Phase::Fight {
+            fight_t += 1;
+            was_sudden |= b.sudden;
+        }
+        if b.ev.iter().any(|e| matches!(e, Ev::RoundEnd { .. })) {
+            rounds.push((fight_t as f32 / 30.0, was_sudden));
+            fight_t = 0;
+            was_sudden = false;
+        }
+        if b.phase == Phase::MatchEnd {
+            break;
+        }
+    }
+    (b.match_winner == 0, b.total_ticks as f32 / 30.0, rounds)
+}
+
+/// Four-way free-for-alls as the app plays them (you plus three monster bots, monsters roaming, two rounds to win) with a
+/// Normal bot in your seat, once per character (the four heroes and the twelve Smash fighters), on every shipped region:
+/// your seat's win rate per character (a fair field is 25 %), match and round lengths, rounds that reached sudden death.
+/// `JUMPMAN_FOURWAY_SEEDS` (default 1 per region and character), three threads. `cargo test --release --lib
+/// gem_clash_fourway_report -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn gem_clash_fourway_report() {
+    let seeds: u64 = std::env::var("JUMPMAN_FOURWAY_SEEDS").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+    let mut who: Vec<(String, Hero, Option<SmashFighter>)> = HEROES.iter().map(|h| (h.name().to_string(), *h, None)).collect();
+    who.extend(SmashFighter::ALL.iter().map(|s| (format!("{s:?}"), Hero::Mario, Some(*s))));
+    let mut jobs = vec![];
+    for (ri, r) in REGIONS.iter().enumerate() {
+        let Some(world) = course_world(r.course) else { continue };
+        for k in 0..who.len() {
+            for s in 0..seeds {
+                jobs.push((ri, world.clone(), k, 1000 + s * 97 + k as u64 * 13 + ri as u64 * 7));
+            }
+        }
+    }
+    if jobs.is_empty() {
+        return;
+    }
+    let threads = 3;
+    let results: Vec<(usize, usize, bool, f32, Vec<(f32, bool)>)> = std::thread::scope(|sc| {
+        let hs: Vec<_> = (0..threads)
+            .map(|t| {
+                let mine: Vec<_> = jobs.iter().skip(t).step_by(threads).cloned().collect();
+                let who = &who;
+                sc.spawn(move || {
+                    mine.into_iter()
+                        .map(|(ri, w, k, seed)| {
+                            let (won, secs, rounds) = fourway_match(REGIONS[ri].build(w), seed, who[k].1, who[k].2);
+                            (ri, k, won, secs, rounds)
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
+    });
+    let mut rows = vec![(0u32, 0u32); who.len()];
+    let mut by_region = vec![(0u32, 0u32, 0.0f32); REGIONS.len()];
+    let (mut round_s, mut match_s, mut sudden, mut short) = (vec![], vec![], 0u32, 0u32);
+    for (ri, k, won, secs, rounds) in &results {
+        rows[*k].0 += *won as u32;
+        rows[*k].1 += 1;
+        let r = &mut by_region[*ri];
+        r.0 += *won as u32;
+        r.1 += 1;
+        r.2 += secs;
+        match_s.push(*secs);
+        for (t, sd) in rounds {
+            round_s.push(*t);
+            sudden += *sd as u32;
+            short += (*t < 20.0) as u32;
+        }
+    }
+    for (ri, (w, n, s)) in by_region.iter().enumerate() {
+        if *n > 0 {
+            println!("FOURWAY region {:<16} your seat won {w}/{n} ({:.0}%), match mean {:.0}s", REGIONS[ri].key, 100.0 * *w as f32 / *n as f32, s / *n as f32);
+        }
+    }
+    let mut sorted: Vec<(String, f32, u32)> = who.iter().zip(&rows).map(|((n, _, _), (w, p))| (n.clone(), *w as f32 / (*p).max(1) as f32, *p)).collect();
+    sorted.sort_by(|a, b| b.1.total_cmp(&a.1));
+    for (n, r, p) in &sorted {
+        println!("FOURWAY {n:<12} won {:>4.0}% of {p}", r * 100.0);
+    }
+    let rounds = round_s.len();
+    println!(
+        "FOURWAY {} matches, {rounds} rounds: p10 {:.0}s p50 {:.0}s p90 {:.0}s max {:.0}s | under 20 s {short} | sudden death {sudden} ({:.0}%) | match p50 {:.0}s max {:.0}s",
+        match_s.len(),
+        pct(&round_s, 0.1),
+        pct(&round_s, 0.5),
+        pct(&round_s, 0.9),
+        pct(&round_s, 1.0),
+        100.0 * sudden as f32 / rounds.max(1) as f32,
+        pct(&match_s, 0.5),
+        pct(&match_s, 1.0)
+    );
+}

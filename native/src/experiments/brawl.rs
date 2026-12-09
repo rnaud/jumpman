@@ -1654,7 +1654,10 @@ impl GemClashExperiment {
         // Margins in NDC: leave room for the HUD (top) and the touch controls (bottom corners).
         let (mx, y_hi, y_lo) = if phone { (0.78, 0.5, -0.62) } else { (0.84, 0.62, -0.76) };
         let (mx, y_hi, y_lo) = if menu { (0.6, 0.45, -0.5) } else { (mx, y_hi, y_lo) };
-        let mut need = if phone { 1500.0f32 } else { 1750.0f32 };
+        // The closest the camera comes (a tight pile-up): near enough that the fighters read on a phone (they were a thumbnail's
+        // height at 1500), far enough to keep the ground around them.
+        let near = if phone { 1150.0f32 } else { 1500.0 };
+        let mut need = near;
         for p in &pts[..n] {
             let q = *p - focus_t;
             let (xc, yc, zf) = (q.dot(right), q.dot(up), q.dot(fwd));
@@ -1665,7 +1668,7 @@ impl GemClashExperiment {
                 need = need.max(yc / (y_lo * tv) - zf);
             }
         }
-        let need = need.clamp(if phone { 1500.0 } else { 1750.0 }, 5600.0);
+        let need = need.clamp(near, 5600.0);
         // Capture hook: `JUMPMAN_BRAWL_CLOSE=<distance>` frames your fighter close up (character checks).
         static CLOSE: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
         let (focus_t, need) = match *CLOSE.get_or_init(|| env_num("JUMPMAN_BRAWL_CLOSE")) {

@@ -223,7 +223,8 @@ pub const REGIONS: &[Region] = &[
         view_lift: 0.0,
         view_yaw: 0.0,
         spawns: [[-544.0, -434.0], [544.0, 434.0], [544.0, -434.0], [-544.0, 434.0]],
-        gems: &[[-360.0, 0.0], [360.0, 0.0], [0.0, -315.0], [0.0, 315.0], [-600.0, 245.0], [600.0, -245.0]],
+        // The south gem sits clear of the ramp edge at x = 0 (it spawned half inside the slope).
+        gems: &[[-360.0, 0.0], [360.0, 0.0], [80.0, -315.0], [0.0, 315.0], [-600.0, 245.0], [600.0, -245.0]],
         items: &[[-240.0, -210.0], [240.0, 210.0], [-240.0, 210.0], [240.0, -210.0], [0.0, 560.0], [0.0, -560.0], [-680.0, 0.0], [680.0, 0.0]],
     },
     Region {
@@ -666,8 +667,9 @@ pub mod tests {
     use super::*;
     use crate::game::world::{CourseRequest, LoadedCourse};
 
+    /// The imported data (`JUMPMAN_TEST_ASSETS` points at another import, e.g. one on an external drive).
     pub fn assets() -> std::path::PathBuf {
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../assets")
+        std::env::var_os("JUMPMAN_TEST_ASSETS").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../assets"))
     }
 
     /// The course's collision, or None when the imported data is not on this machine.
