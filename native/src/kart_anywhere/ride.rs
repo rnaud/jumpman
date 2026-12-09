@@ -239,6 +239,7 @@ impl Ride {
         m.floor_height = hit.height;
         m.floor = hit.surface;
         if as_link {
+            // The view draws him seated over his idle instead of this riding clip (`link_pose::pose_seated`).
             m.link.pose = Some(PoseHint { clip: "uma_wait1", frame: ticks as f64, looping: true });
         }
         self.expected = m.pos;

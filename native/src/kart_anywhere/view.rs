@@ -37,6 +37,8 @@ pub fn kart_scale(who: Character) -> f32 {
         Character::Banjo => 1.3,
         Character::Link => 1.45,
         Character::Bowser => 1.6,
+        // Kirby and Jigglypuff are short but round: a kart for their girth, not their height.
+        Character::Smash(crate::characters::smash::Fighter::Kirby | crate::characters::smash::Fighter::Purin) => 1.1,
         Character::Smash(f) => f.height_ratio().clamp(0.8, 1.6),
     }
 }
@@ -114,11 +116,20 @@ pub fn chase_camera(
             cam.swing = deg.to_radians();
             cam.idle = 0.;
         }
+        // `JUMPMAN_KART_LIFT=<radians>` holds it higher or lower (-0.3 is about level with the driver).
+        if let Some(lift) = std::env::var("JUMPMAN_KART_LIFT").ok().and_then(|v| v.parse::<f64>().ok()) {
+            cam.lift = lift.clamp(LIFT.0, LIFT.1);
+            cam.idle = 0.;
+        }
         cam.look_y += (look_y - cam.look_y) * (1. - (-dt * 9.).exp());
         cam.look_y = cam.look_y.clamp(look_y - 140., look_y + 140.);
         cam.pull += (ratio - cam.pull) * (1. - (-dt * 2.).exp());
     }
-    let full = back.hypot(up) * (1. + 0.14 * cam.pull);
+    let mut full = back.hypot(up) * (1. + 0.14 * cam.pull);
+    // Test hook: `JUMPMAN_KART_ZOOM=<factor>` brings the camera in (below 1) to look at the driver up close.
+    if let Some(z) = std::env::var("JUMPMAN_KART_ZOOM").ok().and_then(|v| v.parse::<f64>().ok()) {
+        full *= z.clamp(0.1, 4.);
+    }
     let look = DVec3::new(pos[0], cam.look_y, pos[2]);
     let (around, above) = (cam.yaw + cam.swing, (up.atan2(back) + cam.lift).clamp(0.05, 1.35));
     let dir = DVec3::new(-around.sin() * above.cos(), above.sin(), -around.cos() * above.cos());
@@ -376,11 +387,7 @@ fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut Ass
     });
 }
 
-/// Link's riding clips keep his hip 71.5 OoT units (times the 4.4 course scale) above his origin, since on Epona the
-/// origin hangs under the saddle. In the kart his origin is at the seat, so the drawn model drops by that much
-/// (less the cushion) to sit in it.
-const LINK_SEAT_DROP: f32 = 71.5 * 4.4 - 34.;
-const YOUNG_SEAT_DROP: f32 = 176.;
+/// Banjo's sitting slide is drawn a little lower than the others.
 const BANJO_LIFT: f32 = 8.;
 
 /// Where the driver is drawn for a kart drawn as `look`: lifted to the (scaled) seat, squashed down with it and
@@ -407,12 +414,10 @@ pub fn seat_driver(
         return;
     }
     let drop = match *who {
-        Character::Link => LINK_SEAT_DROP,
-        // The child rides with the adult's clips on his smaller frame.
-        Character::YoungLink => YOUNG_SEAT_DROP,
         // Banjo's sitting slide is drawn a little lower than the others: lift him out of the bodywork.
         Character::Banjo => -BANJO_LIFT,
-        Character::Mario | Character::Bowser | Character::Smash(_) => 0.,
+        // The rest sit with their hips at their origin (Mario's own slide; `characters::kart_seat` for the others).
+        Character::Mario | Character::Link | Character::YoungLink | Character::Bowser | Character::Smash(_) => 0.,
     };
     let driver = match *who {
         Character::Mario => mario.iter_mut().next(),
