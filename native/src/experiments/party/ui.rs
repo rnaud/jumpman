@@ -144,11 +144,11 @@ fn fmt_score(kind: Mini, s: f32) -> String {
     if !s.is_finite() {
         return "-".into();
     }
-    let u = kind.info().unit;
-    if u.contains("seconds") {
-        format!("{:.1}s", s.min(60.0))
-    } else {
-        format!("{:.0}", s)
+    match kind.score_kind() {
+        ScoreKind::Seconds => format!("{:.1}s", s.min(60.0)),
+        ScoreKind::Race => super::minis::race::score_text(s),
+        // Whole counts; a game may add a sliver for its tie-break (Star Stack's height, Crowd Rush's progress).
+        ScoreKind::Count => format!("{:.0}", (s + 1e-3).floor()),
     }
 }
 
@@ -550,6 +550,7 @@ fn build_mini(commands: &mut Commands, a: &UiAssets, area: &SafeArea, app: &Part
                         .insert(BorderRadius::all(Val::Px(18.0)))
                         .with_children(|card| {
                             card.spawn(disp(a, info.name, 26.0, GOLD_HI));
+                            card.spawn(disp(a, info.goal, 17.0, Color::WHITE));
                             if let Some(ctx) = &run.ctx {
                                 let who: Vec<String> = (0..4).filter(|&p| ctx.active[p]).map(|p| app.game.as_ref().map_or(PLAYER_NAMES[p], |g| g.players[p].name).to_string()).collect();
                                 let teams = if matches!(ctx.format, Format::TwoVsTwo | Format::OneVsThree) {

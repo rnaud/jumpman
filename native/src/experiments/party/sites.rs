@@ -6,6 +6,7 @@ use super::minis::{Field, Mini};
 use crate::experiments::crowd_route::walkable_normal;
 use jumpman_sim::collision::CollisionWorld;
 use jumpman_sim::surfaces::SURFACE_DEATH_PLANE;
+use std::sync::Arc;
 
 /// The course everything happens on.
 pub const COURSE: &str = "bob";
@@ -134,16 +135,81 @@ pub fn mini_site(m: Mini) -> MiniSite {
         Mini::StarTag => ([3750.0, 1250.0], [0.0, -1.0]),
         // The upper meadow in the north-west.
         Mini::GoombaStomp => ([-5900.0, -3000.0], [0.0, -1.0]),
+        // A side-on slice across the same meadow and its hill: the lane runs along +x, the camera looks north (-z).
+        Mini::FlatOut => (FLAT_LANE, [0.0, 1.0]),
+        // The races follow their route; the chase camera turns with it.
+        Mini::TinyPeak => ([0.0, 0.0], [1.0, 0.0]),
+        Mini::CrowdRush => ([3000.0, -3500.0], [1.0, 0.0]),
+        // The flat west end of the high meadow.
+        Mini::StarStack => ([-6300.0, -2900.0], [0.0, -1.0]),
     };
     MiniSite { center, look }
 }
 
-/// Sample a mini-game's arena from the course collision.
-pub fn sample_field(world: &CollisionWorld, m: Mini) -> Field {
+/// The middle of Flat Out's lane (it runs [`super::minis::flat_out::HALF`] each way along +x): flat meadow on the west
+/// half, the hill on the east.
+pub const FLAT_LANE: [f64; 2] = [-5850.0, -3300.0];
+/// Crowd Rush runs this stretch of the Koopa race route: the mountain path from the first ramp to the upper ring.
+pub const CROWD_ROUTE: std::ops::RangeInclusive<usize> = 19..=28;
+/// Pint-Size Peak climbs this stretch of it, scaled up: the slope from the start to the bridge.
+pub const TINY_ROUTE: std::ops::RangeInclusive<usize> = 0..=3;
+
+/// Height of the route nearest to (x, z).
+fn route_y(route: &[[f64; 3]], x: f64, z: f64) -> f64 {
+    route.windows(2).min_by(|a, b| {
+        let da = super::minis::field::seg_dist([x, z], [a[0][0], a[0][2]], [a[1][0], a[1][2]]);
+        let db = super::minis::field::seg_dist([x, z], [b[0][0], b[0][2]], [b[1][0], b[1][2]]);
+        da.partial_cmp(&db).unwrap()
+    }).map_or(0.0, |w| w[0][1].max(w[1][1]))
+}
+
+/// A race's route on `world`: a stretch of the Koopa race route (scaled by `k`), re-planned so Mario can run it.
+pub fn race_route(world: &CollisionWorld, range: std::ops::RangeInclusive<usize>, k: f64) -> Vec<[f64; 3]> {
+    use jumpman_sim::behaviors::koopa_the_quick::KOOPA_RACE_ROUTE;
+    let pts: Vec<[f64; 3]> = KOOPA_RACE_ROUTE[range].iter().map(|p| if k == 1.0 { *p } else { crate::experiments::shrink::to_scaled(*p, k) }).collect();
+    crate::experiments::crowd_route::mario_route(world, &pts)
+}
+
+/// The collision a mini-game is played on: the course's own, or for Pint-Size Peak the course scaled up (around
+/// [`crate::experiments::shrink::OFFSET`], far from the real one).
+pub fn mini_world(course: &Arc<CollisionWorld>, m: Mini) -> Arc<CollisionWorld> {
+    let k = m.world_scale();
+    if k == 1.0 {
+        course.clone()
+    } else {
+        Arc::new(crate::experiments::shrink::scaled_world(course, k))
+    }
+}
+
+/// A mini-game's arena on the course (see [`sample_field`]).
+pub fn field_for(course: &Arc<CollisionWorld>, m: Mini) -> Field {
+    sample_field(&mini_world(course, m), m)
+}
+
+/// Sample a mini-game's arena from the course collision. `world` is the course's own collision, except for Pint-Size
+/// Peak, which plays on the course scaled up by [`Mini::world_scale`] (Shrink Ray's [`crate::experiments::shrink::scaled_world`]).
+pub fn sample_field(world: &Arc<CollisionWorld>, m: Mini) -> Field {
     let site = mini_site(m);
     let c = site.center;
-    let top = standable(world, c[0], c[1], 20000.0).unwrap_or_else(|| world.find_floor(c[0], 20000.0, c[1]).height);
-    Field::from_heights(c, m.radius(), 100.0, |x, z| standable(world, x, z, top + 700.0))
+    match m {
+        Mini::FlatOut => {
+            let half = super::minis::flat_out::HALF;
+            let h = standable(world, c[0], c[1], 20000.0).unwrap_or(0.0);
+            let ends = [[c[0] - half, h, c[1]], [c[0] + half, h, c[1]]];
+            Field::corridor(&ends, 40.0, 50.0, |x, z| standable(world, x, z, h + 900.0))
+        }
+        Mini::TinyPeak | Mini::CrowdRush => {
+            let (range, k, half, step) = if m == Mini::TinyPeak { (TINY_ROUTE, m.world_scale(), 1000.0, 150.0) } else { (CROWD_ROUTE, 1.0, 650.0, 100.0) };
+            let route = race_route(world, range, k);
+            let mut f = Field::corridor(&route, half, step, |x, z| standable(world, x, z, route_y(&route, x, z) + 450.0 * k));
+            f.world = Some(super::minis::WorldRef(world.clone()));
+            f
+        }
+        _ => {
+            let top = standable(world, c[0], c[1], 20000.0).unwrap_or_else(|| world.find_floor(c[0], 20000.0, c[1]).height);
+            Field::from_heights(c, m.radius(), 100.0, |x, z| standable(world, x, z, top + 700.0))
+        }
+    }
 }
 
 /// The ground under a laid board: heights sampled on a grid once (bilinear lookups after).
@@ -217,13 +283,19 @@ pub fn solids(objects: &[jumpman_sim::object::SimObject]) -> Vec<super::minis::S
         .collect()
 }
 
+/// The imported game data for tests (`JUMPMAN_TEST_ASSETS` points at an import elsewhere, e.g. an external drive).
+#[cfg(test)]
+pub fn test_assets() -> std::path::PathBuf {
+    std::env::var_os("JUMPMAN_TEST_ASSETS").filter(|v| !v.is_empty()).map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../assets"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::game::world::{CourseRequest, LoadedCourse};
 
     fn bob() -> Option<LoadedCourse> {
-        let assets = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../assets");
+        let assets = test_assets();
         if !assets.join(format!("courses/{COURSE}.json")).exists() {
             return None;
         }
@@ -260,11 +332,31 @@ mod tests {
     fn the_mini_game_spots_are_real_floor() {
         let Some(c) = bob() else { return };
         for m in super::super::minis::ALL_MINIS {
-            let f = sample_field(&c.world, m);
-            eprintln!("{:?}: centre {:?}, coverage {:.2}, {} points, low {:.0}", m, f.center.map(|v| v.round()), f.coverage(), f.points().len(), f.low);
-            assert!(f.coverage() > 0.55, "{m:?}: only {:.2} of the arena is floor", f.coverage());
-            for p in 0..4 {
-                assert!(f.on(f.start(p, 0.5)), "{m:?}: start {p}");
+            let f = field_for(&c.world, m);
+            eprintln!("{:?}: centre {:?}, coverage {:.2}, {} points, low {:.0}, route {}", m, f.center.map(|v| v.round()), f.coverage(), f.points().len(), f.low, f.route.len());
+            match m {
+                // The side-on lane: floor along its whole length.
+                Mini::FlatOut => {
+                    let lane = super::super::minis::flat_out::lane_of(&f);
+                    let half = super::super::minis::flat_out::HALF;
+                    let on = (0..=50).filter(|i| {
+                        let q = lane.at(-half + half * 2.0 * *i as f64 / 50.0, 0.0);
+                        f.height(q[0], q[2]).is_some()
+                    }).count();
+                    assert!(on >= 48, "Flat Out: only {on}/51 of the lane is floor");
+                }
+                // The races: a route Mario can run, its corridor mostly floor along the way.
+                Mini::TinyPeak | Mini::CrowdRush => {
+                    assert!(f.route.len() >= 2 && f.world.is_some(), "{m:?}: no route");
+                    let on = f.route.iter().filter(|p| f.height(p[0], p[2]).is_some()).count();
+                    assert!(on * 10 >= f.route.len() * 7, "{m:?}: {on}/{} route points on the corridor", f.route.len());
+                }
+                _ => {
+                    assert!(f.coverage() > 0.55, "{m:?}: only {:.2} of the arena is floor", f.coverage());
+                    for p in 0..4 {
+                        assert!(f.on(f.start(p, 0.5)), "{m:?}: start {p}");
+                    }
+                }
             }
         }
         // The summit and the floating island are high up; the bombs fall in the low valley.

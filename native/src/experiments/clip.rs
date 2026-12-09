@@ -23,6 +23,11 @@ impl MaterialExtension for ClipExt {
     fn fragment_shader() -> ShaderRef {
         ShaderRef::Handle(CLIP_SHADER)
     }
+    /// The stock prepass does not know the plane: it would write depth for the cut-away half, which then hides everything
+    /// behind it (flat fog-coloured silhouettes where the near half of the world was).
+    fn enable_prepass() -> bool {
+        false
+    }
 }
 
 pub type ClipMaterial = ExtendedMaterial<StandardMaterial, ClipExt>;
@@ -33,7 +38,7 @@ pub struct NoClip;
 
 /// Remembers the material to restore.
 #[derive(Component)]
-struct ClipOrig(Handle<StandardMaterial>);
+pub struct ClipOrig(pub Handle<StandardMaterial>);
 
 pub struct ClipPlugin;
 

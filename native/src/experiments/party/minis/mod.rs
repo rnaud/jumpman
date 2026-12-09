@@ -8,10 +8,15 @@ use std::sync::Arc;
 
 pub mod bomb_rain;
 pub mod coin_scramble;
+pub mod crowd_rush;
 pub mod field;
+pub mod flat_out;
 pub mod goomba_stomp;
+pub mod race;
+pub mod star_stack;
 pub mod star_tag;
 pub mod summit_crown;
+pub mod tiny_peak;
 
 pub use field::*;
 
@@ -31,9 +36,25 @@ pub enum Mini {
     BombRain,
     StarTag,
     GoombaStomp,
+    FlatOut,
+    TinyPeak,
+    CrowdRush,
+    StarStack,
 }
 
-pub const ALL_MINIS: [Mini; 5] = [Mini::CoinScramble, Mini::SummitCrown, Mini::BombRain, Mini::StarTag, Mini::GoombaStomp];
+pub const MINI_COUNT: usize = 9;
+pub const ALL_MINIS: [Mini; MINI_COUNT] = [Mini::CoinScramble, Mini::SummitCrown, Mini::BombRain, Mini::StarTag, Mini::GoombaStomp, Mini::FlatOut, Mini::TinyPeak, Mini::CrowdRush, Mini::StarStack];
+
+/// How a game's scores read on the results card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScoreKind {
+    /// A whole count (coins, stomps, stars...).
+    Count,
+    /// Seconds with a decimal.
+    Seconds,
+    /// A race: [`race::finish_score`] for a finish time, a share of the course otherwise.
+    Race,
+}
 
 pub struct MiniInfo {
     pub key: &'static str,
@@ -44,6 +65,8 @@ pub struct MiniInfo {
     pub unit: &'static str,
     /// Where on the battlefield it is played.
     pub place: &'static str,
+    /// The one-line goal on the intro card and the mini-game list.
+    pub goal: &'static str,
 }
 
 impl Mini {
@@ -55,8 +78,40 @@ impl Mini {
             Mini::BombRain => ("bombs", "Bob-omb Rain", "Bob-ombs fall where the red rings grow. Dodge the blasts: three hits and you are out.", Run, "points", "the field of wooden posts north of the start"),
             Mini::StarTag => ("star", "Star Tag", "Grab the star and keep it: it scores while you hold it. Punch the holder to steal it.", Fight, "seconds", "the floating island"),
             Mini::GoombaStomp => ("stomp", "Goomba Stomp", "Goombas pour in and chase you. Jump on them to score; bounce from one onto the next for double. Walking into one hurts.", Run, "points", "the high meadow in the north-west"),
+            Mini::FlatOut => ("flat", "Flat Out", "The world goes flat: everyone runs one side-on lane over the meadow hill. Coins float along it; land on a rival's head to knock three of theirs loose.", Run, "coins", "a slice of the high meadow"),
+            Mini::TinyPeak => ("tiny", "Pint-Size Peak", "Everyone is shrunk to a quarter of their size and the battlefield towers over you. Race up the giant slope to the star at the top.", Run, "race", "the giant slope from the start to the bridge"),
+            Mini::CrowdRush => ("crowd", "Crowd Rush", "A crowd of Marios races you up the mountain path. Push through it: every crowd Mario who reaches the top after you is a point.", Run, "Marios beaten", "the mountain path"),
+            Mini::StarStack => ("stack", "Star Stack", "Blocks drop from the sky and stack into a staircase toward the star. Climb it and grab the star; punch rivals off the steps. Do not stand under a falling block!", Fight, "stars", "the flat of the high meadow"),
         };
-        MiniInfo { key, name, blurb, control, unit, place }
+        let goal = match self {
+            Mini::CoinScramble => "Grab the most coins.",
+            Mini::SummitCrown => "Hold the crown circle alone.",
+            Mini::BombRain => "Dodge the Bob-ombs.",
+            Mini::StarTag => "Hold the star the longest.",
+            Mini::GoombaStomp => "Stomp the most Goombas.",
+            Mini::FlatOut => "Grab the most coins on the flat lane.",
+            Mini::TinyPeak => "Be first to the star at the top.",
+            Mini::CrowdRush => "Beat the crowd to the top.",
+            Mini::StarStack => "Climb the falling blocks to the star.",
+        };
+        MiniInfo { key, name, blurb, control, unit, place, goal }
+    }
+
+    /// How the scores read.
+    pub fn score_kind(self) -> ScoreKind {
+        match self.info().unit {
+            u if u.contains("seconds") => ScoreKind::Seconds,
+            "race" => ScoreKind::Race,
+            _ => ScoreKind::Count,
+        }
+    }
+
+    /// How much bigger the battlefield is for this game (Pint-Size Peak plays on the course scaled up around the players).
+    pub fn world_scale(self) -> f64 {
+        match self {
+            Mini::TinyPeak => tiny_peak::SCALE,
+            _ => 1.0,
+        }
     }
 
     pub fn from_key(s: &str) -> Option<Mini> {
@@ -76,6 +131,10 @@ impl Mini {
             Mini::BombRain => 800.0,
             Mini::StarTag => 800.0,
             Mini::GoombaStomp => 850.0,
+            Mini::FlatOut => flat_out::HALF,
+            // The races lie on a corridor along their route; on a stand-in disc the route crosses it.
+            Mini::TinyPeak | Mini::CrowdRush => 3000.0,
+            Mini::StarStack => 850.0,
         }
     }
 
@@ -87,13 +146,89 @@ impl Mini {
             Mini::BombRain => Box::new(bomb_rain::BombRain::new(seed, active, field)),
             Mini::StarTag => Box::new(star_tag::StarTag::new(seed, active, field)),
             Mini::GoombaStomp => Box::new(goomba_stomp::GoombaStomp::new(seed, active, field)),
+            Mini::FlatOut => Box::new(flat_out::FlatOut::new(seed, active, field)),
+            Mini::TinyPeak => Box::new(tiny_peak::TinyPeak::new(seed, active, field)),
+            Mini::CrowdRush => Box::new(crowd_rush::CrowdRush::new(seed, active, field)),
+            Mini::StarStack => Box::new(star_stack::StarStack::new(seed, active, field)),
         }
     }
 }
 
 /// Level discs of each game's size: the arenas without game data (the board core's own headless games, unit tests).
 pub fn stand_in_fields() -> Vec<Arc<Field>> {
-    ALL_MINIS.iter().map(|m| Arc::new(Field::flat([0.0; 3], m.radius()))).collect()
+    ALL_MINIS.iter().map(|m| Arc::new(stand_in_field(*m))).collect()
+}
+
+/// One game's stand-in arena: a level disc (the side-on lane is a strip through its middle).
+pub fn stand_in_field(m: Mini) -> Field {
+    match m {
+        Mini::FlatOut => Field::from_heights([0.0, 0.0], m.radius(), 50.0, |_, z| (z.abs() <= 30.0).then_some(0.0)),
+        _ => Field::flat([0.0; 3], m.radius()),
+    }
+}
+
+/// The side-on lane every Mario of a flat game is held to: a point on it and its direction (x, z), which is screen-right.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lane {
+    pub origin: [f64; 3],
+    pub dir: [f64; 2],
+}
+
+impl Lane {
+    /// Signed distance along the lane.
+    pub fn along(&self, p: [f64; 3]) -> f64 {
+        (p[0] - self.origin[0]) * self.dir[0] + (p[2] - self.origin[2]) * self.dir[1]
+    }
+    /// The lane point `s` along it, at height `y`.
+    pub fn at(&self, s: f64, y: f64) -> [f64; 3] {
+        [self.origin[0] + self.dir[0] * s, y, self.origin[2] + self.dir[1] * s]
+    }
+    /// `p` moved onto the lane (height kept).
+    pub fn snap(&self, p: [f64; 3]) -> [f64; 3] {
+        self.at(self.along(p), p[1])
+    }
+    /// A run direction pressed onto the lane: the lane's direction or its reverse, with the stick scaled by how much of it
+    /// points along the lane.
+    pub fn press(&self, d: Drive) -> Drive {
+        let Some(v) = d.dir else { return d };
+        let dot = v[0] * self.dir[0] + v[1] * self.dir[1];
+        if dot.abs() < 0.08 {
+            return Drive { dir: None, mag: 0.0, ..d };
+        }
+        let s = dot.signum();
+        Drive { dir: Some([self.dir[0] * s, self.dir[1] * s]), mag: d.mag * dot.abs().clamp(0.6, 1.0), ..d }
+    }
+}
+
+/// A solid block a game put on the course (Star Stack's falling blocks once they have landed): an axis-aligned box.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Block {
+    pub center: [f64; 3],
+    pub size: [f64; 3],
+}
+
+impl Block {
+    pub fn top(&self) -> f64 {
+        self.center[1] + self.size[1] / 2.0
+    }
+    pub fn bottom(&self) -> f64 {
+        self.center[1] - self.size[1] / 2.0
+    }
+    /// Whether (x, z) is over the block (grown by `pad`).
+    pub fn over(&self, x: f64, z: f64, pad: f64) -> bool {
+        (x - self.center[0]).abs() <= self.size[0] / 2.0 + pad && (z - self.center[2]).abs() <= self.size[2] / 2.0 + pad
+    }
+}
+
+/// How the camera shows a game.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum View {
+    /// From behind the arena, framing every Mario (most games).
+    Arena,
+    /// A flat side-on view of the lane, everything between the camera and the lane cut away.
+    Side(Lane),
+    /// Behind one runner, looking up the course (the races): see [`MiniGame::chase`].
+    Chase,
 }
 
 /// Fixed simulation step of every mini-game: one SM64 frame.
@@ -164,6 +299,25 @@ pub trait MiniGame: Send + Sync {
     }
     /// This game's twist, when it has one (shown on the intro card): the same place played a different way.
     fn twist(&self) -> Option<&'static str> {
+        None
+    }
+    /// How the camera shows the game.
+    fn view(&self) -> View {
+        View::Arena
+    }
+    /// For [`View::Chase`]: who to follow when no person plays (the leader) and the way the course runs at `pos` (x, z).
+    fn chase(&self, _pos: [f64; 3]) -> Option<(usize, [f64; 2])> {
+        None
+    }
+    /// Blocks the game has put on the course (they are solid for every Mario); `blocks_rev` changes whenever they do.
+    fn blocks(&self) -> &[Block] {
+        &[]
+    }
+    fn blocks_rev(&self) -> u32 {
+        0
+    }
+    /// A crowd of extra full-physics Marios the game runs itself (Crowd Rush).
+    fn crowd_mut(&mut self) -> Option<&mut crate::experiments::mario_crowd::MarioCrowd> {
         None
     }
 }
@@ -238,6 +392,10 @@ pub struct Session {
     pub steps: u32,
     pub field: Arc<Field>,
     pub kin: Kin,
+    kin_blocks: u32,
+    /// The physics side: the collision the bodies ran on before any block was added, and the blocks it has taken in.
+    pub base_world: Option<Arc<jumpman_sim::collision::CollisionWorld>>,
+    pub blocks_applied: u32,
     stuck: [(f32, [f64; 3]); 4],
     rng: Rng,
 }
@@ -247,7 +405,7 @@ impl Session {
         let game = kind.make(seed, active, field.clone());
         let kin = Kin::new(field.clone(), std::array::from_fn(|p| game.start(p)));
         let stuck = std::array::from_fn(|p| (0.0, game.start(p)));
-        Session { kind, game, active, human, levels, steps: 0, field, kin, stuck, rng: Rng::new(seed ^ 0x5eed) }
+        Session { kind, game, active, human, levels, steps: 0, field, kin, kin_blocks: 0, base_world: None, blocks_applied: 0, stuck, rng: Rng::new(seed ^ 0x5eed) }
     }
 
     /// Every seat's drive: people's from `human_in`, bots' from the game's policy (with a jump when they are stuck),
@@ -282,6 +440,9 @@ impl Session {
                 }
             }
             d.mag *= self.game.speed(p);
+            if let View::Side(lane) = self.game.view() {
+                d = lane.press(d);
+            }
             out[p] = d;
         }
         out
@@ -296,9 +457,38 @@ impl Session {
 
     /// One whole headless step on the kinematic bodies (tests, the board's autoplay).
     pub fn step_kin(&mut self, human_in: &[Drive; 4]) {
+        if self.kin_blocks != self.game.blocks_rev() {
+            self.kin_blocks = self.game.blocks_rev();
+            self.kin.blocks = self.game.blocks().to_vec();
+        }
         let bodies = self.kin.bodies();
         let drives = self.plan(&bodies, human_in);
         self.kin.step(&drives);
+        if let View::Side(lane) = self.game.view() {
+            for b in &mut self.kin.b {
+                b.pos = lane.snap(b.pos);
+            }
+            // Snapping undoes a sideways push apart, so on a lane bodies part along it instead.
+            for _ in 0..3 {
+                for x in 0..4 {
+                    for y in x + 1..4 {
+                        let (px, py) = (self.kin.b[x].pos, self.kin.b[y].pos);
+                        if (px[1] - py[1]).abs() >= 100.0 {
+                            continue;
+                        }
+                        let (sx, sy) = (lane.along(px), lane.along(py));
+                        let gap = (sy - sx).abs();
+                        if gap >= 2.0 * BODY_R {
+                            continue;
+                        }
+                        let sign = if sy > sx || (sy == sx && y > x) { 1.0 } else { -1.0 };
+                        let push = (2.0 * BODY_R - gap) / 2.0 + 0.5;
+                        self.kin.b[x].pos = lane.at(sx - sign * push, px[1]);
+                        self.kin.b[y].pos = lane.at(sy + sign * push, py[1]);
+                    }
+                }
+            }
+        }
         let bodies = self.kin.bodies();
         for ev in self.advance(&bodies, &drives) {
             self.kin.apply(&ev);

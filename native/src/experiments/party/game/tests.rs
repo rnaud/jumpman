@@ -455,11 +455,12 @@ fn every_mini_game_comes_up_before_any_repeats() {
         for w in kinds.windows(2) {
             assert_ne!(w[0], w[1], "seed {seed}: the same game twice in a row");
         }
-        for (k, chunk) in kinds.chunks(5).enumerate().filter(|(_, c)| c.len() == 5) {
+        let n = ALL_MINIS.len();
+        for (k, chunk) in kinds.chunks(n).enumerate().filter(|(_, c)| c.len() == n) {
             let mut c = chunk.to_vec();
             c.sort();
             c.dedup();
-            assert_eq!(c.len(), 5, "seed {seed}: bag {k} repeats a game before the others: {chunk:?}");
+            assert_eq!(c.len(), n, "seed {seed}: bag {k} repeats a game before the others: {chunk:?}");
         }
         let (lo, hi) = (p.mini_plays.iter().min().unwrap(), p.mini_plays.iter().max().unwrap());
         assert!(hi - lo <= 1, "seed {seed}: plays {:?}", p.mini_plays);

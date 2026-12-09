@@ -968,6 +968,8 @@ mod tests {
     fn grid_keys_move_per_tab_and_remember() {
         let mut c = ctx();
         c.cols = [4, 2];
+        // The Lab tab is empty in the shipping menus; give it a few tiles to walk.
+        c.tiles[1] = c.tiles[0][..5].to_vec();
         let mut m = Menu { page: Page::Grid, ..Default::default() };
         let n = c.tiles[0].len();
         m.input(In::Move(IVec2::new(-1, 0)), &c);

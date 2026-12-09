@@ -109,6 +109,9 @@ fn padlock(f: &mut Fb, x: i32, y: i32) {
     f.rect(IRect::new(x + 4, y + 6, 1, 3), rgb(0x20202c));
 }
 
+/// What an empty tab says: the Lab's toys became Sunstone Shindig mini-games.
+pub const EMPTY_LAB: &str = "ITS EXPERIMENTS NOW PLAY AS MINI-GAMES IN SUNSTONE SHINDIG.";
+
 /// Draw the grid page and register its hit zones. `hint` is the input hint line (empty to leave it out).
 #[allow(clippy::too_many_arguments)]
 pub fn draw_grid(f: &mut Fb, menu: &Menu, ctx: &Ctx, hits: &mut Hits, anim: &Anim, t: f32, sa: Insets, hint: &str, mario_only: impl Fn(crate::shell::ExperimentId) -> bool) {
@@ -183,13 +186,23 @@ pub fn draw_grid(f: &mut Fb, menu: &Menu, ctx: &Ctx, hits: &mut Hits, anim: &Ani
         tab(f, lay.tabs[k], wing.label(), menu.wing == wing);
         hits.0.push((lay.tabs[k].inflate(3), Hit::Wing(wing)));
     }
-    let count = format!("{}/{}", sel + 1, n);
-    let cx = (w - 10 - sa.r - Fb::text_width(&count, 1)).max(lay.tabs[1].x + lay.tabs[1].w + 4);
-    f.text(cx, lay.back.y + 4, &count, 1, WHITE);
+    if n > 0 {
+        let count = format!("{}/{}", sel + 1, n);
+        let cx = (w - 10 - sa.r - Fb::text_width(&count, 1)).max(lay.tabs[1].x + lay.tabs[1].w + 4);
+        f.text(cx, lay.back.y + 4, &count, 1, WHITE);
+    }
 
-    // Info box: the highlighted mode.
+    // Info box: the highlighted mode (or, on an empty tab, where its modes went).
     let b = lay.info;
     dialog(f, b);
+    if n == 0 {
+        let cx = b.x + b.w / 2;
+        f.text_centered(cx, b.y + 8, "NOTHING IN THE LAB RIGHT NOW", 1, GOLD);
+        let max_chars = ((b.w - 12) / 6).max(8) as usize;
+        for (k, l) in wrap_text(EMPTY_LAB, max_chars).iter().take(3).enumerate() {
+            f.text_centered(cx, b.y + 20 + k as i32 * 9, l, 1, WHITE);
+        }
+    }
     if let Some(d) = tiles.get(sel) {
         f.rect(IRect::new(b.x + 5, b.y + 6, 52, 34), rgb(0x040720));
         f.vgrad(IRect::new(b.x + 6, b.y + 7, 50, 32), mix(icons::accent(d.id), rgb(0), 0.35), mix(icons::accent(d.id), rgb(0), 0.75));
@@ -323,9 +336,12 @@ mod tests {
         for (w, h, _) in SIZES {
             for wing in [Wing::Games, Wing::Lab] {
                 let (f, hits) = draw(w, h, wing, 0, &c);
-                for want in [Hit::Back, Hit::Enter, Hit::Wing(Wing::Games), Hit::Wing(Wing::Lab)] {
+                for want in [Hit::Back, Hit::Wing(Wing::Games), Hit::Wing(Wing::Lab)] {
                     assert!(hits.0.iter().any(|(_, x)| *x == want), "{w}x{h} missing {want:?}");
                 }
+                // PLAY only where there is a mode to play (the Lab tab is empty: its note shows instead).
+                let empty = c.tiles[wing.idx()].is_empty();
+                assert_eq!(hits.0.iter().any(|(_, x)| *x == Hit::Enter), !empty, "{w}x{h} {wing:?} PLAY");
                 for i in 0..c.tiles[wing.idx()].len() {
                     assert!(hits.0.iter().any(|(_, x)| *x == Hit::Tile(i)), "{w}x{h} {wing:?} tile {i}");
                 }

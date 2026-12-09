@@ -194,13 +194,14 @@ pub const EXPERIMENT_IDS: [ExperimentId; 18] = [
     ExperimentId::Party,
     ExperimentId::Relic,
     ExperimentId::Courier,
-    // Experiments
+    // Hidden from the menus (cut by the fun audits, or folded into Sunstone Shindig as mini-games; code, hooks and tests
+    // kept)
     ExperimentId::God,
     ExperimentId::Dimensions,
     ExperimentId::Hundred,
     ExperimentId::Shrink,
-    // Hidden from the menus (cut by the fun audits; code, hooks and tests kept). The kart is a port of another game,
-    // not a mode of this one: its physics, CPU drivers and split screen stay for the modes built on them.
+    // The kart is a port of another game, not a mode of this one: its physics, CPU drivers and split screen stay for
+    // Kart Courier.
     ExperimentId::Kart,
     ExperimentId::Halls,
     ExperimentId::Diorama,
@@ -208,7 +209,7 @@ pub const EXPERIMENT_IDS: [ExperimentId; 18] = [
 ];
 
 /// How many of [`EXPERIMENT_IDS`] (the leading ones) the menus list.
-pub const MENU_LEN: usize = 14;
+pub const MENU_LEN: usize = 10;
 
 /// The modes a player can pick, in menu order: [`EXPERIMENT_IDS`] without the hidden ones.
 pub const MENU_IDS: [ExperimentId; MENU_LEN] = {
@@ -1405,14 +1406,13 @@ mod fresh_start_tests {
         // The fun audits' ranking (MINIGAMES_FUN.md, MINIGAMES_FUN_2.md).
         // Gem Clash and Star Swarm head the list; the rest follow the ranking written up in MINIGAMES_FUN_2.md ("Menu order").
         assert_eq!(games, vec![X::Brawl, X::Swarm, X::Gate, X::Deck, X::LastStar, X::Race, X::Runner, X::Party, X::Relic, X::Courier]);
+        // The Lab modes left the menus: Mario vs. God, Across Dimensions, A Hundred Marios and Shrink Ray now play as
+        // Sunstone Shindig mini-games, so the EXPERIMENTS list is empty.
         let lab: Vec<_> = ExperimentId::in_category(Category::Experiment).collect();
-        assert_eq!(lab, vec![X::God, X::Dimensions, X::Hundred, X::Shrink]);
-        assert_eq!(games.len() + lab.len(), MENU_IDS.len());
-        // The list is grouped: no experiment sits between two games.
-        let first_lab = MENU_IDS.iter().position(|id| id.category() == Category::Experiment).unwrap();
-        assert!(MENU_IDS[first_lab..].iter().all(|id| id.category() == Category::Experiment));
-        // The cut modes are in no menu, but still parse and build (their hooks and tests keep working).
-        for cut in [X::Planet, X::Diorama, X::Halls] {
+        assert!(lab.is_empty(), "{lab:?}");
+        assert_eq!(games.len(), MENU_IDS.len());
+        // The hidden modes are in no menu, but still parse and build (their hooks and tests keep working).
+        for cut in [X::Planet, X::Diorama, X::Halls, X::God, X::Dimensions, X::Hundred, X::Shrink] {
             assert!(!cut.listed() && !games.contains(&cut) && !lab.contains(&cut), "{cut:?}");
             assert_eq!(X::parse(cut.key()), Some(cut));
             assert!(cut.available());

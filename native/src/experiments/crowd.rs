@@ -84,6 +84,14 @@ impl CrowdMario {
         self.runtime.pos
     }
 
+    /// Give a body made without animation clips (a headless crowd) its clips, once it gets a model.
+    pub fn set_clips(&mut self, clip_meta: &[ClipMeta]) {
+        if self.anim.is_none() {
+            self.anim = Some(Sm64AnimationPlayer::new(clip_meta.to_vec()));
+            self.update_pose();
+        }
+    }
+
     pub fn update_pose(&mut self) {
         if let Some(a) = self.anim.as_mut() {
             self.pose = Some(a.update(&AnimInput::from_mario(&self.runtime), 1.0 / 30.0));
@@ -257,7 +265,7 @@ fn tint_crowd(
     mut commands: Commands,
     roots: Query<(Entity, &CrowdColors), With<NeedsTint>>,
     children: Query<&Children>,
-    mut parts: Query<(&GltfMaterialName, &mut MeshMaterial3d<StandardMaterial>)>,
+    mut parts: Query<(&GltfMaterialName, Option<&mut MeshMaterial3d<StandardMaterial>>, Option<&super::clip::ClipOrig>)>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut cache: Local<HashMap<(AssetId<StandardMaterial>, u32), Handle<StandardMaterial>>>,
     mut originals: Local<HashMap<Entity, Handle<StandardMaterial>>>,
@@ -269,7 +277,13 @@ fn tint_crowd(
             if extras.get(child).map_or(false, |e| e.value.contains("mario_cap_wings")) {
                 commands.entity(child).insert(Visibility::Hidden);
             }
-            let Ok((name, mut handle)) = parts.get_mut(child) else { continue };
+            let Ok((name, handle, clipped)) = parts.get_mut(child) else { continue };
+            // A clip plane may have swapped the part's material before it was tinted: tint the material it keeps to restore.
+            let current = match (&handle, clipped) {
+                (Some(h), _) => h.0.clone(),
+                (None, Some(orig)) => orig.0.clone(),
+                (None, None) => continue,
+            };
             let color = match name.0.as_str() {
                 CAP_MATERIAL => Some(colors.0.cap),
                 OVERALLS_MATERIAL => colors.0.overalls,
@@ -277,9 +291,16 @@ fn tint_crowd(
             };
             found = true;
             // Remember the shared original so a later re-tint starts from it.
-            let base = originals.entry(child).or_insert_with(|| handle.0.clone()).clone();
+            let base = originals.entry(child).or_insert_with(|| current.clone()).clone();
+            let set = |commands: &mut Commands, handle: Option<Mut<MeshMaterial3d<StandardMaterial>>>, m: Handle<StandardMaterial>| match handle {
+                Some(mut h) => h.0 = m,
+                // Back to a plain material; the clip system swaps it again, now tinted.
+                None => {
+                    commands.entity(child).insert(MeshMaterial3d(m)).remove::<(MeshMaterial3d<super::clip::ClipMaterial>, super::clip::ClipOrig)>();
+                }
+            };
             let Some(color) = color else {
-                handle.0 = base;
+                set(&mut commands, handle, base);
                 continue;
             };
             let tinted = cache
@@ -290,7 +311,7 @@ fn tint_crowd(
                     materials.add(m)
                 })
                 .clone();
-            handle.0 = tinted;
+            set(&mut commands, handle, tinted);
         }
         if found {
             commands.entity(root).remove::<NeedsTint>();

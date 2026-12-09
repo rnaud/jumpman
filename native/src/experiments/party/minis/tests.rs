@@ -451,3 +451,51 @@ fn goombas_keep_their_feet_on_a_sloped_arena() {
     assert!(checked > 200, "Goombas walked ({checked})");
     assert!(worst_nearest > 5.0, "the nearest sample really was off ({worst_nearest:.1})");
 }
+
+/// The Lab modes turned party games (Flat Out, Pint-Size Peak, Crowd Rush, Star Stack): a round of Normal bots lasts 20 to
+/// 40 seconds and ends with a score that reads right for the game: coins grabbed, a finish time or a share of the course,
+/// crowd Marios beaten, stars taken.
+#[test]
+fn the_lab_minis_end_bot_rounds_with_sensible_scores() {
+    for m in [Mini::FlatOut, Mini::TinyPeak, Mini::CrowdRush, Mini::StarStack] {
+        let full = match m {
+            Mini::FlatOut => flat_out::SECS,
+            Mini::TinyPeak => tiny_peak::SECS,
+            Mini::CrowdRush => crowd_rush::SECS,
+            _ => star_stack::SECS,
+        };
+        let f = flat(m);
+        let mut best_total = 0.0;
+        for seed in 0..4u64 {
+            let (s, secs) = run_bots(m, seed + 70, ALL4, [Level::Normal; 4], &f);
+            let best = s.iter().cloned().fold(f32::MIN, f32::max);
+            eprintln!("{m:?} seed {seed}: {secs:.1}s, scores {s:?}");
+            assert!(secs <= 40.5, "{m:?} ran {secs:.1}s");
+            match m {
+                Mini::FlatOut | Mini::StarStack => assert!((secs - full).abs() < 0.5, "{m:?} lasts its full {full}s, not {secs:.1}s"),
+                _ => assert!(secs >= 8.0, "{m:?} over in {secs:.1}s"),
+            }
+            assert!(s.iter().all(|x| x.is_finite() && *x >= 0.0), "{m:?}: {s:?}");
+            match m {
+                // A handful of coins each, not hundreds.
+                Mini::FlatOut => assert!(best >= 2.0 && best <= 40.0, "{m:?} best {best}"),
+                // A finished racer scores 1000 less their time; an unfinished one a share of the course under 1.
+                Mini::TinyPeak => {
+                    assert!(best > 0.3, "{m:?}: nobody got a third of the way ({best})");
+                    for x in s {
+                        assert!(x < 1.0 || (x > race::FINISH_BASE - full - 0.5 && x < race::FINISH_BASE), "{m:?}: {x} is neither a share nor a time");
+                    }
+                }
+                // Marios beaten, plus a share-of-the-course tie-break under 1.
+                Mini::CrowdRush => assert!(best >= 1.0 && best < (crowd_rush::CROWD_STAND_IN + 1) as f32, "{m:?} best {best}"),
+                // Whole stars plus a tiny height tie-break.
+                Mini::StarStack => assert!(best < 15.0 && s.iter().all(|x| x.fract() < 0.05), "{m:?}: {s:?}"),
+                _ => unreachable!(),
+            }
+            best_total += best;
+        }
+        if m == Mini::StarStack {
+            assert!(best_total >= 3.0, "{m:?}: the bots hardly ever reach the star ({best_total})");
+        }
+    }
+}

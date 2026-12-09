@@ -28,13 +28,14 @@ impl Plugin for PartyPlugin {
         let active = resource_exists::<PartyApp>;
         app.add_systems(
             Update,
-            (flow::flow, view::ensure_pieces, view::board_props, view::board_props_update, view::stage_shapes, view::mini_models, view::piece_targets, view::render_pieces, view::camera)
+            (flow::flow, view::ensure_pieces, view::board_props, view::board_props_update, view::stage_shapes, view::stage_blocks, view::side_profile, view::mini_models, view::piece_targets, view::render_pieces, view::camera)
                 .chain()
                 .in_set(PartySet)
                 .run_if(active)
                 .after(crate::CameraSet)
                 .before(crate::experiments::apply_camera),
         )
+        .add_systems(Update, view::crowd_bodies.after(view::render_pieces).in_set(PartySet).run_if(active))
         .add_systems(FixedUpdate, view::drive_pieces.after(crate::SimSet).run_if(active))
         .add_plugins(ui::PartyUiPlugin);
     }

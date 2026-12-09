@@ -30,11 +30,16 @@ pub fn texture_path(name: &str) -> Option<&'static str> {
 
 /// A repeating, nearest-filtered texture (`sm64Texture`); `None` when the file is missing.
 pub fn texture(host: &Host, name: &str) -> Option<Handle<Image>> {
+    load_texture(host.assets, host.asset_root, name)
+}
+
+/// [`texture`] without a [`Host`] (a mode's own Bevy systems).
+pub fn load_texture(assets: &AssetServer, root: &crate::render::AssetRoot, name: &str) -> Option<Handle<Image>> {
     let path = texture_path(name)?;
-    if !host.asset_root.exists(path) {
+    if !root.exists(path) {
         return None;
     }
-    Some(host.assets.load_builder_with_settings(path.to_string(), |s: &mut ImageLoaderSettings| {
+    Some(assets.load_builder_with_settings(path.to_string(), |s: &mut ImageLoaderSettings| {
         s.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
             address_mode_u: ImageAddressMode::Repeat,
             address_mode_v: ImageAddressMode::Repeat,

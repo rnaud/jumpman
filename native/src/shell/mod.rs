@@ -1619,11 +1619,10 @@ mod tests {
         for strong in [ExperimentId::Swarm, ExperimentId::Deck, ExperimentId::Relic, ExperimentId::Gate] {
             assert!(games.contains(&strong), "{strong:?} is a game");
         }
-        for demo in [ExperimentId::God, ExperimentId::Dimensions, ExperimentId::Shrink, ExperimentId::Hundred] {
-            assert!(lab.contains(&demo) && !games.contains(&demo), "{demo:?} is an experiment");
-        }
-        // Cut by the fun audits: in no menu, but still known (hooks, tests, saved records).
-        for cut in [ExperimentId::Planet, ExperimentId::Diorama, ExperimentId::Halls, ExperimentId::Kart] {
+        // The Lab modes now play inside Sunstone Shindig, so the EXPERIMENTS tab is empty (the menu shows a note there).
+        assert!(lab.is_empty(), "{lab:?}");
+        // Cut by the fun audits or folded into Shindig: in no menu, but still known (hooks, tests, saved records).
+        for cut in [ExperimentId::Planet, ExperimentId::Diorama, ExperimentId::Halls, ExperimentId::God, ExperimentId::Dimensions, ExperimentId::Shrink, ExperimentId::Hundred, ExperimentId::Kart] {
             assert!(!cut.listed() && !lab.contains(&cut) && !games.contains(&cut), "{cut:?} is hidden");
             assert_eq!(ExperimentId::from_id(cut.id()), Some(cut));
         }
