@@ -165,7 +165,9 @@ pub struct LinkAnimator {
 impl LinkAnimator {
     /// Advance by `dt` seconds and return the 21 bone world matrices (model space, unscaled).
     pub fn update(&mut self, asset: &LinkAsset, young: bool, m: &MarioRuntime, dt: f64, smooth: bool) -> (LinkChoice, Vec<Mat4>) {
-        let mut choice = choose_clip(m, |name| asset.clips.get(name).map_or(1, Vec::len));
+        // In the summoned kart: the idle, seated (`kart_seat`), not the sim's Epona riding hint.
+        let seated = m.action == ACT_BUTT_SLIDE && m.action_arg == crate::kart_anywhere::ride::ARG_KART;
+        let mut choice = if seated { LinkChoice { clip: "idle", frame: None, speed: 30.0 } } else { choose_clip(m, |name| asset.clips.get(name).map_or(1, Vec::len)) };
         // Landing: a short squash clip after touching down (`normal_landing`), when the asset has it.
         let airborne = m.action & ACT_FLAG_AIR != 0;
         if self.was_air && !airborne && m.link.enabled {
@@ -190,7 +192,7 @@ impl LinkAnimator {
             None => 0.0,
         };
         self.active_clip = choice.clip.to_string();
-        let bones = pose_bones(asset, frames, self.phase, young, choice.clip == "crawl", smooth);
+        let bones = if seated { pose_seated(&asset.limbs, frames, self.phase, if young { 0.64 } else { 1.0 }, smooth) } else { pose_bones(asset, frames, self.phase, young, choice.clip == "crawl", smooth) };
         (choice, bones)
     }
 }
@@ -203,6 +205,40 @@ pub fn pose_bones(asset: &LinkAsset, frames: &[Vec<f64>], phase: f64, young: boo
 /// The same for any skeleton in the clip layout `[tx, ty, tz, rot * 3 * limbs]` (Epona uses it too). `root_scale`
 /// scales the root translation; without `root_translation` the root sits at its limb position (Epona while jumping).
 pub fn pose_limbs(limbs: &[super::assets::Limb], frames: &[Vec<f64>], phase: f64, root_scale: f32, crawl: bool, smooth: bool, root_translation: bool) -> Vec<Mat4> {
+    compose(limbs, &limb_locals(limbs, frames, phase, root_scale, crawl, smooth, root_translation))
+}
+
+/// The limbs the kart's seated pose moves (`kart_seat`), in the player skeleton's limb order: the root, the upper body
+/// (the collar and both arms hang off it) and the head, each leg's shin and foot, each arm's forearm and hand.
+pub const SEAT_RIG: super::kart_seat::SeatRig<'static, usize> = super::kart_seat::SeatRig {
+    root: 0,
+    chest: Some(9),
+    head: Some(10),
+    legs: [super::kart_seat::Limb(&[4, 5]), super::kart_seat::Limb(&[7, 8])],
+    arms: [super::kart_seat::Limb(&[14, 15]), super::kart_seat::Limb(&[17, 18])],
+    cushion: 0.32,
+    forward: 0.0,
+};
+
+/// [`pose_limbs`] with the kart's seated pose laid over the clip.
+pub fn pose_seated(limbs: &[super::assets::Limb], frames: &[Vec<f64>], phase: f64, root_scale: f32, smooth: bool) -> Vec<Mat4> {
+    let mut local = limb_locals(limbs, frames, phase, root_scale, false, smooth, true);
+    let mut parent = vec![None; limbs.len()];
+    for (i, l) in limbs.iter().enumerate() {
+        let mut c = l.child;
+        while c != 255 && c < limbs.len() {
+            parent[c] = Some(i);
+            c = limbs[c].sibling;
+        }
+    }
+    if limbs.len() > 18 {
+        let _ = super::kart_seat::pose(&mut super::kart_seat::Limbs { local: &mut local, parent: &parent }, &SEAT_RIG);
+    }
+    compose(limbs, &local)
+}
+
+/// Each limb's local rotation and translation at `phase`.
+fn limb_locals(limbs: &[super::assets::Limb], frames: &[Vec<f64>], phase: f64, root_scale: f32, crawl: bool, smooth: bool, root_translation: bool) -> Vec<(Quat, Vec3)> {
     let index = phase.min(frames.len() as f64 - 1.0);
     let a = &frames[index.floor() as usize];
     let b = &frames[(index.floor() as usize + 1) % frames.len()];
@@ -226,13 +262,18 @@ pub fn pose_limbs(limbs: &[super::assets::Limb], frames: &[Vec<f64>], phase: f64
             ((a[i] + delta * t) * ANGLE_TO_RAD) as f32
         };
         let rot = Quat::from_euler(EulerRot::ZYX, angle(2), angle(1), angle(0));
-        local.push(Mat4::from_rotation_translation(rot, pos));
+        local.push((rot, pos));
     }
-    // Walk child/sibling links from the root.
+    local
+}
+
+/// Local limb transforms -> model-space bone matrices, walking the child / sibling links from the root.
+fn compose(limbs: &[super::assets::Limb], local: &[(Quat, Vec3)]) -> Vec<Mat4> {
+    let n = limbs.len().min(local.len());
     let mut world = vec![Mat4::IDENTITY; n];
     let mut stack = vec![(0usize, Mat4::IDENTITY)];
     while let Some((i, parent)) = stack.pop() {
-        world[i] = parent * local[i];
+        world[i] = parent * Mat4::from_rotation_translation(local[i].0, local[i].1);
         let mut c = limbs[i].child;
         while c != 255 && c < n {
             stack.push((c, world[i]));

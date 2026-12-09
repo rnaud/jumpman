@@ -41,6 +41,7 @@ use bevy::prelude::*;
 use jumpman_sim::behaviors::bowser_sm64::ANIM_LOOP_END;
 use jumpman_sim::math::to_s16;
 use jumpman_sim::state::*;
+use std::collections::HashMap;
 use std::path::Path;
 
 /// Bowser's model in the SM64 export (the one the boss fights use).
@@ -148,6 +149,8 @@ pub fn clip_for(action: u32, action_arg: f64, forward_vel: f64) -> BowserClip {
     use anim::*;
     let speed = forward_vel.abs();
     match action {
+        // In the summoned kart: the idle under the seated pose ([`SEAT_RIG`]), not the slip of a sliding Mario.
+        ACT_BUTT_SLIDE if action_arg == crate::kart_anywhere::ride::ARG_KART => lp(IDLE, 1.0),
         ACT_IDLE | ACT_BRAKING_STOP | ACT_BUTT_SLIDE_STOP | ACT_SLIDE_KICK_SLIDE_STOP | ACT_JUMP_LAND_STOP | ACT_DOUBLE_JUMP_LAND_STOP | ACT_TRIPLE_JUMP_LAND_STOP
         | ACT_FREEFALL_LAND_STOP | ACT_SIDE_FLIP_LAND_STOP | ACT_LONG_JUMP_LAND_STOP | ACT_BACKFLIP_LAND_STOP | ACT_PANTING | ACT_STANDING_AGAINST_WALL | ACT_COUGHING
         | ACT_SHIVERING | ACT_READING_SIGN | ACT_READING_NPC_DIALOG | ACT_READING_AUTOMATIC_DIALOG | ACT_WAITING_FOR_DIALOG | ACT_HOLD_IDLE | ACT_HOLD_JUMP_LAND_STOP
@@ -203,7 +206,8 @@ pub struct BowserPlugin;
 impl Plugin for BowserPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<BowserView>()
-            .add_systems(Update, (spawn_bowser, drive_bowser).chain().after(super::update_rigs).before(crate::CameraSet));
+            .add_systems(Update, (spawn_bowser, drive_bowser).chain().after(super::update_rigs).before(crate::CameraSet))
+            .add_systems(PostUpdate, seat_bowser.after(bevy::app::AnimationSystems).before(bevy::transform::TransformSystems::Propagate));
     }
 }
 
@@ -249,6 +253,9 @@ pub struct BowserView {
     clock: ClipClock,
     /// Seconds of fire breath left (a jet of flame particles from his mouth on each punch).
     flame: f32,
+    /// His animated parts by name, and what the seated pose last wrote ([`seat_bowser`]).
+    parts: HashMap<String, Entity>,
+    seat_wrote: Vec<(Entity, Transform)>,
 }
 
 fn spawn_bowser(mut commands: Commands, character: Res<Character>, root: Option<Res<AssetRoot>>, assets: Option<Res<AssetServer>>, mut view: ResMut<BowserView>, mut toast: ResMut<Toast>) {
@@ -266,6 +273,44 @@ fn spawn_bowser(mut commands: Commands, character: Res<Character>, root: Option<
     let body = spawn_model(&mut commands, &assets, &root, MODEL, false).insert(BowserBody).id();
     commands.entity(root_e).add_child(body);
     view.root = Some(root_e);
+}
+
+/// The parts the kart's seated pose moves (`kart_seat`), in the IDLE clip: the body (arms, legs, head and tail hang off
+/// it), the knee and ankle of each leg, the elbow and wrist of each arm.
+pub const SEAT_RIG: super::kart_seat::SeatRig<'static, &'static str> = super::kart_seat::SeatRig {
+    root: "GEO_ANIMATED_PART_7",
+    chest: None,
+    head: None,
+    legs: [super::kart_seat::Limb(&["GEO_ANIMATED_PART_10", "GEO_ANIMATED_PART_11"]), super::kart_seat::Limb(&["GEO_ANIMATED_PART_48", "GEO_ANIMATED_PART_49"])],
+    arms: [super::kart_seat::Limb(&["GEO_ANIMATED_PART_20", "GEO_ANIMATED_PART_21"]), super::kart_seat::Limb(&["GEO_ANIMATED_PART_41", "GEO_ANIMATED_PART_42"])],
+    cushion: 0.6,
+    // His shell needs room in front of the seat back.
+    forward: 0.9,
+};
+
+/// Sit Bowser in the summoned kart: [`kart_seat::pose`](super::kart_seat::pose) over his idle, after the animation is applied.
+#[allow(clippy::too_many_arguments)]
+fn seat_bowser(
+    ka: Option<Res<crate::kart_anywhere::KartAnywhere>>,
+    character: Res<Character>,
+    mut view: ResMut<BowserView>,
+    bodies: Query<Entity, With<BowserBody>>,
+    children: Query<&Children>,
+    names: Query<&Name>,
+    parents: Query<&'static ChildOf>,
+    mut tfs: Query<&'static mut Transform>,
+) {
+    let Some(body) = bodies.iter().next() else { return };
+    if !ka.is_some_and(|k| k.driving()) || *character != Character::Bowser {
+        view.seat_wrote.clear();
+        return;
+    }
+    if view.parts.is_empty() || view.parts.values().any(|e| tfs.get(*e).is_err()) {
+        view.parts = children.iter_descendants(body).filter_map(|e| names.get(e).ok().filter(|n| n.starts_with("GEO_ANIMATED_PART_")).map(|n| (n.to_string(), e))).collect();
+    }
+    let view = &mut *view;
+    let parts = &view.parts;
+    let _ = super::kart_seat::pose_entities(&SEAT_RIG, body, |n| parts.get(n).copied(), &parents, &mut tfs, &mut view.seat_wrote);
 }
 
 #[allow(clippy::too_many_arguments)]

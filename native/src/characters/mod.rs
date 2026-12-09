@@ -11,6 +11,7 @@ pub mod banjo_pose;
 pub mod banjo_pose_ext;
 pub mod bowser;
 pub mod gltf_view;
+pub mod kart_seat;
 pub mod link_pose;
 pub mod smash;
 pub mod smash_audio;
@@ -424,7 +425,7 @@ pub(crate) fn spawn_rig(
             let mut link_asset = assets::load_link(&root.0, if young { "young-link" } else { "link" })?;
             // Link's riding clips (`gPlayerAnim_link_uma_*`) ship in epona.json; the sim names them `uma_<key>`. The
             // child shares the adult's 21-limb skeleton (the pose code scales the root translation), so he gets them
-            // too: he never rides Epona, but the summoned kart seats him with `uma_wait1`.
+            // too. (The summoned kart's `uma_wait1` hint is drawn seated instead: `link_pose::pose_seated`.)
             if let Ok(e) = assets::load_epona(&root.0) {
                 link_asset.clips.extend(e.rider_clips.into_iter().map(|(k, v)| (format!("uma_{k}"), v)));
             }

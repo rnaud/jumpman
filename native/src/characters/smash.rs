@@ -660,6 +660,8 @@ pub fn clip_for(action: u32, action_arg: f64, forward_vel: f64, vel_y: f64, size
     let speed = forward_vel.abs();
     let stride = |rate: f64| (rate / (size as f64).max(0.4).sqrt()) as f32;
     match action {
+        // In the summoned kart: the idle under the seated pose ([`kart_seat_rig`]), not the crouch of a sliding Mario.
+        ACT_BUTT_SLIDE if action_arg == crate::kart_anywhere::ride::ARG_KART => lp(Wait, 1.0),
         ACT_IDLE | ACT_BRAKING_STOP | ACT_BUTT_SLIDE_STOP | ACT_SLIDE_KICK_SLIDE_STOP | ACT_JUMP_LAND_STOP | ACT_DOUBLE_JUMP_LAND_STOP | ACT_TRIPLE_JUMP_LAND_STOP
         | ACT_FREEFALL_LAND_STOP | ACT_SIDE_FLIP_LAND_STOP | ACT_LONG_JUMP_LAND_STOP | ACT_BACKFLIP_LAND_STOP | ACT_PANTING | ACT_STANDING_AGAINST_WALL | ACT_COUGHING
         | ACT_SHIVERING | ACT_READING_SIGN | ACT_READING_NPC_DIALOG | ACT_READING_AUTOMATIC_DIALOG | ACT_WAITING_FOR_DIALOG | ACT_HOLD_IDLE | ACT_HOLD_JUMP_LAND_STOP
@@ -854,7 +856,7 @@ impl Plugin for SmashPlugin {
         app.init_resource::<SmashView>()
             .add_systems(PreUpdate, smash_input.after(crate::banjo_ctl::banjo_input))
             .add_systems(Update, (spawn_fighter, drive_fighter).chain().after(super::update_rigs).before(crate::CameraSet))
-            .add_systems(PostUpdate, hold_root_motion.after(bevy::app::AnimationSystems).before(bevy::transform::TransformSystems::Propagate));
+            .add_systems(PostUpdate, (hold_root_motion, seat_fighter).chain().after(bevy::app::AnimationSystems).before(bevy::transform::TransformSystems::Propagate));
     }
 }
 
@@ -900,6 +902,9 @@ pub struct SmashView {
     root_motion: std::collections::HashSet<String>,
     joint00: Option<Entity>,
     playing: String,
+    /// The on-screen fighter's joints by name, and what the seated pose last wrote ([`seat_fighter`]).
+    joints: HashMap<String, Entity>,
+    seat_wrote: Vec<(Entity, Transform)>,
 }
 
 /// Spawn a fighter's glb (the object views' clip driver, seek mode) under `parent`-less body; mesh culling off (the clips
@@ -956,6 +961,8 @@ fn spawn_fighter(mut commands: Commands, character: Res<Character>, root: Option
     view.clock = ClipClock::default();
     view.root_motion = root_motion_clips(&root.0.join(f.model()));
     view.joint00 = None;
+    view.joints.clear();
+    view.seat_wrote.clear();
 }
 
 /// What a Gem Clash match tells the skin about the hero (set by `brawl.rs` while a match runs).
@@ -1033,7 +1040,9 @@ fn drive_fighter(
         };
         let len = data.seconds(name);
         let played = view.clock.step(&clip, m.action, dt, len);
-        (name, if forced.is_some() { (time.elapsed_secs()).rem_euclid(len) } else { sample_time(&clip, len, played) })
+        // `JUMPMAN_SMASH_CLIP_AT=<seconds>` holds the forced clip at one moment instead of looping it.
+        let at = std::env::var("JUMPMAN_SMASH_CLIP_AT").ok().and_then(|v| v.parse::<f32>().ok());
+        (name, if forced.is_some() { at.map_or((time.elapsed_secs()).rem_euclid(len), |a| a.min(len)) } else { sample_time(&clip, len, played) })
     };
     // `JUMPMAN_SMASH_CLIP_LOG=1`: one line per frame (clip, Mario's speed, rate, sample time), to check the clock headless.
     if std::env::var_os("JUMPMAN_SMASH_CLIP_LOG").is_some() {
@@ -1063,6 +1072,47 @@ fn hold_root_motion(mut view: ResMut<SmashView>, children: Query<&Children>, nam
             tf.translation = Vec3::ZERO;
         }
     }
+}
+
+/// The joints the kart's seated pose moves on each fighter (`kart_seat`), read off each import's joint tree in its `Wait`
+/// pose: for each leg the knee and ankle, for each arm the elbow and wrist (one joint for the stub arms of Kirby, Pikachu
+/// and Jigglypuff, and for Samus's cannon arm), the head the chest sits up under (Yoshi's neck; none for the
+/// round ones, whose lean is their body), and how high the hips ride (the round ones sit on their whole body).
+pub fn kart_seat_rig(f: Fighter) -> super::kart_seat::SeatRig<'static, &'static str> {
+    use super::kart_seat::{Limb, SeatRig};
+    type J = &'static str;
+    const fn seat(head: Option<J>, legs: [&'static [J]; 2], arms: [&'static [J]; 2], cushion: f32) -> SeatRig<'static, J> {
+        SeatRig { root: "joint_00", chest: Some("joint_02"), head, legs: [Limb(legs[0]), Limb(legs[1])], arms: [Limb(arms[0]), Limb(arms[1])], cushion, forward: 0.0 }
+    }
+    const MARIO: SeatRig<'static, J> = seat(Some("joint_07"), [&["joint_16", "joint_17"], &["joint_21", "joint_22"]], [&["joint_05", "joint_06"], &["joint_11", "joint_12"]], 0.32);
+    const CAPTAIN: SeatRig<'static, J> = seat(Some("joint_07"), [&["joint_17", "joint_18"], &["joint_22", "joint_23"]], [&["joint_05", "joint_06"], &["joint_11", "joint_12"]], 0.32);
+    match f {
+        Fighter::Mario | Fighter::Luigi | Fighter::Fox => MARIO,
+        Fighter::Captain | Fighter::Donkey => CAPTAIN,
+        Fighter::Ness => seat(Some("joint_07"), [&["joint_16", "joint_17"], &["joint_22", "joint_23"]], [&["joint_05", "joint_06"], &["joint_11", "joint_12"]], 0.32),
+        Fighter::Link => seat(Some("joint_18"), [&["joint_23", "joint_24"], &["joint_28", "joint_29"]], [&["joint_05", "joint_06"], &["joint_10", "joint_11"]], 0.32),
+        Fighter::Samus => seat(Some("joint_08"), [&["joint_24", "joint_25"], &["joint_29", "joint_30"]], [&["joint_05", "joint_06"], &["joint_12"]], 0.32),
+        Fighter::Yoshi => seat(Some("joint_03"), [&["joint_19", "joint_20"], &["joint_24", "joint_25"]], [&["joint_08", "joint_09"], &["joint_12", "joint_13"]], 0.32),
+        Fighter::Pikachu => seat(None, [&["joint_17", "joint_18"], &["joint_22", "joint_23"]], [&["joint_06"], &["joint_14"]], 0.32),
+        Fighter::Kirby => seat(None, [&["joint_18", "joint_19"], &["joint_23", "joint_24"]], [&["joint_07"], &["joint_12"]], 1.0),
+        Fighter::Purin => seat(None, [&["joint_17", "joint_18"], &["joint_22", "joint_23"]], [&["joint_07"], &["joint_11"]], 1.0),
+    }
+}
+
+/// Sit the fighter in the summoned kart: [`kart_seat::pose`](super::kart_seat::pose) over the idle clip, after the
+/// animation is applied.
+fn seat_fighter(ka: Option<Res<crate::kart_anywhere::KartAnywhere>>, character: Res<Character>, mut view: ResMut<SmashView>, children: Query<&Children>, names: Query<&Name>, parents: Query<&'static ChildOf>, mut tfs: Query<&'static mut Transform>) {
+    let Some((f, _, body, _)) = view.on.clone() else { return };
+    if !ka.is_some_and(|k| k.driving()) || *character != Character::Smash(f) {
+        view.seat_wrote.clear();
+        return;
+    }
+    if view.joints.is_empty() || view.joints.values().any(|e| tfs.get(*e).is_err()) {
+        view.joints = children.iter_descendants(body).filter_map(|e| names.get(e).ok().filter(|n| n.starts_with("joint_")).map(|n| (n.to_string(), e))).collect();
+    }
+    let view = &mut *view;
+    let joints = &view.joints;
+    let _ = super::kart_seat::pose_entities(&kart_seat_rig(f), body, |n| joints.get(n).copied(), &parents, &mut tfs, &mut view.seat_wrote);
 }
 
 /// X on a pad (`GamepadButton::West`) is the special button, as B is in Smash: a Smash fighter plays outside a mode (the
