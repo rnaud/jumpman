@@ -1,6 +1,7 @@
 //! A mini-game's arena: the standable floor of one real spot of the course, sampled once on a grid ([`Field`]), and
 //! [`Kin`], the kinematic bodies that stand in for the physics in tests and in the board's headless mode.
-use super::{hdist, Body, Drive, MiniEv};
+use super::{hdist, Block, Body, Drive, MiniEv};
+use jumpman_sim::collision::CollisionWorld;
 use crate::experiments::party::common::Rng;
 use std::sync::Arc;
 
@@ -122,6 +123,21 @@ pub struct Field {
     pts: Vec<[f64; 3]>,
     /// The course objects standing in the arena (trees): bodies are pushed out of them and the bots run round them.
     pub solids: Vec<Solid>,
+    /// The way a race runs (or the two ends of a side-on lane), laid by the site; empty on a stand-in disc.
+    pub route: Vec<[f64; 3]>,
+    /// The collision this arena was sampled from, when it is not the course itself (Pint-Size Peak's scaled-up
+    /// battlefield) or when a game runs Marios of its own on it (Crowd Rush).
+    pub world: Option<WorldRef>,
+}
+
+/// A shared collision world (a newtype so [`Field`] can stay `Debug`).
+#[derive(Clone)]
+pub struct WorldRef(pub Arc<CollisionWorld>);
+
+impl std::fmt::Debug for WorldRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "WorldRef({} surfaces)", self.0.surfaces().len())
+    }
 }
 
 impl Field {
@@ -187,7 +203,20 @@ impl Field {
                 }
             }
         }
-        Field { center: [centre[0], cy, centre[1]], radius, step, n, h, low: if lo == f64::MAX { cy - 400.0 } else { lo - 400.0 }, pts, solids: vec![] }
+        Field { center: [centre[0], cy, centre[1]], radius, step, n, h, low: if lo == f64::MAX { cy - 400.0 } else { lo - 400.0 }, pts, solids: vec![], route: vec![], world: None }
+    }
+
+    /// A race's arena: the floor within `half` of the `route` (sampled on a grid of `step`), connected from its start.
+    pub fn corridor(route: &[[f64; 3]], half: f64, step: f64, sample: impl Fn(f64, f64) -> Option<f64>) -> Self {
+        let (lo, hi) = route.iter().fold(([f64::MAX; 2], [f64::MIN; 2]), |(l, h), p| ([l[0].min(p[0]), l[1].min(p[2])], [h[0].max(p[0]), h[1].max(p[2])]));
+        let centre = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
+        let radius = ((hi[0] - lo[0]).hypot(hi[1] - lo[1]) / 2.0 + half).max(half);
+        let near = |x: f64, z: f64| route.windows(2).any(|w| seg_dist([x, z], [w[0][0], w[0][2]], [w[1][0], w[1][2]]) <= half);
+        let mut f = Self::from_heights(centre, radius, step, |x, z| if near(x, z) { sample(x, z) } else { None });
+        let low = route.iter().map(|p| p[1]).fold(f64::MAX, f64::min);
+        f.low = f.low.min(low - 400.0);
+        f.route = route.to_vec();
+        f
     }
 
     /// The same arena with the solids of `all` that stand in or near it; standable points inside one are dropped (no coin
@@ -272,6 +301,14 @@ impl Field {
     }
 }
 
+/// Horizontal distance from `p` to the segment `a`-`b` (x, z).
+pub fn seg_dist(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+    let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+    let l2 = dx * dx + dz * dz;
+    let t = if l2 < 1e-9 { 0.0 } else { (((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / l2).clamp(0.0, 1.0) };
+    (p[0] - a[0] - dx * t).hypot(p[1] - a[1] - dz * t)
+}
+
 // -- the kinematic stand-in ----------------------------------------------------------------------
 
 const RUN: f64 = 25.0;
@@ -293,12 +330,14 @@ pub struct KinBody {
 pub struct Kin {
     pub field: Arc<Field>,
     pub b: [KinBody; 4],
+    /// Blocks a game has put on the arena: floors on top, walls at the sides.
+    pub blocks: Vec<Block>,
 }
 
 impl Kin {
     pub fn new(field: Arc<Field>, starts: [[f64; 3]; 4]) -> Self {
         let b = std::array::from_fn(|p| KinBody { pos: starts[p], grounded: true, ..Default::default() });
-        Kin { field, b }
+        Kin { field, b, blocks: vec![] }
     }
 
     pub fn bodies(&self) -> [Body; 4] {
@@ -336,15 +375,24 @@ impl Kin {
                     k.attack = 9;
                 }
             }
+            let was = k.pos;
             k.pos[0] += k.vel[0];
             k.pos[2] += k.vel[2];
+            // A block's side is a wall to a body below its top.
+            if self.blocks.iter().any(|bl| bl.over(k.pos[0], k.pos[2], BODY_R * 0.5) && k.pos[1] < bl.top() - 60.0 && k.pos[1] + 150.0 > bl.bottom()) {
+                k.pos[0] = was[0];
+                k.pos[2] = was[2];
+            }
             if let Some(q) = push_out(&self.field.solids, k.pos) {
                 k.pos = q;
             }
         }
         for p in 0..4 {
             let k = &mut self.b[p];
-            let floor = self.field.height(k.pos[0], k.pos[2]);
+            let mut floor = self.field.height(k.pos[0], k.pos[2]);
+            for bl in self.blocks.iter().filter(|bl| bl.over(k.pos[0], k.pos[2], 0.0) && bl.top() <= k.pos[1] + 60.0) {
+                floor = Some(floor.map_or(bl.top(), |h| h.max(bl.top())));
+            }
             if k.grounded {
                 match floor {
                     Some(h) if (h - k.pos[1]).abs() < 120.0 => k.pos[1] = h,

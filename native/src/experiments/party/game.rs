@@ -270,7 +270,7 @@ pub struct Party {
     pub events: Vec<Ev>,
     pub last_mini: Option<Mini>,
     /// How often each mini-game has come up (index [`Mini::idx`]): the least played go first.
-    pub mini_plays: [u32; 5],
+    pub mini_plays: [u32; MINI_COUNT],
     pub awards: Vec<Award>,
     pub bonus_pick: usize,
     pub minis_played: u32,
@@ -303,7 +303,7 @@ impl Party {
             used_item: false,
             events: vec![Ev::RoundStart(1), Ev::TurnStart(0)],
             last_mini: None,
-            mini_plays: [0; 5],
+            mini_plays: [0; MINI_COUNT],
             awards: vec![],
             bonus_pick,
             minis_played: 0,

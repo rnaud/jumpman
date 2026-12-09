@@ -279,7 +279,9 @@ pub fn stage_shapes(
         _ => &[],
     };
     while *spawned < shapes.len().min(400) {
-        commands.spawn((XpEntity, StageShape(*spawned), Mesh3d(cache.cube.clone()), MeshMaterial3d(cache.mat(&mut mats, 0xffffff)), Transform::default(), Visibility::Hidden));
+        // Left alone by the side views' clip plane: the pool swaps meshes and plain materials every frame (the shapes sit on
+        // the lane, on the kept side, anyway).
+        commands.spawn((XpEntity, StageShape(*spawned), Mesh3d(cache.cube.clone()), MeshMaterial3d(cache.mat(&mut mats, 0xffffff)), Transform::default(), Visibility::Hidden, crate::experiments::clip::NoClip));
         *spawned += 1;
     }
     for (_, s, mut tf, mut vis, mut mesh, mut mat) in &mut pool {
@@ -310,6 +312,147 @@ pub fn stage_shapes(
     }
 }
 
+/// A pooled block of a mini-game (Star Stack's toy bricks): slot index, and the size its mesh was made for.
+#[derive(Component)]
+pub struct StageBlock(pub usize, pub [i32; 3]);
+
+/// Star Stack's blocks: toy bricks (the SM64 white-brick texture, tinted), one tiled box mesh per block size.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn stage_blocks(
+    mut commands: Commands,
+    app: Res<PartyApp>,
+    assets: Res<AssetServer>,
+    root: Res<crate::render::AssetRoot>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut mats: ResMut<Assets<StandardMaterial>>,
+    mut pool: Query<(&mut StageBlock, &mut Transform, &mut Visibility, &mut Mesh3d, &mut MeshMaterial3d<StandardMaterial>)>,
+    mut spawned: Local<usize>,
+    mut cache: Local<(HashMap<[i32; 3], Handle<Mesh>>, HashMap<u32, Handle<StandardMaterial>>, Option<Option<Handle<Image>>>)>,
+) {
+    let blocks: &[([f64; 3], [f64; 3], u32)] = match (&app.screen, &app.mini) {
+        (Screen::Mini, Some(m)) => &m.scene.blocks,
+        _ => &[],
+    };
+    if blocks.is_empty() && *spawned == 0 {
+        return;
+    }
+    let (mesh_cache, mat_cache, tex) = &mut *cache;
+    let tex = tex.get_or_insert_with(|| crate::experiments::textures::load_texture(&assets, &root, "whiteBrick")).clone();
+    let mut mesh_for = |size: [f64; 3]| -> ([i32; 3], Handle<Mesh>) {
+        let key = size.map(|v| v.round() as i32);
+        let h = mesh_cache.entry(key).or_insert_with(|| meshes.add(crate::experiments::textures::tiled_box(size, 125.0))).clone();
+        (key, h)
+    };
+    let mut mat_for = |tint: u32| -> Handle<StandardMaterial> {
+        mat_cache
+            .entry(tint)
+            .or_insert_with(|| mats.add(StandardMaterial { base_color: if tex.is_some() { hex(tint) } else { hex(tint).darker(0.05) }, base_color_texture: tex.clone(), perceptual_roughness: 0.8, ..default() }))
+            .clone()
+    };
+    while *spawned < blocks.len().min(80) {
+        let (key, mesh) = mesh_for(blocks[*spawned].1);
+        commands.spawn((XpEntity, StageBlock(*spawned, key), Mesh3d(mesh), MeshMaterial3d(mat_for(0xffffff)), Transform::default(), Visibility::Hidden));
+        *spawned += 1;
+    }
+    for (mut sb, mut tf, mut vis, mut mesh, mut mat) in &mut pool {
+        let Some((c, size, tint)) = blocks.get(sb.0) else {
+            if *vis != Visibility::Hidden {
+                *vis = Visibility::Hidden;
+            }
+            continue;
+        };
+        let (key, m) = mesh_for(*size);
+        if sb.1 != key || mesh.0 != m {
+            sb.1 = key;
+            mesh.0 = m;
+        }
+        let h = mat_for(*tint);
+        if mat.0 != h {
+            mat.0 = h;
+        }
+        tf.translation = to_bevy(*c);
+        *vis = Visibility::Inherited;
+    }
+}
+
+/// Crowd Rush's crowd: each crowd Mario the game runs gets a body (a colour of its own, the real clips) and is drawn
+/// where its physics put it; bodies of a crowd that is gone are removed.
+#[allow(clippy::too_many_arguments)]
+pub fn crowd_bodies(mut commands: Commands, mut app: ResMut<PartyApp>, assets: Res<AssetServer>, time: Res<Time>, fixed: Res<Time<Fixed>>, cams: Query<&Transform, With<crate::camera::MainCamera>>, mut spawned: Local<Vec<Entity>>) {
+    let alpha = fixed.overstep_fraction() as f64;
+    let eye = cams.single().map(|t| [t.translation.x as f64 / 0.01, t.translation.y as f64 / 0.01, t.translation.z as f64 / 0.01]).unwrap_or([0.0; 3]);
+    let dt = time.delta_secs_f64();
+    let meta = app.meta.clone();
+    let mut live: Vec<Entity> = vec![];
+    if app.screen == Screen::Mini {
+        if let Some(crowd) = app.mini.as_mut().and_then(|m| m.session.game.crowd_mut()) {
+            for (i, a) in crowd.agents.iter_mut().enumerate() {
+                if a.body.entity.is_none() {
+                    let e = spawn_body(&mut commands, &assets, super::minis::crowd_rush::CROWD_LOOKS[i % super::minis::crowd_rush::CROWD_LOOKS.len()]);
+                    commands.entity(e).insert(XpEntity);
+                    a.body.entity = Some(e);
+                    if let Some(m) = meta.as_ref() {
+                        a.body.set_clips(m);
+                    }
+                    spawned.push(e);
+                }
+                let p = a.body.pos();
+                let d = ((eye[0] - p[0]).powi(2) + (eye[1] - p[1]).powi(2) + (eye[2] - p[2]).powi(2)).sqrt();
+                a.body.render(&mut commands, alpha, dt, d);
+                live.extend(a.body.entity);
+            }
+        }
+    }
+    spawned.retain(|e| {
+        let keep = live.contains(e);
+        if !keep {
+            commands.entity(*e).despawn();
+        }
+        keep
+    });
+}
+
+/// The cut face of the world under a side-on game's lane (Across Dimensions' earth profile), kept just inside the clip
+/// plane so the sliced course reads as solid ground.
+#[derive(Component)]
+pub struct SideProfile;
+
+pub fn side_profile(mut commands: Commands, app: Res<PartyApp>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut prof: Local<Option<(Handle<Mesh>, Entity)>>, mut built: Local<Option<[i64; 3]>>) {
+    let lane = match (&app.screen, &app.mini) {
+        (Screen::Mini, Some(m)) => match m.session.game.view() {
+            View::Side(l) => Some(l),
+            _ => None,
+        },
+        _ => None,
+    };
+    let (handle, e) = prof.get_or_insert_with(|| {
+        let h = meshes.add(crate::experiments::dimensions::profile_mesh());
+        let mat = mats.add(StandardMaterial { base_color: Color::WHITE, unlit: true, cull_mode: None, ..default() });
+        let e = commands.spawn((XpEntity, SideProfile, Mesh3d(h.clone()), MeshMaterial3d(mat), Transform::default(), Visibility::Hidden, crate::experiments::clip::NoClip, bevy::camera::visibility::NoFrustumCulling)).id();
+        (h, e)
+    }).clone();
+    let Some(lane) = lane else {
+        if built.is_some() {
+            *built = None;
+            commands.entity(e).insert(Visibility::Hidden);
+        }
+        return;
+    };
+    let key = lane.origin.map(|v| v as i64);
+    if *built == Some(key) {
+        return;
+    }
+    *built = Some(key);
+    let n = DVec3::new(app.mini.as_ref().map_or(0.0, |m| m.site.look[0]), 0.0, app.mini.as_ref().map_or(-1.0, |m| m.site.look[1]));
+    let yaw = atan2s(lane.dir[1], lane.dir[0]) as f64;
+    let world = app.world.clone();
+    let positions = crate::experiments::dimensions::profile_positions(&world, DVec3::from(lane.origin), n, yaw, lane.origin[1] + 200.0, super::minis::flat_out::HALF + 2600.0);
+    if let Some(mut mesh) = meshes.get_mut(&handle) {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    }
+    commands.entity(e).insert(Visibility::Inherited);
+}
+
 /// A Goomba's feet on the course floor under it, found near its arena height (unchanged where nothing is near: an empty
 /// stand-in world, a gap).
 pub fn goomba_on_floor(world: &CollisionWorld, p: [f64; 3]) -> [f64; 3] {
@@ -331,7 +474,7 @@ pub fn mini_models(mut commands: Commands, app: Res<PartyApp>, assets: Res<Asset
         want[1] = s.bombs.iter().map(|p| (to_bevy(*p), 0.0, 1.0)).collect();
         let spin = time.elapsed_secs() * 3.0;
         if let Some(p) = s.star_at {
-            want[2].push((to_bevy(p), spin, 1.0));
+            want[2].push((to_bevy(p), spin, if s.star_scale > 0.0 { s.star_scale } else { 1.0 }));
         }
         if let Some(h) = s.star_on.and_then(piece_head) {
             want[2].push((h, spin, 0.8));
@@ -398,6 +541,13 @@ pub fn piece_targets(mut app: ResMut<PartyApp>) {
     }
     let screen = app.screen;
     let place = app.place;
+    // Off a mini-game every piece is back on the course's own collision, steered normally.
+    if screen != Screen::Mini {
+        let world = app.world.clone();
+        for pc in &mut app.pieces {
+            back_on_course(&mut pc.mario.runtime, &world);
+        }
+    }
     let board_id = app.game.as_ref().map_or(app.cfg.board, |g| g.cfg.board);
     let board = board(board_id);
     let t = app.t;
@@ -438,12 +588,15 @@ pub fn piece_targets(mut app: ResMut<PartyApp>) {
             let playing = run.stage == MStage::Play;
             let starts: Vec<[f64; 3]> = (0..4).map(|p| run.session.game.start(p)).collect();
             let shown: Vec<bool> = (0..4).map(|p| run.session.active[p] && !run.session.game.out(p)).collect();
+            // The game's own collision (Pint-Size Peak's giant battlefield) or the course's.
+            let world = run.session.field.world.as_ref().map_or_else(|| app.world.clone(), |w| w.0.clone());
             for p in 0..4 {
                 let pc = &mut app.pieces[p];
                 pc.at = None;
                 pc.mario.size = 1.0;
                 pc.hidden = !shown[p];
                 if place {
+                    back_on_course(&mut pc.mario.runtime, &world);
                     pc.snap = true;
                     pc.target = Some(starts[p]);
                 } else if playing {
@@ -475,6 +628,34 @@ pub fn piece_targets(mut app: ResMut<PartyApp>) {
     }
 }
 
+/// Put a body back on `world` (when it is on another), steered the normal way.
+pub fn back_on_course(m: &mut MarioRuntime, world: &std::sync::Arc<CollisionWorld>) {
+    if !std::sync::Arc::ptr_eq(&m.world, world) {
+        m.world = world.clone();
+    }
+    m.movement_mode = jumpman_sim::mario_runtime::MovementMode::Default;
+}
+
+/// A world with the game's blocks added as box collision.
+pub fn world_with_blocks(base: &std::sync::Arc<CollisionWorld>, blocks: &[Block]) -> std::sync::Arc<CollisionWorld> {
+    if blocks.is_empty() {
+        return base.clone();
+    }
+    let mut w = (**base).clone();
+    let mut faces = vec![];
+    for b in blocks {
+        crate::experiments::geometry::add_box_collision(&mut w, b.center, b.size, 0.0, &mut faces, &jumpman_sim::collision::SurfaceOptions::default());
+    }
+    std::sync::Arc::new(w)
+}
+
+/// A rules drive on a side-on lane as synthetic controller input: the stick pushed right (along the lane) or left.
+pub fn drive_input_side(d: &Drive, lane: &Lane) -> DriveInput {
+    let mut input = drive_input(d);
+    input.yaw = d.dir.map(|v| if v[0] * lane.dir[0] + v[1] * lane.dir[1] >= 0.0 { 0x4000 as f64 } else { 0xc000 as f64 });
+    input
+}
+
 /// What a physics body is doing, for the rules.
 pub fn body_of(m: &MarioRuntime) -> Body {
     Body { pos: m.pos, yaw: m.face_angle[1], grounded: m.action & ACT_FLAG_AIR == 0, vy: m.vel[1], attack: m.action & ACT_FLAG_ATTACKING != 0 }
@@ -500,20 +681,23 @@ pub fn keep_apart(pieces: &mut [Piece], live: &[bool; 4], solids: &[Solid]) {
         return;
     }
     let pos: [[f64; 3]; 4] = std::array::from_fn(|p| pieces[p].mario.runtime.pos);
-    let moved = super::minis::field::separate_bodies(&pos, live);
+    let ok = |m: &MarioRuntime, mv: [f64; 2]| {
+        let q = [m.pos[0] + mv[0], m.pos[1], m.pos[2] + mv[1]];
+        let floor = m.world.find_floor(q[0], q[1] + 100.0, q[2]);
+        (floor.surface.is_some() && (floor.height - m.pos[1]).abs() < 120.0 || m.action & ACT_FLAG_AIR != 0 && floor.surface.is_some()) && push_out(solids, q).is_none()
+    };
+    // A body whose push would leave its floor (the edge of a narrow step) or enter a trunk stays, and the other takes the
+    // whole push.
+    let first = super::minis::field::separate_bodies(&pos, live);
+    let fixed: [bool; 4] = std::array::from_fn(|p| first[p] != [0.0, 0.0] && !ok(&pieces[p].mario.runtime, first[p]));
+    let moved = if fixed.iter().any(|f| *f) { super::minis::field::separate_bodies_fixed(&pos, live, &fixed) } else { first };
     for p in 0..4 {
-        if moved[p] == [0.0, 0.0] {
+        if moved[p] == [0.0, 0.0] || !ok(&pieces[p].mario.runtime, moved[p]) {
             continue;
         }
         let m = &mut pieces[p].mario.runtime;
-        let q = [m.pos[0] + moved[p][0], m.pos[1], m.pos[2] + moved[p][1]];
-        let floor = m.world.find_floor(q[0], q[1] + 100.0, q[2]);
-        if floor.surface.is_some() && (floor.height - m.pos[1]).abs() < 120.0 || m.action & ACT_FLAG_AIR != 0 && floor.surface.is_some() {
-            if push_out(solids, q).is_none() {
-                m.pos[0] = q[0];
-                m.pos[2] = q[2];
-            }
-        }
+        m.pos[0] += moved[p][0];
+        m.pos[2] += moved[p][1];
     }
 }
 
@@ -556,21 +740,52 @@ pub fn mini_physics_step(app: &mut PartyApp) -> bool {
 
 /// [`mini_physics_step`] without the app: one step of `session` on the four pieces' physics bodies.
 pub fn step_session(session: &mut Session, pieces: &mut [Piece], human: &[Drive; 4], cues: &mut Vec<(&'static str, [f64; 3])>) {
+    // Blocks the game put on the course become collision for every body.
+    let rev = session.game.blocks_rev();
+    if rev != session.blocks_applied {
+        let base = session.base_world.get_or_insert_with(|| pieces[0].mario.runtime.world.clone()).clone();
+        let w = world_with_blocks(&base, session.game.blocks());
+        for pc in pieces.iter_mut() {
+            pc.mario.runtime.world = w.clone();
+        }
+        session.blocks_applied = rev;
+    }
+    let lane = match session.game.view() {
+        View::Side(lane) => Some((lane, atan2s(lane.dir[1], lane.dir[0]) as f64)),
+        _ => None,
+    };
     let bodies: [Body; 4] = std::array::from_fn(|p| body_of(&pieces[p].mario.runtime));
     let drives = session.plan(&bodies, human);
     for p in 0..4 {
         let shown = session.active[p] && !session.game.out(p);
         pieces[p].hidden = !shown;
-        let input = if shown { drive_input(&drives[p]) } else { DriveInput::default() };
+        if let Some((_, yaw)) = lane {
+            let m = &mut pieces[p].mario.runtime;
+            m.movement_mode = jumpman_sim::mario_runtime::MovementMode::Side;
+            m.side_yaw = yaw;
+        }
+        let input = match (shown, lane) {
+            (false, _) => DriveInput::default(),
+            (true, Some((l, _))) => drive_input_side(&drives[p], &l),
+            (true, None) => drive_input(&drives[p]),
+        };
         pieces[p].mario.drive(&input);
         keep_out_of_solids(&mut pieces[p].mario.runtime, &session.field.solids);
+        if let Some((l, yaw)) = lane {
+            crate::experiments::dimensions::hold_on_lane(&mut pieces[p].mario.runtime, l.origin, yaw);
+        }
     }
     keep_apart(pieces, &std::array::from_fn(|p| session.active[p] && !session.game.out(p)), &session.field.solids);
     let after: [Body; 4] = std::array::from_fn(|p| body_of(&pieces[p].mario.runtime));
     for ev in session.advance(&after, &drives) {
         match ev {
             MiniEv::Knock { p, from, power } => knock(&mut pieces[p].mario.runtime, from, power),
-            MiniEv::Place { p, pos } => pieces[p].mario.teleport(pos, None),
+            MiniEv::Place { p, pos } => {
+                pieces[p].mario.teleport(pos, None);
+                if let Some((l, yaw)) = lane {
+                    crate::experiments::dimensions::hold_on_lane(&mut pieces[p].mario.runtime, l.origin, yaw);
+                }
+            }
             MiniEv::Bounce { p } => {
                 let m = &mut pieces[p].mario.runtime;
                 m.vel[1] = m.vel[1].max(42.0);
@@ -663,6 +878,59 @@ pub fn mini_cam(run: &MiniRun, field: &Field, bodies: &[[f64; 3]], aspect: f32) 
     (cv + back * d as f32 * 0.55 + Vec3::Y * d as f32 * 0.82, cv + Vec3::Y * 0.6 - back * 1.5)
 }
 
+/// Which special mini-game camera framed this frame.
+#[derive(Clone, Copy, PartialEq)]
+enum MiniView {
+    Side(Lane, [f64; 2]),
+    Chase,
+}
+
+/// The side view's lens (degrees): narrow, so the lane looks flat.
+pub const SIDE_FOV: f32 = 7.0;
+
+/// The side-on camera of a lane game: square onto the lane from the `look` side, far enough with [`SIDE_FOV`] to show
+/// the whole lane and the coins over it.
+pub fn side_cam(lane: &Lane, look: [f64; 2], field: &Field, aspect: f32) -> (Vec3, Vec3) {
+    let half = super::minis::flat_out::HALF + 220.0;
+    let lo = (-10..=10).filter_map(|i| {
+        let q = lane.at(half * i as f64 / 10.0, 0.0);
+        field.height(q[0], q[2])
+    });
+    let (mn, mx) = lo.fold((f64::MAX, f64::MIN), |(a, b), h| (a.min(h), b.max(h)));
+    let (mn, mx) = if mn == f64::MAX { (lane.origin[1], lane.origin[1]) } else { (mn, mx) };
+    // Tall enough for the ground's rise, the high coins and a strip of earth below; wide enough for the lane.
+    let height = ((mx - mn) + 700.0).max(half * 2.0 / aspect as f64);
+    let dist = crate::experiments::dimensions::distance_for_height(height, SIDE_FOV as f64);
+    let focus = [lane.origin[0], (mn + mx) / 2.0 + 180.0, lane.origin[2]];
+    let eye = [focus[0] - look[0] * dist, focus[1], focus[2] - look[1] * dist];
+    (to_bevy(eye), to_bevy(focus))
+}
+
+/// The race camera: low behind the runner, looking up the course (the world's scale makes a tiny Mario's view lower).
+pub fn chase_cam(pos: [f64; 3], heading: [f64; 2], k: f64, world: Option<&CollisionWorld>) -> (Vec3, Vec3) {
+    let back = 820.0;
+    let up = if k > 1.0 { 330.0 } else { 430.0 };
+    let mut eye = [pos[0] - heading[0] * back, pos[1] + up, pos[2] - heading[1] * back];
+    let look = [pos[0] + heading[0] * 420.0, pos[1] + 120.0, pos[2] + heading[1] * 420.0];
+    // A slope or a wall between the runner and the camera: pull the camera in (and up) to the first clear spot, so it never
+    // sits inside the mountain.
+    if let Some(w) = world {
+        let from = [pos[0], pos[1] + 160.0, pos[2]];
+        let steps = 12;
+        for i in 1..=steps {
+            let t = i as f64 / steps as f64;
+            let q = [from[0] + (eye[0] - from[0]) * t, from[1] + (eye[1] - from[1]) * t, from[2] + (eye[2] - from[2]) * t];
+            let ground = w.find_floor(q[0], q[1] + 3000.0, q[2]);
+            if ground.surface.is_some() && ground.height > q[1] - 60.0 {
+                let keep = ((i - 1) as f64 / steps as f64).max(0.25);
+                eye = [from[0] + (eye[0] - from[0]) * keep, from[1] + (eye[1] - from[1]) * keep + 260.0 * (1.0 - keep), from[2] + (eye[2] - from[2]) * keep];
+                break;
+            }
+        }
+    }
+    (to_bevy(eye), to_bevy(look))
+}
+
 pub fn camera(mut app: ResMut<PartyApp>, mut cam: ResMut<CameraOverride>, time: Res<Time>, windows: Query<&Window, With<PrimaryWindow>>, mut st: Local<CamState>) {
     let win = windows.single().map_or(Vec2::new(874.0, 402.0), |w| w.size());
     let aspect = (win.x / win.y.max(1.0)).max(0.5);
@@ -672,6 +940,7 @@ pub fn camera(mut app: ResMut<PartyApp>, mut cam: ResMut<CameraOverride>, time: 
     let o = to_bevy(app.board_world([0.0, 0.0], 0.0));
     // Views of the board from its south side (board-local +z), turned with the board.
     let view = |d_up: f32, d_back: f32| turn_vec(&frame, Vec3::new(0.0, d_up, d_back));
+    let mut mini_view: Option<MiniView> = None;
     let (eye_t, look_t) = match app.screen {
         Screen::Title | Screen::Minis => {
             let sway = (app.t as f32 * 0.25).sin();
@@ -698,8 +967,29 @@ pub fn camera(mut app: ResMut<PartyApp>, mut cam: ResMut<CameraOverride>, time: 
         }
         Screen::Mini => match app.mini.as_ref() {
             Some(run) => {
-                let bodies: Vec<[f64; 3]> = (0..4).filter(|&p| run.session.active[p] && !run.session.game.out(p)).filter_map(|p| app.pieces.get(p).map(|pc| pc.mario.pos())).collect();
-                mini_cam(run, &run.session.field, &bodies, aspect)
+                let mut bodies: Vec<[f64; 3]> = (0..4).filter(|&p| run.session.active[p] && !run.session.game.out(p)).filter_map(|p| app.pieces.get(p).map(|pc| pc.mario.pos())).collect();
+                match run.session.game.view() {
+                    View::Side(lane) => {
+                        mini_view = Some(MiniView::Side(lane, run.site.look));
+                        side_cam(&lane, run.site.look, &run.session.field, aspect)
+                    }
+                    View::Chase => {
+                        let follow = (0..4).find(|&p| run.human[p] && run.session.active[p]);
+                        let leader_pos = app.pieces.first().map_or(run.session.game.start(0), |pc| pc.mario.pos());
+                        let (leader, _) = run.session.game.chase(leader_pos).unwrap_or((0, run.site.look));
+                        let who = follow.unwrap_or(leader);
+                        let pos = if run.stage == MStage::Play { app.pieces.get(who).map_or(run.session.game.start(who), |pc| pc.mario.pos()) } else { run.session.game.start(who) };
+                        let heading = run.session.game.chase(pos).map_or(run.site.look, |c| c.1);
+                        mini_view = Some(MiniView::Chase);
+                        chase_cam(pos, heading, run.kind.world_scale(), run.session.field.world.as_ref().map(|w| &*w.0))
+                    }
+                    View::Arena => {
+                        if let Some(star) = run.scene.star_at.filter(|_| run.kind == Mini::StarStack) {
+                            bodies.push(star);
+                        }
+                        mini_cam(run, &run.session.field, &bodies, aspect)
+                    }
+                }
             }
             None => (o + view(20.0, 20.0), o),
         },
@@ -720,7 +1010,35 @@ pub fn camera(mut app: ResMut<PartyApp>, mut cam: ResMut<CameraOverride>, time: 
     let jitter = Vec3::new((app.t as f32 * 70.0).sin(), (app.t as f32 * 53.0).cos(), 0.0) * shake * 0.12;
     app.confetti = app.confetti.max(0.0);
     let s = 100.0;
-    cam.pose = Some(CamPose { eye: DVec3::new((eye.x + jitter.x) as f64 * s, (eye.y + jitter.y) as f64 * s, eye.z as f64 * s), look: DVec3::new(look.x as f64 * s, look.y as f64 * s, look.z as f64 * s), up: DVec3::Y, fov: fov as f64, near: 20.0, far: 60000.0 });
+    let (eye_d, look_d) = (DVec3::new((eye.x + jitter.x) as f64 * s, (eye.y + jitter.y) as f64 * s, eye.z as f64 * s), DVec3::new(look.x as f64 * s, look.y as f64 * s, look.z as f64 * s));
+    // The stick's "up" follows the camera (the chase camera turns with the course).
+    if let Some(run) = app.mini.as_mut() {
+        let f = DVec3::new(look_d.x - eye_d.x, 0.0, look_d.z - eye_d.z);
+        if mini_view == Some(MiniView::Chase) && f.length() > 1.0 {
+            let f = f.normalize();
+            run.look = [f.x, f.z];
+        } else {
+            run.look = run.site.look;
+        }
+    }
+    match mini_view {
+        Some(MiniView::Side(lane, look_dir)) => {
+            // A far camera with a narrow lens: the lane reads flat. Everything between the camera and the lane is cut away.
+            let n = DVec3::new(look_dir[0], 0.0, look_dir[1]);
+            cam.clip = Some((n, -n.dot(DVec3::from(lane.origin)) + crate::experiments::dimensions::SIDE_CLIP_MARGIN));
+            let dist = eye_d.distance(look_d);
+            cam.pose = Some(CamPose { eye: eye_d, look: look_d, up: DVec3::Y, fov: SIDE_FOV as f64, near: 20.0, far: dist + 26000.0 });
+            // The far camera would sit deep in the course's distance fog: push the fog out by as much.
+            cam.far_scale = (dist / 4000.0).max(1.0);
+        }
+        _ => {
+            cam.clip = None;
+            let k = if app.screen == Screen::Mini { app.mini.as_ref().map_or(1.0, |m| m.kind.world_scale()) } else { 1.0 };
+            cam.far_scale = k;
+            let far = 60000.0 * k;
+            cam.pose = Some(CamPose { eye: eye_d, look: look_d, up: DVec3::Y, fov: fov as f64, near: 20.0, far });
+        }
+    }
 }
 
 #[cfg(test)]
@@ -732,13 +1050,14 @@ mod physics_tests {
     /// Play one mini-game to the end on the real battlefield: four full-physics Marios (the app's own step), Normal bots.
     fn play(course: &LoadedCourse, kind: Mini, seed: u64, levels: [Level; 4]) -> ([f32; 4], usize) {
         let solids = super::super::sites::solids(&course.objects.objects);
-        let field = Arc::new(super::super::sites::sample_field(&course.world, kind).with_solids(&solids));
+        let field = Arc::new(super::super::sites::field_for(&course.world, kind).with_solids(&solids));
+        let world = field.world.as_ref().map_or_else(|| course.world.clone(), |w| w.0.clone());
         let mut session = Session::new(kind, seed, [true; 4], [false; 4], levels, field);
         let mut pieces: Vec<Piece> = (0..4)
             .map(|p| {
                 let pos = session.game.start(p);
                 let spawn = jumpman_sim::mario_runtime::SpawnPoint { action: None, pos, face_yaw: 0.0 };
-                let mut m = CrowdMario::new(course.world.clone(), spawn, None);
+                let mut m = CrowdMario::new(world.clone(), spawn, None);
                 m.runtime.reset_to_spawn();
                 Piece { mario: m, at: None, snap: false, jump_next: false, air_prev: false, target: None, hold_a: false, hidden: false, fx_t: 0.0 }
             })
@@ -783,7 +1102,7 @@ mod physics_tests {
     /// collisions (coins taken, punches landed, blasts dodged and taken, stomps), and the same seed plays the same game.
     #[test]
     fn every_mini_game_plays_on_the_real_battlefield_with_mario_physics() {
-        let assets = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../assets");
+        let assets = super::super::sites::test_assets();
         if !assets.join("courses/bob.json").exists() {
             return;
         }
@@ -802,6 +1121,11 @@ mod physics_tests {
                 Mini::BombRain => assert!(least < bomb_rain::SECS + 6.0 - 0.5, "nobody was hit: {s:?}"),
                 Mini::StarTag => assert!(total >= 15.0, "seconds the star was held: {total}"),
                 Mini::GoombaStomp => assert!(total >= 8.0, "stomps: {total}"),
+                Mini::FlatOut => assert!(total >= 8.0, "coins on the lane: {total}"),
+                // Someone made the top of the giant slope, or at least most of the way.
+                Mini::TinyPeak => assert!(most >= 60.0, "best progress {most}"),
+                Mini::CrowdRush => assert!(most >= 3.0, "crowd Marios beaten: {s:?}"),
+                Mini::StarStack => assert!(total >= 1.0, "stars: {total}"),
             }
             assert!(most > least, "{kind:?} is a dead heat: {s:?}");
         }

@@ -78,6 +78,68 @@ pub fn lane_yaw_from_camera(camera_forward_yaw: f64) -> f64 {
     to_s16(jumpman_sim::math::js_round(to_s16(camera_forward_yaw - 0x4000 as f64) as f64 / 0x2000 as f64) * 0x2000 as f64) as f64
 }
 
+/// Keep a Mario on a side-on lane through `origin` running along `yaw`: any drift across it (wall pushes, knockbacks)
+/// is removed, from his position and his speed. (Sunstone Shindig's Flat Out holds its four Marios the same way.)
+pub fn hold_on_lane(m: &mut jumpman_sim::mario_runtime::MarioRuntime, origin: [f64; 3], yaw: f64) {
+    let (lx, lz) = (sins(yaw), coss(yaw));
+    let (ox, oz) = (m.pos[0] - origin[0], m.pos[2] - origin[2]);
+    let along = ox * lx + oz * lz;
+    m.pos[0] = origin[0] + lx * along;
+    m.pos[2] = origin[2] + lz * along;
+    let velocity_along = m.vel[0] * lx + m.vel[2] * lz;
+    m.vel[0] = lx * velocity_along;
+    m.vel[2] = lz * velocity_along;
+}
+
+/// The cut face of the level for a side view: a ribbon of columns (grass edge, earth, deep earth), its positions set by
+/// [`profile_positions`].
+pub fn profile_mesh() -> Mesh {
+    let columns = PROFILE_COLUMNS;
+    let (grass, earth, deep) = ([0.25f32, 0.6, 0.2, 1.0], [0.48f32, 0.29, 0.15, 1.0], [0.18f32, 0.1, 0.055, 1.0]);
+    let mut colors = Vec::with_capacity(columns * 3);
+    for _ in 0..columns {
+        colors.extend([grass, earth, deep].map(|c| [c[0].powf(2.2), c[1].powf(2.2), c[2].powf(2.2), 1.0]));
+    }
+    let mut index = Vec::new();
+    for i in 0..columns as u32 - 1 {
+        let (a, b) = (i * 3, (i + 1) * 3);
+        index.extend([a, a + 1, b, b, a + 1, b + 1, a + 1, a + 2, b + 1, b + 1, a + 2, b + 2]);
+    }
+    let mut mesh = Mesh::new(bevy::render::mesh::PrimitiveTopology::TriangleList, Default::default());
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; columns * 3]);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+    mesh.insert_indices(bevy::render::mesh::Indices::U32(index));
+    mesh
+}
+
+/// Positions (Bevy units) of [`profile_mesh`]'s columns: the ground along the lane through `lane_point` (running along
+/// `lane_yaw`), `half` each way, drawn just inside the clip plane of `normal`; heights are found near `mario_y`.
+pub fn profile_positions(world: &jumpman_sim::collision::CollisionWorld, lane_point: DVec3, normal: DVec3, lane_yaw: f64, mario_y: f64, half: f64) -> Vec<[f32; 3]> {
+    let along = DVec3::new(sins(lane_yaw), 0.0, coss(lane_yaw));
+    // Sit just inside the kept half-space so the clip plane does not eat it.
+    let cut = lane_point - normal * (LANE_MARGIN - 2.0);
+    let mut last = mario_y - 400.0;
+    let mut positions: Vec<[f32; 3]> = Vec::with_capacity(PROFILE_COLUMNS * 3);
+    for i in 0..PROFILE_COLUMNS {
+        let s = -half + (i as f64 / (PROFILE_COLUMNS - 1) as f64) * half * 2.0;
+        let (x, z) = (cut.x + along.x * s, cut.z + along.z * s);
+        // Heights come from Mario's own lane, so the slice's top edge is the ground he runs on.
+        let (lx, lz) = (lane_point.x + along.x * s, lane_point.z + along.z * s);
+        let floor = world.find_floor(lx, mario_y.max(last) + 700.0, lz);
+        let top = if floor.surface.is_some() { floor.height } else { last - 2000.0 };
+        if floor.surface.is_some() {
+            last = top;
+        }
+        for y in [top, top - 40.0, top.min(mario_y) - 6000.0] {
+            positions.push([x as f32 * SCALE, y as f32 * SCALE, z as f32 * SCALE]);
+        }
+    }
+    positions
+}
+
+/// The clip plane margin of a side view: the plane sits this far in front of the lane.
+pub const SIDE_CLIP_MARGIN: f64 = LANE_MARGIN;
+
 pub struct DimensionsOptions {
     pub course: Option<&'static str>,
     pub initial: DimensionMode,
@@ -325,22 +387,7 @@ impl DimensionsExperiment {
     /// Dolly-zoom between poses: the visible height around Mario is preserved while the lens narrows.
     /// A ribbon of columns (grass edge, earth, deep earth) for the side-view cross-section.
     fn build_profile(&mut self, host: &mut Host) {
-        let columns = PROFILE_COLUMNS;
-        let (grass, earth, deep) = ([0.25f32, 0.6, 0.2, 1.0], [0.48f32, 0.29, 0.15, 1.0], [0.18f32, 0.1, 0.055, 1.0]);
-        let mut colors = Vec::with_capacity(columns * 3);
-        for _ in 0..columns {
-            colors.extend([grass, earth, deep].map(|c| [c[0].powf(2.2), c[1].powf(2.2), c[2].powf(2.2), 1.0]));
-        }
-        let mut index = Vec::new();
-        for i in 0..columns as u32 - 1 {
-            let (a, b) = (i * 3, (i + 1) * 3);
-            index.extend([a, a + 1, b, b, a + 1, b + 1, a + 1, a + 2, b + 1, b + 1, a + 2, b + 2]);
-        }
-        let mut mesh = Mesh::new(bevy::render::mesh::PrimitiveTopology::TriangleList, Default::default());
-        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; columns * 3]);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
-        mesh.insert_indices(bevy::render::mesh::Indices::U32(index));
-        let handle = host.meshes.add(mesh);
+        let handle = host.meshes.add(profile_mesh());
         let mat = host.materials.add(StandardMaterial { base_color: Color::WHITE, unlit: true, cull_mode: None, ..default() });
         let e = host.spawn((Mesh3d(handle.clone()), MeshMaterial3d(mat), Transform::default(), Visibility::Hidden, NoClip, bevy::camera::visibility::NoFrustumCulling));
         self.profile = Some((handle, e));
@@ -354,26 +401,7 @@ impl DimensionsExperiment {
             return;
         }
         let world = host.course_world();
-        let along = DVec3::new(sins(self.lane_yaw), 0.0, coss(self.lane_yaw));
-        // Sit just inside the kept half-space so the clip plane does not eat it.
-        let cut = lane_point - normal * (LANE_MARGIN - 2.0);
-        let half = 3200.0;
-        let mut last = mario_y - 400.0;
-        let mut positions: Vec<[f32; 3]> = Vec::with_capacity(PROFILE_COLUMNS * 3);
-        for i in 0..PROFILE_COLUMNS {
-            let s = -half + (i as f64 / (PROFILE_COLUMNS - 1) as f64) * half * 2.0;
-            let (x, z) = (cut.x + along.x * s, cut.z + along.z * s);
-            // Heights come from Mario's own lane, so the slice's top edge is the ground he runs on.
-            let (lx, lz) = (lane_point.x + along.x * s, lane_point.z + along.z * s);
-            let floor = world.find_floor(lx, mario_y.max(last) + 700.0, lz);
-            let top = if floor.surface.is_some() { floor.height } else { last - 2000.0 };
-            if floor.surface.is_some() {
-                last = top;
-            }
-            for y in [top, top - 40.0, top.min(mario_y) - 6000.0] {
-                positions.push([x as f32 * SCALE, y as f32 * SCALE, z as f32 * SCALE]);
-            }
-        }
+        let positions = profile_positions(&world, lane_point, normal, self.lane_yaw, mario_y, 3200.0);
         if let Some(mut mesh) = host.meshes.get_mut(handle) {
             mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
         }
@@ -519,15 +547,7 @@ impl Experiment for DimensionsExperiment {
             DimensionMode::Path => self.follow_rail(host),
             DimensionMode::Side => {
                 // Keep Mario on the lane: remove any drift across it (wall pushes, knockbacks).
-                let m = &mut host.sim.mario;
-                let (lx, lz) = (sins(self.lane_yaw), coss(self.lane_yaw));
-                let (ox, oz) = (m.pos[0] - self.lane_origin.x, m.pos[2] - self.lane_origin.z);
-                let along = ox * lx + oz * lz;
-                m.pos[0] = self.lane_origin.x + lx * along;
-                m.pos[2] = self.lane_origin.z + lz * along;
-                let velocity_along = m.vel[0] * lx + m.vel[2] * lz;
-                m.vel[0] = lx * velocity_along;
-                m.vel[2] = lz * velocity_along;
+                hold_on_lane(&mut host.sim.mario, self.lane_origin.into(), self.lane_yaw);
             }
             _ => {}
         }

@@ -702,6 +702,16 @@ pub fn tick(app: &mut PartyApp, shell: &mut Shell, slot: &mut ExperimentSlot, dt
         Screen::Mini => mini_flow(app, shell, dt, gather_in),
         _ => {}
     }
+    // Pint-Size Peak plays on the course scaled up around Shrink Ray's far-away origin: the course's display follows.
+    let scale = if app.screen == Screen::Mini { app.mini.as_ref().map_or(1.0, |m| m.kind.world_scale()) } else { 1.0 };
+    if scale != 1.0 {
+        let o = crate::experiments::shrink::OFFSET;
+        shell.course_xform = Some((scale as f32, Vec3::new(o[0] as f32, o[1] as f32, o[2] as f32) * crate::render::SCALE));
+        app.scaled = true;
+    } else if app.scaled {
+        shell.course_xform = None;
+        app.scaled = false;
+    }
     for (kind, pos) in std::mem::take(&mut app.cues) {
         shell.cues.push(SfxCue::Effect { kind, pos: Some(pos) });
     }

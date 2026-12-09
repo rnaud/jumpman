@@ -456,7 +456,8 @@ fn modes_tab(body: &mut ChildSpawnerCommands, a: &UiAssets, m: &Metrics, memory:
         if ctx.tab == Tab::Experiments {
             g.spawn(Node { width: Val::Percent(100.0), flex_shrink: 0.0, align_items: AlignItems::Center, column_gap: Val::Px(10.0), padding: UiRect::axes(Val::Px(4.0), Val::Px(2.0)), ..default() }).with_children(|b| {
                 outlined(b, a, "THE LAB", if m.compact { 18.0 } else { 22.0 }, hex(0xd9b8ff));
-                label(b, a, "Tech demos and toys - not full games. Poke at them.", 12.0, CREAM.with_alpha(0.85));
+                let note = if ExperimentId::for_tab(Tab::Experiments).is_empty() { "Empty for now: its experiments play as mini-games in Sunstone Shindig." } else { "Tech demos and toys - not full games. Poke at them." };
+                label(b, a, note, 12.0, CREAM.with_alpha(0.85));
             });
         }
         let w = m.card_width();

@@ -155,6 +155,10 @@ pub struct Stage {
     pub star_at: Option<[f64; 3]>,
     /// ...or carried over this player's head.
     pub star_on: Option<usize>,
+    /// Size of the star (0 or 1: the usual size).
+    pub star_scale: f32,
+    /// Solid blocks: centre, size (SM64 units) and tint.
+    pub blocks: Vec<([f64; 3], [f64; 3], u32)>,
     /// The player wearing the crown.
     pub crown: Option<usize>,
     /// Large centred text ("GO!", "3").

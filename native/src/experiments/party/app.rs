@@ -5,7 +5,7 @@
 //!
 //! Env hooks (screenshots / tests; runs using them never touch the saved records):
 //! `JUMPMAN_PARTY_BOARD=0|1|2` (start that board directly), `_MINIGAME=<key>` (practice one mini-game: coins, crown, bombs,
-//! star, stomp), `_SEED=<n>`, `_TURNS=4..8`, `_LEVEL=easy|normal|hard`, `_AUTOPLAY=1` (the bots play every seat, including
+//! star, stomp, flat, tiny, crowd, stack), `_SEED=<n>`, `_TURNS=4..8`, `_LEVEL=easy|normal|hard`, `_AUTOPLAY=1` (the bots play every seat, including
 //! yours), `_SKIP=<rounds>` (fast-forward that many rounds with bots before the first frame),
 //! `_START=title|minis|results|overview`, `_SCRIPT=2.0=roll,3.2=stop,5=choose.1,...` (see [`parse_ui_cmd`]), `_FAST=1` (short
 //! animations), `_HUMANS=<n>` (seats 0..n are people; extra seats use gamepads).
@@ -154,19 +154,21 @@ pub struct MiniRun {
     pub tile_focus: usize,
     /// The real spot it is played on.
     pub site: MiniSite,
+    /// The way the camera looks (x, z): the stick's "up" (the site's `look`, or the chase camera's heading in a race).
+    pub look: [f64; 2],
 }
 
 impl MiniRun {
     fn new(session: Session, kind: Mini, ctx: Option<MiniCtx>, human: [bool; 4], levels: [Level; 4]) -> Self {
         let practice = ctx.is_none();
-        MiniRun { session, kind, ctx, practice, stage: MStage::Intro, t: 0.0, acc: 0.0, inp: [PadIn::default(); 4], scene: Stage::default(), prev_scores: [0.0; 4], human, levels, final_scores: [0.0; 4], new_record: false, tile_focus: 0, site: super::sites::mini_site(kind) }
+        MiniRun { session, kind, ctx, practice, stage: MStage::Intro, t: 0.0, acc: 0.0, inp: [PadIn::default(); 4], scene: Stage::default(), prev_scores: [0.0; 4], human, levels, final_scores: [0.0; 4], new_record: false, tile_focus: 0, site: super::sites::mini_site(kind), look: super::sites::mini_site(kind).look }
     }
 
     /// A person's controls as a world drive: the stick is read relative to the mini-game camera, which looks along the
     /// site's `look` (stick up runs away from the camera).
     pub fn human_drive(&self, p: usize) -> Drive {
         let i = self.inp[p];
-        let f = self.site.look;
+        let f = self.look;
         let right = [-f[1], f[0]];
         let (x, y) = (i.x as f64, -i.y as f64);
         let dir = [f[0] * y + right[0] * x, f[1] * y + right[1] * x];
@@ -364,6 +366,8 @@ pub struct PartyApp {
     pub unanswered: u32,
     /// Sounds the mini-game asked for (played by the frame flow).
     pub cues: Vec<(&'static str, [f64; 3])>,
+    /// The course's display is scaled up for the running mini-game (Pint-Size Peak).
+    pub scaled: bool,
 }
 
 impl PartyApp {
@@ -433,6 +437,7 @@ impl PartyApp {
             calls: (0, 0),
             unanswered: 0,
             cues: vec![],
+            scaled: false,
         }
     }
 
@@ -724,7 +729,7 @@ impl Experiment for PartyExperiment {
             .collect();
         // The course's trees are objects, not collision: the pieces are kept out of their trunks and the bots run round them.
         let solids = super::sites::solids(&host.sim.mario.objects.objects);
-        let fields: Vec<Arc<Field>> = if real { ALL_MINIS.iter().map(|m| Arc::new(super::sites::sample_field(&world, *m).with_solids(&solids))).collect() } else { stand_in_fields() };
+        let fields: Vec<Arc<Field>> = if real { ALL_MINIS.iter().map(|m| Arc::new(super::sites::field_for(&world, *m).with_solids(&solids))).collect() } else { stand_in_fields() };
         // King Bob-omb would stand in the middle of the Summit Crown circle: he sits this party out.
         self.benched.clear();
         for (i, o) in host.sim.mario.objects.objects.iter_mut().enumerate() {
@@ -780,6 +785,7 @@ impl Experiment for PartyExperiment {
         }
         self.benched.clear();
         host.sim.mario.reset_to_spawn();
+        host.shell.course_xform = None;
         host.set_player_visible(true);
         host.cam.fog = None;
         host.cam.pose = None;
