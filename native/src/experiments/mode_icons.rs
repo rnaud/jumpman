@@ -32,6 +32,7 @@ pub fn color(id: ExperimentId) -> u32 {
         Party => 0xd8459a,
         Relic => 0x8a5a2b,
         Courier => 0x30c070,
+        Glide => 0x58e0f0,
         Kart => 0x2a48c8,
         God => 0x4a3a98,
         Dimensions => 0x18b4c8,
@@ -67,6 +68,8 @@ fn glyph(id: ExperimentId) -> ([&'static str; GLYPH], u32) {
         Relic => (["...######...", ".##########.", "############", "############", "##kkk##kkk##", "##kkk##kkk##", "###k####k###", ".#####k####.", "..########..", "..#k#k#k##..", "..########..", "............"], 0xf4ecd8),
         // A parcel with a location pin over it: a delivery.
         Courier => (["....rrrr....", "...rrwwrr...", "...rrwwrr...", "....rrrr....", ".....rr.....", "..bbbbbbbb..", ".bccccbccccb", ".bccccbccccb", ".bbbbbbbbbbb", ".bccccbccccb", ".bccccbccccb", ".bbbbbbbbbbb"], 0xffffff),
+        // The wing cap: a red cap with white wings.
+        Glide => (["............", "w..........w", "ww...rr...ww", "www.rrrr.www", "wwwrrwwrrwww", ".wwrrwwrrww.", "..wrrrrrrw..", "...rrrrrr...", "..rrrrrrrrr.", "..ooooooooo.", "............", "............"], 0xffffff),
         // A kart from the side.
         Kart => (["............", ".....www....", ".....wwwk...", "....####....", "..#########.", ".###########", "#####ww#####", "############", ".kkk....kkk.", "kkwkk..kkwkk", ".kkk....kkk.", "............"], 0xe83a2a),
         // A storm cloud and its bolt.

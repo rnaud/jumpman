@@ -122,6 +122,17 @@ pub fn icon(id: ExperimentId) -> Fb {
             f.rect(IRect::new(21, 18, 6, 12), dark);
             f.poly(&[(18.0, 8.0), (24.0, 1.0), (30.0, 8.0)], rgb(0xc04a3a));
         }
+        Glide => {
+            // Clouds, a ring and a winged cap swooping through.
+            f.disc(8.0, 24.0, 5.0, white);
+            f.disc(14.0, 25.0, 4.0, white);
+            f.disc(40.0, 6.0, 4.0, white);
+            f.ring(30.0, 15.0, 9.0, 2.0, gold);
+            f.poly(&[(6.0, 10.0), (14.0, 12.0), (10.0, 16.0)], white);
+            f.poly(&[(26.0, 10.0), (18.0, 12.0), (22.0, 16.0)], white);
+            f.disc(16.0, 15.0, 5.0, rgb(0xe02a20));
+            f.rect(IRect::new(11, 17, 11, 3), rgb(0xb01a14));
+        }
         Party => {
             for (i, (x, y)) in [(6.0, 22.0), (15.0, 15.0), (25.0, 20.0), (35.0, 12.0), (43.0, 20.0)].iter().enumerate() {
                 f.disc(*x, *y, 3.5, [rgb(0xffd23a), rgb(0x5ad0ff), rgb(0xff6a8a), rgb(0x8aff7a), rgb(0xffd23a)][i]);
