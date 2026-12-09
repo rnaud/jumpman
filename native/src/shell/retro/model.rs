@@ -616,6 +616,7 @@ pub fn sign_name(id: ExperimentId) -> String {
         ExperimentId::Brawl => "GEM CLASH",
         ExperimentId::Relic => "RELIC DESCENT",
         ExperimentId::Courier => "KART COURIER",
+        ExperimentId::Cannon => "CANNON SHOT",
         ExperimentId::LastStar => "LAST STAND",
         ExperimentId::Kart => "KART RACING",
         ExperimentId::Swarm => "SWARM",
