@@ -623,6 +623,7 @@ pub fn sign_name(id: ExperimentId) -> String {
         ExperimentId::Deck => "CARD RUN",
         ExperimentId::Halls => "PAINTED HALLS",
         ExperimentId::Gate => "HOLD THE GATE",
+        ExperimentId::Glide => "WING CAP GLIDE",
         ExperimentId::Party => "SUNSTONE PARTY",
         ExperimentId::Race => "SUMMIT RACE",
         ExperimentId::Runner => "ENDLESS RUN",

@@ -33,6 +33,7 @@ pub fn color(id: ExperimentId) -> u32 {
         Relic => 0x8a5a2b,
         Courier => 0x30c070,
         Cannon => 0xe85060,
+        Glide => 0x58e0f0,
         Kart => 0x2a48c8,
         God => 0x4a3a98,
         Dimensions => 0x18b4c8,
@@ -70,6 +71,8 @@ fn glyph(id: ExperimentId) -> ([&'static str; GLYPH], u32) {
         Courier => (["....rrrr....", "...rrwwrr...", "...rrwwrr...", "....rrrr....", ".....rr.....", "..bbbbbbbb..", ".bccccbccccb", ".bccccbccccb", ".bbbbbbbbbbb", ".bccccbccccb", ".bccccbccccb", ".bbbbbbbbbbb"], 0xffffff),
         // A cannon tilted up, firing a puff.
         Cannon => (["........wwww", ".......wwwww", "......##.ww.", ".....####...", "....####....", "...+###.....", "..+###......", ".+###.......", ".###bbbb....", "..bkkwkkb...", "..bkwwwkb...", "...bkkkb...."], 0x384058),
+        // The wing cap: a red cap with white wings.
+        Glide => (["............", "w..........w", "ww...rr...ww", "www.rrrr.www", "wwwrrwwrrwww", ".wwrrwwrrww.", "..wrrrrrrw..", "...rrrrrr...", "..rrrrrrrrr.", "..ooooooooo.", "............", "............"], 0xffffff),
         // A kart from the side.
         Kart => (["............", ".....www....", ".....wwwk...", "....####....", "..#########.", ".###########", "#####ww#####", "############", ".kkk....kkk.", "kkwkk..kkwkk", ".kkk....kkk.", "............"], 0xe83a2a),
         // A storm cloud and its bolt.
@@ -179,8 +182,7 @@ impl ExperimentId {
     /// list reads the same everywhere). Taps and swipes only, no stick or button combos.
     pub fn one_finger(self) -> bool {
         use ExperimentId::*;
-        // Wing Cap Glide (`Glide`) joins this list when it merges.
-        matches!(self, Deck | Swarm | Cannon | Gate | Runner)
+        matches!(self, Deck | Swarm | Cannon | Gate | Glide | Runner)
     }
 }
 
@@ -198,7 +200,7 @@ mod tests {
     #[test]
     fn the_one_finger_modes_are_the_tap_and_swipe_games() {
         let badged: Vec<ExperimentId> = EXPERIMENT_IDS.iter().copied().filter(|id| id.one_finger()).collect();
-        assert_eq!(badged, vec![ExperimentId::Swarm, ExperimentId::Cannon, ExperimentId::Gate, ExperimentId::Deck, ExperimentId::Runner]);
+        assert_eq!(badged, vec![ExperimentId::Swarm, ExperimentId::Cannon, ExperimentId::Gate, ExperimentId::Glide, ExperimentId::Deck, ExperimentId::Runner]);
         assert!(badged.iter().all(|id| id.listed()), "every badged mode is in the menus");
         assert!(!ExperimentId::Brawl.one_finger() && !ExperimentId::Kart.one_finger(), "stick-and-button modes get no badge");
         assert!(ONE_FINGER_GLYPH.iter().all(|r| r.len() == 6));
