@@ -95,6 +95,17 @@ impl Character {
         }
     }
 
+    /// The character's plain name for sentences ("Luigi never stops running"): no SMASH / ADULT prefixes.
+    pub fn hero_name(self) -> &'static str {
+        match self {
+            Self::Mario | Self::Smash(smash::Fighter::Mario) => "Mario",
+            Self::Link | Self::YoungLink | Self::Smash(smash::Fighter::Link) => "Link",
+            Self::Banjo => "Banjo",
+            Self::Bowser => "Bowser",
+            Self::Smash(f) => f.name(),
+        }
+    }
+
     /// Every playable character, in cycle and roster order.
     pub const ALL: [Character; 17] = {
         let mut all = [Character::Mario; 17];

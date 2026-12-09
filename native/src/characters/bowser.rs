@@ -122,10 +122,10 @@ pub fn clip_seconds(anim: usize) -> f32 {
     (ANIM_LOOP_END.get(anim).copied().unwrap_or(2).max(2) - 1) as f32 / 30.0
 }
 
-/// The sample time of a clip `t` seconds after it started.
+/// The sample time of a clip once `t` seconds of it have played ([`ClipClock`] already applies the playback rate).
 pub fn sample_time(clip: &BowserClip, t: f32) -> f32 {
     let len = clip_seconds(clip.anim);
-    let t = t.max(0.0) * clip.speed;
+    let t = t.max(0.0);
     match clip.play {
         Play::Loop => t.rem_euclid(len + 1.0 / 30.0).min(len),
         Play::Once => t.min(len),
@@ -227,7 +227,12 @@ impl ClipClock {
             self.key = Some(key);
             self.t = 0.0;
         } else {
-            self.t += dt;
+            // The rate is integrated, not applied to the whole time played: a rate that follows a wobbling speed would
+            // otherwise throw the sample back and forth (a stuttering stride, see `smash::ClipClock`).
+            self.t += dt.max(0.0) * clip.speed.max(0.0);
+            if clip.play == Play::Loop {
+                self.t = self.t.rem_euclid(clip_seconds(clip.anim) + 1.0 / 30.0);
+            }
         }
         sample_time(clip, self.t)
     }

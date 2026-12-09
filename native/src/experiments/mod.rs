@@ -113,6 +113,7 @@ pub mod swarm_icons;
 pub mod mode_icons;
 pub mod runner_gen;
 pub mod runner_meta;
+pub mod runner_scenery;
 pub mod run_world;
 pub mod runner;
 pub mod shrink;

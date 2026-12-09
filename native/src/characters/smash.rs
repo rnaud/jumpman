@@ -778,9 +778,10 @@ pub fn gem_clash_clip(act: crate::experiments::brawl_core::Act, air: bool, risin
     }
 }
 
-/// The sample time of a clip `len` seconds long, `t` seconds after it started.
+/// The sample time of a clip `len` seconds long once `t` seconds of it have played ([`ClipClock`] already applies the
+/// playback rate).
 pub fn sample_time(clip: &SmashClip, len: f32, t: f32) -> f32 {
-    let t = t.max(0.0) * clip.speed;
+    let t = t.max(0.0);
     match clip.play {
         Play::Loop => t.rem_euclid(len.max(1.0 / 60.0)),
         Play::Once => t.min(len),
@@ -788,21 +789,41 @@ pub fn sample_time(clip: &SmashClip, len: f32, t: f32) -> f32 {
 }
 
 /// The playing clock of the clip on screen.
+///
+/// The clock integrates the playback rate (`t += dt * rate`): the rate of a gait follows Mario's forward speed, which
+/// wobbles every few ticks at a full run (SM64 caps it at 32 and knocks it back by one), and multiplying the whole time
+/// played by the current rate instead made the sample jump backwards and forwards on each wobble: a stuttering run cycle
+/// the longer the run went on (Endless Run never stops running). Switching between two gaits keeps the stride's phase
+/// (the left foot stays where it was) instead of restarting the new cycle.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct ClipClock {
     key: Option<(Move, u32, u8)>,
+    /// Seconds of the clip played (rate applied); loops wrap at the clip's length.
     pub t: f32,
+    len: f32,
+}
+
+/// The looping locomotion cycles ([`clip_for`]'s gaits).
+fn is_gait(mv: Move) -> bool {
+    matches!(mv, Move::WalkSlow | Move::WalkMiddle | Move::WalkFast | Move::Run)
 }
 
 impl ClipClock {
-    /// Advance by `dt`; a new move, or a one-shot move whose action or stage changed, starts over. Returns the seconds played.
-    pub fn step(&mut self, clip: &SmashClip, action: u32, dt: f32) -> f32 {
+    /// Advance by `dt` real seconds for a clip `len` seconds long; a new move, or a one-shot move whose action or stage
+    /// changed, starts over (a gait handing over to another gait carries its phase). Returns the seconds of clip played.
+    pub fn step(&mut self, clip: &SmashClip, action: u32, dt: f32, len: f32) -> f32 {
         let key = (clip.mv, if clip.play == Play::Once { action } else { 0 }, clip.stage);
-        if self.key != Some(key) {
-            self.key = Some(key);
-            self.t = 0.0;
-        } else {
-            self.t += dt;
+        match self.key {
+            Some(k) if k == key => self.t += dt.max(0.0) * clip.speed.max(0.0),
+            Some((was, _, _)) if is_gait(was) && is_gait(clip.mv) && self.len > 0.0 && clip.play == Play::Loop => {
+                self.t = (self.t / self.len).rem_euclid(1.0) * len;
+            }
+            _ => self.t = 0.0,
+        }
+        self.key = Some(key);
+        self.len = len;
+        if clip.play == Play::Loop && len > 0.0 {
+            self.t = self.t.rem_euclid(len);
         }
         self.t
     }
@@ -1006,14 +1027,18 @@ fn drive_fighter(
         let len = data.seconds(name);
         (name, if looped { secs.rem_euclid(len) } else { secs.min(len) })
     } else {
-        let played = view.clock.step(&clip, m.action, dt);
         let name = match forced.as_deref() {
             Some(n) => forced_clip_name(&data, n),
             None => data.resolve(clip.mv),
         };
         let len = data.seconds(name);
+        let played = view.clock.step(&clip, m.action, dt, len);
         (name, if forced.is_some() { (time.elapsed_secs()).rem_euclid(len) } else { sample_time(&clip, len, played) })
     };
+    // `JUMPMAN_SMASH_CLIP_LOG=1`: one line per frame (clip, Mario's speed, rate, sample time), to check the clock headless.
+    if std::env::var_os("JUMPMAN_SMASH_CLIP_LOG").is_some() {
+        eprintln!("smash clip {:.4} {name} fv={:.2} rate={:.3} sample={:.4} len={:.3}", time.elapsed_secs(), m.forward_vel, clip.speed, sample, data.seconds(name));
+    }
     if view.playing != name {
         view.playing = name.to_string();
     }
@@ -1283,19 +1308,59 @@ mod tests {
         assert_eq!((p(0.0).mv, p(4.0).mv, p(7.0).mv), (Move::Jab1, Move::Jab2, Move::Jab3));
         assert_eq!((p(0.0).stage, p(2.0).stage, p(4.0).stage, p(7.0).stage), (0, 0, 1, 2));
         let mut clock = ClipClock::default();
-        clock.step(&p(1.0), ACT_PUNCHING, 0.0);
-        clock.step(&p(1.0), ACT_PUNCHING, 0.2);
+        clock.step(&p(1.0), ACT_PUNCHING, 0.0, 0.5);
+        clock.step(&p(1.0), ACT_PUNCHING, 0.2, 0.5);
         assert!(clock.t > 0.1);
-        clock.step(&p(4.0), ACT_PUNCHING, 0.016);
+        clock.step(&p(4.0), ACT_PUNCHING, 0.016, 0.5);
         assert!(clock.started(), "the second punch starts its own clip");
         let idle = clip_for(ACT_IDLE, 0.0, 0.0, 0.0, 1.0);
         assert!(sample_time(&idle, 1.0, 1.25) < 0.3, "a loop wraps");
         assert_eq!(sample_time(&clip_for(ACT_JUMP_LAND, 0.0, 0.0, 0.0, 1.0), 0.07, 5.0), 0.07, "a one-shot holds its last frame");
         // A walk keeps its clock across speed changes (no restart every frame).
         let mut clock = ClipClock::default();
-        clock.step(&clip_for(ACT_WALKING, 0.0, 6.0, 0.0, 1.0), ACT_WALKING, 0.0);
-        clock.step(&clip_for(ACT_WALKING, 0.0, 7.0, 0.0, 1.0), ACT_WALKING, 0.1);
+        clock.step(&clip_for(ACT_WALKING, 0.0, 6.0, 0.0, 1.0), ACT_WALKING, 0.0, 1.0);
+        clock.step(&clip_for(ACT_WALKING, 0.0, 7.0, 0.0, 1.0), ACT_WALKING, 0.1, 1.0);
         assert!(clock.t > 0.05);
+    }
+
+    /// A full run's speed wobbles (SM64 holds it near 32 and knocks it back by one every few ticks): the run cycle must
+    /// still only ever move forward, at about the rate asked, however long the run has gone on.
+    #[test]
+    fn a_wobbling_run_speed_never_plays_the_stride_backwards() {
+        let len = 0.43;
+        let mut clock = ClipClock::default();
+        let mut last = 0.0f32;
+        let mut played = 0.0f32;
+        for frame in 0..60 * 30 {
+            let fv = if frame % 7 == 0 { 31.0 } else { 32.0 + (frame % 7) as f64 * 0.2 };
+            let clip = clip_for(ACT_WALKING, 0.0, fv, 0.0, 1.0);
+            assert_eq!(clip.mv, Move::Run);
+            let t = clock.step(&clip, ACT_WALKING, 1.0 / 60.0, len);
+            let d = (t - last).rem_euclid(len);
+            if frame > 0 {
+                assert!(d > 0.0 && d < 0.03, "frame {frame}: the stride moved {d} s (clip time) in one frame");
+                played += d;
+            }
+            last = t;
+        }
+        let rate = played / 30.0;
+        assert!((1.1..1.3).contains(&rate), "the run plays at about its rate: {rate}");
+    }
+
+    #[test]
+    fn a_gait_change_keeps_the_stride_phase() {
+        let mut clock = ClipClock::default();
+        let walk = clip_for(ACT_WALKING, 0.0, 19.0, 0.0, 1.0);
+        let run = clip_for(ACT_WALKING, 0.0, 21.0, 0.0, 1.0);
+        assert_eq!((walk.mv, run.mv), (Move::WalkFast, Move::Run));
+        clock.step(&walk, ACT_WALKING, 0.0, 0.8);
+        clock.step(&walk, ACT_WALKING, 0.4 / walk.speed, 0.8);
+        // Half way through the walk cycle: half way through the run cycle.
+        let t = clock.step(&run, ACT_WALKING, 0.016, 0.4);
+        assert!((t - 0.2).abs() < 1e-3, "{t}");
+        // A jump still starts its own clip from the top.
+        let jump = clip_for(ACT_JUMP, 0.0, 21.0, 10.0, 1.0);
+        assert_eq!(clock.step(&jump, ACT_JUMP, 0.016, 0.6), 0.0);
     }
 
     #[test]

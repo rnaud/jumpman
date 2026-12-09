@@ -24,6 +24,11 @@ pub fn texture_path(name: &str) -> Option<&'static str> {
         "tiles" => "extracted/textures/sky/rr_textures.03000.rgba16.png",
         "whiteBrick" => "extracted/textures/sky/rr_textures.01000.rgba16.png",
         "rainbow" => "extracted/textures/sky/rr_textures.05800.rgba16.png",
+        "water" => "extracted/textures/water/jrb_textures.03800.rgba16.png",
+        "sand" => "extracted/textures/water/jrb_textures.02800.rgba16.png",
+        "cloud" => "extracted/textures/sky/rr_textures.07000.rgba16.png",
+        "stoneBrick" => "extracted/textures/grass/wf_textures.08800.rgba16.png",
+        "flowers" => "extracted/textures/grass/wf_textures.02000.rgba16.png",
         _ => return None,
     })
 }
@@ -70,6 +75,10 @@ fn fallback(name: &str, tint: Color) -> Color {
         "gold" => [1.0, 0.85, 0.3],
         "checker" => [0.85, 0.7, 0.95],
         "rainbow" => [1.0, 0.55, 0.75],
+        "water" => [0.2, 0.45, 0.85],
+        "sand" => [0.86, 0.74, 0.52],
+        "stoneBrick" => [0.55, 0.53, 0.5],
+        "flowers" => [0.5, 0.7, 0.3],
         _ => [0.95, 0.95, 1.0],
     };
     let t = tint.to_srgba();

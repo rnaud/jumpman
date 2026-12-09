@@ -720,8 +720,8 @@ pub fn pose_stage(
                     (smash::Move::Wait, smash::Play::Loop)
                 };
                 let clip = smash::SmashClip { mv, play, speed: 1.0, stage: 0, tilt: 0.0 };
-                let played = clock.step(&clip, mv as u32, dt);
                 let name = data.resolve(mv);
+                let played = clock.step(&clip, mv as u32, dt, data.seconds(name));
                 let sample = smash::sample_time(&clip, data.seconds(name), played);
                 if let Ok(mut rig) = anim_rigs.get_mut(*body) {
                     if let Some(i) = rig.names.iter().position(|n| n == name) {

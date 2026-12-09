@@ -10,12 +10,16 @@
 //! Mario's own SM64 run is carried that much further each tick, and the generator widens gaps and stretches obstacle
 //! runs by the same factor, so a jump that clears a gap at the start clears the gaps placed at any later speed. Coins in
 //! a row build a multiplier (`runner_meta::CoinChain`) that a knock resets; three saved missions at a time; the arcade
-//! HUD, an intro card and a results card (`arcade_hud`); the SM64 skybox of each themed section (`run_world`).
+//! HUD, an intro card and a results card (`arcade_hud`); the SM64 skybox of each themed section (`run_world`); the set
+//! dressing streaming past the track, the ground far below, wind streaks, motes and dust (`runner_scenery`), with a
+//! chase camera that widens its view with the speed, banks into sidesteps and sways with the stride.
 //!
 //! Test hooks: `JUMPMAN_RUN_SEED=<n>` (a random track), `JUMPMAN_RUN_AUTO=1` (an autopilot runs: screenshots, soak),
-//! `JUMPMAN_RUN_DIE=<secs>` (the autopilot stops jumping after that long, so the run ends on the results card).
+//! `JUMPMAN_RUN_DIE=<secs>` (the autopilot stops jumping after that long, so the run ends on the results card),
+//! `JUMPMAN_RUN_GOD=1` (a fall puts Mario back on the track ahead: screenshots of every section).
 use super::arcade_hud::{ArcadeHud, CardButton, Goal, HelpRow, Icon, Intro, Meter, ResultRow, Results, Stat, Track};
 use super::run_world::{RunWorld, THEME_FOG};
+use super::runner_scenery::{speed_fov, Paint, RunFx, Scenery};
 use super::runner_meta::{run_score, CoinChain, MissionBook, RunProgress};
 use crate::shell::theme::{ButtonKind, CREAM, GOLD, GOLD_HI, RED_HI};
 use super::crowd::{init_clips, spawn_body, CrowdLook, CrowdMario};
@@ -195,9 +199,21 @@ pub struct EndlessRunnerExperiment {
     /// `JUMPMAN_RUN_AUTO` / `_DIE`: the autopilot, and when it stops jumping.
     auto: bool,
     auto_die: Option<f64>,
+    /// `JUMPMAN_RUN_GOD`: a fall puts Mario back on the track ahead instead of ending the run.
+    god: bool,
     auto_hold: u32,
     /// Seconds spent on the intro card (the autopilot starts the run after a beat).
     intro_t: f64,
+    /// Set dressing per segment (`runner_scenery`) and the camera-side layer (ground, wind, motes).
+    scenery: Scenery,
+    fx: Option<RunFx>,
+    /// Mario was airborne last tick (a landing kicks up dust), and ticks since the last running footfall puff.
+    was_air: bool,
+    stride: u32,
+    /// The chase camera's eased field of view, bank (radians) and Mario's last rendered z (for the bank).
+    fov: f64,
+    roll: f64,
+    last_z: f64,
 }
 
 /// One recorded tick: x, y, z, yaw, action, arg, state, timer, speed, vy.
@@ -223,6 +239,11 @@ fn look(theme: usize, kind: BlockKind) -> (&'static str, &'static str) {
         (_, BlockKind::Hurdle) => ("whiteBrick", "whiteBrick"),
         (_, BlockKind::Pillar) => ("gold", "gold"),
     }
+}
+
+/// The intro card's goal line, about the character the player picked.
+pub fn intro_goal(hero: &str) -> String {
+    format!("{hero} never stops running and keeps getting faster. Jump the gaps, dodge the pillars, chain coins. One fall ends it.")
 }
 
 fn hex(c: u32) -> Color {
@@ -281,8 +302,16 @@ impl EndlessRunnerExperiment {
             world: None,
             auto: std::env::var_os("JUMPMAN_RUN_AUTO").is_some(),
             auto_die: std::env::var("JUMPMAN_RUN_DIE").ok().and_then(|s| s.parse().ok()),
+            god: std::env::var_os("JUMPMAN_RUN_GOD").is_some(),
             auto_hold: 0,
             intro_t: 0.0,
+            scenery: Scenery::default(),
+            fx: None,
+            was_air: false,
+            stride: 0,
+            fov: 60.0,
+            roll: 0.0,
+            last_z: 0.0,
         }
     }
 
@@ -377,6 +406,7 @@ impl EndlessRunnerExperiment {
             built.hazards.push((h.clone(), e, 0.0));
         }
         self.decorate(host, &mut built);
+        self.scenery.spawn_segment(host, &segment, self.seed, &mut built.entities);
         // A catch floor far below keeps Mario's floor query valid while he falls.
         let y = lowest - 3500.0;
         let mut catch = vec![];
@@ -397,6 +427,9 @@ impl EndlessRunnerExperiment {
         for id in &built.surfaces {
             self.pillar_faces.remove(id);
         }
+        // The segment's spinning cubes go with it (turning a despawned cube used to end the app in the sky section).
+        let gone: HashSet<Entity> = built.entities.iter().copied().collect();
+        self.spinners.retain(|s| !gone.contains(&s.0));
         for e in built.entities.iter().chain(built.coins.iter().filter(|c| !c.taken).map(|c| &c.entity)).chain(built.hazards.iter().map(|h| &h.1)) {
             host.commands.entity(*e).despawn();
         }
@@ -439,7 +472,7 @@ impl EndlessRunnerExperiment {
                     let cy = segment.exit_top - 1800.0 + height / 2.0;
                     built.entities.push(host.spawn((Mesh3d(tower), MeshMaterial3d(wall), Transform::from_translation(to_bevy([x, cy, z])))));
                     let roof = host.meshes.add(Cone::new(340.0 * crate::render::SCALE, 460.0 * crate::render::SCALE));
-                    let red = host.lit(Color::srgb(0.75, 0.22, 0.17));
+                    let red = self.scenery.paint(host, Paint::Flat(0xbf382b));
                     built.entities.push(host.spawn((Mesh3d(roof), MeshMaterial3d(red), Transform::from_translation(to_bevy([x, cy + height / 2.0 + 230.0, z])))));
                 }
                 _ => {
@@ -499,7 +532,7 @@ impl EndlessRunnerExperiment {
                     built.entities.push(host.spawn((Mesh3d(pyramid), MeshMaterial3d(sand), Transform::from_translation(to_bevy([x, base + h / 2.0, z])).with_rotation(Quat::from_rotation_y(random() as f32)))));
                 }
                 _ => {
-                    let cloud = host.materials.add(StandardMaterial { base_color: Color::srgb(1.0, 0.97, 1.0), emissive: LinearRgba::rgb(0.35, 0.33, 0.4), perceptual_roughness: 1.0, ..default() });
+                    let cloud = self.scenery.paint(host, Paint::Cloud);
                     let puff = host.meshes.add(Sphere::new(1.0).mesh().ico(2).unwrap());
                     let y = segment.exit_top - 1500.0 - random() * 1200.0;
                     for _ in 0..5 {
@@ -658,7 +691,7 @@ impl EndlessRunnerExperiment {
         Intro {
             kicker: "ENDLESS RUN".into(),
             title: "ENDLESS RUN".into(),
-            goal: "Mario never stops running and keeps getting faster. Jump the gaps, dodge the pillars, chain coins. One fall ends it.".into(),
+            goal: intro_goal(host.character.hero_name()),
             rows: vec![
                 HelpRow::new(&k("A / D", "STICK", "STICK"), 0x3a4a8a, "STEER", "Pick your lane: around pillars, onto the narrow bridges."),
                 HelpRow::new(&k("SPACE", "A", "A"), 0xd23a2a, "JUMP", "Hold it for a higher, longer jump. Jump at the edge of a gap."),
@@ -915,6 +948,7 @@ impl Experiment for EndlessRunnerExperiment {
         let (c, start, end) = THEME_FOG[0];
         host.cam.fog = Some((Color::srgb(c[0], c[1], c[2]), start, end));
         self.world = Some(RunWorld::spawn(host));
+        self.fx = Some(RunFx::spawn(host));
         if let Some(meta) = init_clips(host) {
             let spawn = host.sim.course.spawn.clone();
             let mut ghost = CrowdMario::new(host.course_world(), spawn, Some(meta.as_slice()));
@@ -935,6 +969,7 @@ impl Experiment for EndlessRunnerExperiment {
         host.cam.fog = None;
         self.ghost = None;
         self.world = None;
+        self.fx = None;
         host.hud.clear();
     }
 
@@ -1023,11 +1058,35 @@ impl Experiment for EndlessRunnerExperiment {
             self.glance_off_pillars(host);
             self.step_hazards(host);
         }
+        // Dust: a puff on every landing, a little kicked up by the running feet.
+        let (air, feet, fv) = (host.sim.mario.action & ACT_FLAG_AIR != 0, host.sim.mario.pos, host.sim.mario.forward_vel);
+        if self.state == RunState::Running && !air {
+            if self.was_air {
+                host.particles.dust(feet, 10);
+            }
+            self.stride += 1;
+            if self.stride >= 9 && fv > 20.0 {
+                self.stride = 0;
+                host.particles.dust([feet[0] - 40.0, feet[1] + 4.0, feet[2]], 1);
+            }
+        }
+        self.was_air = air;
         let m = &host.sim.mario;
         if m.action & ACT_FLAG_AIR == 0 && m.floor.is_some() && m.floor_height >= self.last_top - 2500.0 {
             self.last_top = m.floor_height;
         }
         if m.pos[1] < self.last_top - FALL_OUT {
+            if self.god {
+                // Test hook: back onto the next floor ahead instead of ending the run (screenshots of every section).
+                let x = m.pos[0];
+                let next = self.built.values().flat_map(|b| b.segment.blocks.iter()).filter(|b| matches!(b.kind, BlockKind::Floor | BlockKind::Bridge) && b.x1 > x + 300.0).min_by(|a, b| a.x0.total_cmp(&b.x0)).cloned();
+                if let Some(b) = next {
+                    let at = [b.x0.max(x) + 100.0, b.top, b.z];
+                    self.last_top = b.top;
+                    host.place_mario(at, Some(0x4000 as f64));
+                    return;
+                }
+            }
             self.game_over(host);
             return;
         }
@@ -1046,6 +1105,7 @@ impl Experiment for EndlessRunnerExperiment {
                     coin.taken = true;
                     host.commands.entity(coin.entity).despawn();
                     host.fx("coin", coin.pos);
+                    host.particles.sparks(coin.pos, 9);
                     taken += 1;
                 }
             }
@@ -1077,11 +1137,11 @@ impl Experiment for EndlessRunnerExperiment {
         }
         self.t += dt;
         let render = DVec3::from(host.render_pos());
-        // A low chase camera that leans into the run and lags a little on height.
-        let desired = DVec3::new(render.x - 980.0, render.y + 430.0, render.z * 0.55);
+        // A low chase camera, a little behind, that leans into the run and lags a little on height.
+        let desired = DVec3::new(render.x - 900.0, render.y + 380.0, render.z * 0.55);
         if self.cam_pos == DVec3::ZERO || (self.state != RunState::Over && self.cam_pos.distance(desired) > 3000.0) {
             self.cam_pos = desired;
-            self.cam_look = DVec3::new(render.x + 700.0, render.y + 80.0, render.z * 0.8);
+            self.cam_look = DVec3::new(render.x + 760.0, render.y + 110.0, render.z * 0.8);
         }
         let k = 1.0 - (-dt * 6.0).exp();
         if self.state == RunState::Over {
@@ -1095,9 +1155,20 @@ impl Experiment for EndlessRunnerExperiment {
             self.cam_pos.x = desired.x;
             self.cam_pos.y += (desired.y - self.cam_pos.y) * k * 0.6;
             self.cam_pos.z += (desired.z - self.cam_pos.z) * k;
-            self.cam_look = self.cam_look.lerp(DVec3::new(render.x + 700.0, render.y + 80.0, render.z * 0.8), k);
+            self.cam_look = self.cam_look.lerp(DVec3::new(render.x + 760.0, render.y + 110.0, render.z * 0.8), k);
         }
-        host.cam.pose = Some(CamPose { eye: self.cam_pos, look: self.cam_look, up: DVec3::Y, fov: 62.0, near: 5.0, far: 80000.0 });
+        // The view widens as the run speeds up, banks a touch into a sidestep, and sways with the stride.
+        let running = self.state == RunState::Running && !self.intro;
+        let speed = if running { speed_at(self.distance) } else { 1.0 };
+        self.fov += (speed_fov(speed) - self.fov) * (1.0 - (-dt * 2.0).exp());
+        let lateral = if dt > 0.0 { (render.z - self.last_z) / dt } else { 0.0 };
+        self.last_z = render.z;
+        let bank = if running { (lateral / 1200.0).clamp(-1.0, 1.0) * 0.045 } else { 0.0 };
+        self.roll += (bank - self.roll) * (1.0 - (-dt * 4.0).exp());
+        let on_ground = host.sim.mario.action & ACT_FLAG_AIR == 0;
+        let sway = if running && on_ground { DVec3::new(0.0, (self.t * 9.0).sin().abs() * 7.0, (self.t * 2.3).sin() * 10.0) } else { DVec3::ZERO };
+        let up = DVec3::new(0.0, 1.0, self.roll).normalize();
+        host.cam.pose = Some(CamPose { eye: self.cam_pos + sway, look: self.cam_look, up, fov: self.fov, near: 5.0, far: 80000.0 });
         let t = self.theme.max(0) as usize;
         let target = SKY[t];
         let f = (dt * 0.8).min(1.0) as f32;
@@ -1112,6 +1183,18 @@ impl Experiment for EndlessRunnerExperiment {
         let eye = self.cam_pos;
         if let Some(world) = self.world.as_mut() {
             world.update(host, eye, t, dt);
+        }
+        if let Some(fx) = self.fx.as_mut() {
+            let near = render.x - 200.0..render.x + 3200.0;
+            let coins: Vec<[f64; 3]> = self.built.values().flat_map(|b| b.coins.iter()).filter(|c| !c.taken && near.contains(&c.pos[0])).map(|c| c.pos).collect();
+            fx.update(host, eye, t, self.last_top, speed, running, dt, &coins);
+        }
+        // The coins pulse.
+        if let Some(h) = self.coin_mat.clone() {
+            if let Some(mut m) = host.materials.get_mut(&h) {
+                let k = 1.0 + 0.7 * (self.t as f32 * 5.0).sin();
+                m.emissive = LinearRgba::rgb(0.5 * k, 0.33 * k, 0.02 * k);
+            }
         }
         if let Some((c, _, _)) = host.cam.fog.as_mut() {
             let target = THEME_FOG[t].0;
@@ -1129,7 +1212,9 @@ impl Experiment for EndlessRunnerExperiment {
         let ahead = render.x - 1500.0..render.x + AHEAD;
         for built in self.built.values() {
             for coin in built.coins.iter().filter(|c| !c.taken && ahead.contains(&c.pos[0])) {
-                host.commands.entity(coin.entity).insert(Transform::from_translation(to_bevy(coin.pos)).with_rotation(spin));
+                // A coin Mario has passed is gone for good: hidden, so the chase camera never flies through it.
+                let missed = coin.pos[0] < render.x - 150.0;
+                host.commands.entity(coin.entity).insert((Transform::from_translation(to_bevy(coin.pos)).with_rotation(spin), if missed { Visibility::Hidden } else { Visibility::Inherited }));
             }
         }
         self.publish(host);
@@ -1145,6 +1230,16 @@ impl Experiment for EndlessRunnerExperiment {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_intro_names_the_chosen_hero() {
+        use crate::characters::{smash::Fighter, Character};
+        assert!(intro_goal(Character::Smash(Fighter::Luigi).hero_name()).starts_with("Luigi never stops running"));
+        assert_eq!(Character::Mario.hero_name(), "Mario");
+        assert_eq!(Character::Smash(Fighter::Mario).hero_name(), "Mario");
+        assert_eq!(Character::YoungLink.hero_name(), "Link");
+        assert_eq!(Character::Smash(Fighter::Purin).hero_name(), "Jigglypuff");
+    }
 
     #[test]
     fn daily_seed_is_the_calendar_date() {
