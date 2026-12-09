@@ -79,6 +79,23 @@ pub fn icon(id: ExperimentId) -> Fb {
             f.rect(IRect::new(22, 20, 5, 5), dark);
             f.disc(30.0, 8.0, 3.0, gold);
         }
+        Cannon => {
+            // A cannon on a lawn lobbing a shot over to a little block fort with a Goomba on top.
+            f.rect(IRect::new(0, 24, 48, 6), rgb(0x3e8a3a));
+            for i in 0..7 {
+                let t = i as f32 / 6.0;
+                f.disc(12.0 + t * 22.0, 14.0 - t * 18.0 + t * t * 16.0, 1.0, white);
+            }
+            f.poly(&[(4.0, 22.0), (8.0, 18.0), (14.0, 13.0), (16.0, 16.0), (8.0, 23.0)], rgb(0x384058));
+            f.disc(7.0, 23.0, 3.0, dark);
+            f.rect(IRect::new(32, 16, 3, 8), rgb(0xb07a40));
+            f.rect(IRect::new(41, 16, 3, 8), rgb(0xb07a40));
+            f.rect(IRect::new(31, 13, 14, 3), rgb(0xb07a40));
+            f.rect(IRect::new(36, 19, 4, 5), rgb(0xa8a8b0));
+            f.disc(38.0, 10.0, 3.0, rgb(0x8a5a2b));
+            f.rect(IRect::new(36, 7, 4, 2), white);
+            f.disc(40.0, 4.0, 2.0, gold);
+        }
         Kart => {
             f.poly(&[(0.0, 30.0), (14.0, 12.0), (34.0, 12.0), (48.0, 30.0)], rgb(0x4a4a58));
             for i in 0..4 {

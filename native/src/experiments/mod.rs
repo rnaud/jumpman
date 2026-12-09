@@ -27,6 +27,8 @@ pub mod brawl_core;
 pub mod brawl_fx;
 pub mod brawl_hero;
 pub mod brawl_view;
+pub mod cannon;
+pub mod cannon_core;
 pub mod clip;
 pub mod courier;
 pub mod courier_core;
@@ -180,15 +182,18 @@ pub enum ExperimentId {
     Brawl,
     Party,
     Courier,
+    Cannon,
 }
 
 /// Every mode: the menu modes in menu order (the GAMES by the fun audits' ranking, then the EXPERIMENTS), then the
 /// modes the audits (`MINIGAMES_FUN*.md`) cut from the menus. Hidden modes still parse, run from their
 /// `JUMPMAN_EXPERIMENT=<key>` hook and keep their tests; only [`MENU_IDS`] reaches a player. See [`ExperimentId::listed`].
-pub const EXPERIMENT_IDS: [ExperimentId; 18] = [
+pub const EXPERIMENT_IDS: [ExperimentId; 19] = [
     // Games
     ExperimentId::Brawl,
     ExperimentId::Swarm,
+    // Phone-first: one finger, one screen.
+    ExperimentId::Cannon,
     ExperimentId::Gate,
     ExperimentId::Deck,
     ExperimentId::LastStar,
@@ -212,7 +217,7 @@ pub const EXPERIMENT_IDS: [ExperimentId; 18] = [
 ];
 
 /// How many of [`EXPERIMENT_IDS`] (the leading ones) the menus list.
-pub const MENU_LEN: usize = 10;
+pub const MENU_LEN: usize = 11;
 
 /// The modes a player can pick, in menu order: [`EXPERIMENT_IDS`] without the hidden ones.
 pub const MENU_IDS: [ExperimentId; MENU_LEN] = {
@@ -254,6 +259,7 @@ impl ExperimentId {
             Self::Brawl => "brawl",
             Self::Party => "party",
             Self::Courier => "courier",
+            Self::Cannon => "cannon",
         }
     }
     /// The playable characters this mode can draw and drive. A mode that is Mario-only (the kart, the Halls) toasts and
@@ -288,11 +294,12 @@ impl ExperimentId {
             Self::Brawl => "Gem Clash",
             Self::Party => "Sunstone Shindig",
             Self::Courier => "Kart Courier",
+            Self::Cannon => "Cannon Shot",
         }
     }
     pub fn category(self) -> Category {
         match self {
-            Self::Brawl | Self::Relic | Self::LastStar | Self::Kart | Self::Swarm | Self::Deck | Self::Halls | Self::Gate | Self::Party | Self::Race | Self::Runner | Self::Courier => Category::Game,
+            Self::Brawl | Self::Relic | Self::LastStar | Self::Kart | Self::Swarm | Self::Deck | Self::Halls | Self::Gate | Self::Party | Self::Race | Self::Runner | Self::Courier | Self::Cannon => Category::Game,
             Self::God | Self::Diorama | Self::Dimensions | Self::Shrink | Self::Planet | Self::Hundred => Category::Experiment,
         }
     }
@@ -334,6 +341,7 @@ pub fn create(id: ExperimentId, world_name: &str) -> Option<Box<dyn Experiment>>
         ExperimentId::Brawl => Box::new(brawl::GemClashExperiment::new()),
         ExperimentId::Party => Box::new(party::app::PartyExperiment::new()),
         ExperimentId::Courier => Box::new(courier::KartCourierExperiment::new()),
+        ExperimentId::Cannon => Box::new(cannon::CannonShotExperiment::new()),
         ExperimentId::Race => Box::new(race::SummitRaceExperiment::new()),
         ExperimentId::Runner => Box::new(runner::EndlessRunnerExperiment::new(std::env::var("JUMPMAN_RUN_SEED").ok().and_then(|s| s.parse().ok()))),
         _ => return None,
@@ -833,7 +841,7 @@ pub struct ExperimentsPlugin;
 impl Plugin for ExperimentsPlugin {
     fn build(&self, app: &mut App) {
         let start = std::env::var("JUMPMAN_EXPERIMENT").ok().and_then(|s| ExperimentId::parse(&s));
-        app.add_plugins((crowd::CrowdPlugin, clip::ClipPlugin, swarm_view::SwarmViewPlugin, lss_view::LssViewPlugin, relic_view::RelicViewPlugin, gate_view::GateViewPlugin, deck::DeckPlugin, deck_ui::DeckUiPlugin, halls_view::HallsViewPlugin, brawl_view::BrawlViewPlugin, party::PartyPlugin, kart_race_view::KartRaceUiPlugin, kart_split::KartSplitPlugin, kart_audio::KartAudioPlugin, courier_view::CourierViewPlugin)).add_plugins(arcade_hud::ArcadeHudPlugin).init_resource::<CameraOverride>()
+        app.add_plugins((crowd::CrowdPlugin, clip::ClipPlugin, swarm_view::SwarmViewPlugin, lss_view::LssViewPlugin, relic_view::RelicViewPlugin, gate_view::GateViewPlugin, deck::DeckPlugin, deck_ui::DeckUiPlugin, halls_view::HallsViewPlugin, brawl_view::BrawlViewPlugin, party::PartyPlugin, kart_race_view::KartRaceUiPlugin, kart_split::KartSplitPlugin, kart_audio::KartAudioPlugin, courier_view::CourierViewPlugin)).add_plugins(arcade_hud::ArcadeHudPlugin).add_plugins(cannon::CannonPlugin).init_resource::<CameraOverride>()
             .init_resource::<StepControl>()
             .init_resource::<crate::render::drape::DrapeGround>()
             .init_resource::<GatedCharacter>()
@@ -1415,7 +1423,7 @@ mod fresh_start_tests {
         let games: Vec<_> = ExperimentId::in_category(Category::Game).collect();
         // The fun audits' ranking (MINIGAMES_FUN.md, MINIGAMES_FUN_2.md).
         // Gem Clash and Star Swarm head the list; the rest follow the ranking written up in MINIGAMES_FUN_2.md ("Menu order").
-        assert_eq!(games, vec![X::Brawl, X::Swarm, X::Gate, X::Deck, X::LastStar, X::Race, X::Runner, X::Party, X::Relic, X::Courier]);
+        assert_eq!(games, vec![X::Brawl, X::Swarm, X::Cannon, X::Gate, X::Deck, X::LastStar, X::Race, X::Runner, X::Party, X::Relic, X::Courier]);
         // The Lab modes left the menus: Mario vs. God, Across Dimensions, A Hundred Marios and Shrink Ray now play as
         // Sunstone Shindig mini-games, so the EXPERIMENTS list is empty.
         let lab: Vec<_> = ExperimentId::in_category(Category::Experiment).collect();

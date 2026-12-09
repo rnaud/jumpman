@@ -283,14 +283,16 @@ pub enum ExperimentId {
     Brawl,
     Party,
     Courier,
+    Cannon,
 }
 
 impl ExperimentId {
     /// Every mode in `experiments::EXPERIMENT_IDS` order (it mirrors that list): the menu modes (games, then
     /// experiments), then the ones cut from the menus. Menus use [`ExperimentId::for_tab`], which skips the cut ones.
-    pub const ALL: [ExperimentId; 18] = [
+    pub const ALL: [ExperimentId; 19] = [
         ExperimentId::Brawl,
         ExperimentId::Swarm,
+        ExperimentId::Cannon,
         ExperimentId::Gate,
         ExperimentId::Deck,
         ExperimentId::LastStar,
@@ -330,6 +332,7 @@ impl ExperimentId {
             ExperimentId::Brawl => "brawl",
             ExperimentId::Party => "party",
             ExperimentId::Courier => "courier",
+            ExperimentId::Cannon => "cannon",
         }
     }
 
@@ -353,6 +356,7 @@ impl ExperimentId {
             ExperimentId::Brawl => "Gem Clash",
             ExperimentId::Party => "Sunstone Shindig",
             ExperimentId::Courier => "Kart Courier",
+            ExperimentId::Cannon => "Cannon Shot",
         }
     }
 
@@ -375,6 +379,7 @@ impl ExperimentId {
             ExperimentId::Brawl => "Arena brawler: grab anything, snatch the three gems, go giant and be last one standing. Versus bots or the Gauntlet.",
             ExperimentId::Party => "A four-player board party on Bob-omb Battlefield: roll, race to the Keeper for Sunstones, and win physics mini-games on its real spots.",
             ExperimentId::Courier => "Drive a kart taxi across Bob-omb Battlefield or the castle grounds: pick up passengers, beat their timers, jump the hills for style and chain deliveries before the shift clock runs out.",
+            ExperimentId::Cannon => "One finger: drag back and fire yourself from a cannon at little forts of wood, stone and ice. Knock out every Goomba and Bob-omb with a few shots and earn up to three stars on twelve forts.",
             ExperimentId::Halls => "A metroidvania in Mario's moves: find wall kicks, ground pound and the power caps, open the gates, free the Heart.",
         }
     }
@@ -400,6 +405,7 @@ impl ExperimentId {
             ExperimentId::Brawl => "Arena brawler: grab gems and go giant",
             ExperimentId::Party => "Board party and mini-games on Bob-omb Battlefield",
             ExperimentId::Courier => "Kart taxi: deliver passengers against the clock",
+            ExperimentId::Cannon => "Drag, aim, fire: topple the forts",
         }
     }
 
@@ -1615,7 +1621,7 @@ mod tests {
     fn games_and_experiments_tabs_split_the_modes() {
         let games = ExperimentId::for_tab(Tab::Games);
         let lab = ExperimentId::for_tab(Tab::Experiments);
-        assert_eq!(&games[..3], &[ExperimentId::Brawl, ExperimentId::Swarm, ExperimentId::Gate]);
+        assert_eq!(&games[..4], &[ExperimentId::Brawl, ExperimentId::Swarm, ExperimentId::Cannon, ExperimentId::Gate]);
         for strong in [ExperimentId::Swarm, ExperimentId::Deck, ExperimentId::Relic, ExperimentId::Gate] {
             assert!(games.contains(&strong), "{strong:?} is a game");
         }
