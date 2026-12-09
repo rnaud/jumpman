@@ -27,7 +27,9 @@ impl Plugin for TouchPlugin {
             .add_systems(Startup, spawn_ui)
             .add_systems(PreUpdate, drive_touch.after(read_input))
             .add_systems(PreUpdate, log_raw_touches.run_if(touch_log_on))
-            .add_systems(Update, (update_ui, update_mode_ui, update_button_labels));
+            .add_systems(Update, (update_ui, update_mode_ui, update_button_labels))
+            // Endless Run's one-finger swipes (they take the overlay's place while that mode is up on a touch screen).
+            .add_plugins(crate::experiments::runner_touch::RunnerTouchPlugin);
     }
 }
 

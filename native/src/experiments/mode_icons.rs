@@ -171,10 +171,35 @@ pub fn image(id: ExperimentId) -> Image {
     img
 }
 
+impl ExperimentId {
+    /// The mode plays well with one finger on a phone: the menus give it a ONE FINGER badge (on every platform, so the
+    /// list reads the same everywhere). Taps and swipes only, no stick or button combos.
+    pub fn one_finger(self) -> bool {
+        use ExperimentId::*;
+        // Cannon Shot (`Cannon`) and Wing Cap Glide (`Glide`) join this list when they merge.
+        matches!(self, Deck | Swarm | Gate | Runner)
+    }
+}
+
+/// The ONE FINGER badge's pictogram, 6x9: a hand pointing up ('#' fill, '.' clear).
+pub const ONE_FINGER_GLYPH: [&str; 9] = [".##...", ".##...", ".##...", ".#####", "######", "######", "######", ".####.", ".####."];
+
+/// The ONE FINGER badge's colour (mint, apart from every tile hue and the MARIO ONLY blue).
+pub const ONE_FINGER_COLOR: u32 = 0x8af0b0;
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::experiments::EXPERIMENT_IDS;
+
+    #[test]
+    fn the_one_finger_modes_are_the_tap_and_swipe_games() {
+        let badged: Vec<ExperimentId> = EXPERIMENT_IDS.iter().copied().filter(|id| id.one_finger()).collect();
+        assert_eq!(badged, vec![ExperimentId::Swarm, ExperimentId::Gate, ExperimentId::Deck, ExperimentId::Runner]);
+        assert!(badged.iter().all(|id| id.listed()), "every badged mode is in the menus");
+        assert!(!ExperimentId::Brawl.one_finger() && !ExperimentId::Kart.one_finger(), "stick-and-button modes get no badge");
+        assert!(ONE_FINGER_GLYPH.iter().all(|r| r.len() == 6));
+    }
 
     #[test]
     fn every_mode_has_a_well_formed_glyph() {

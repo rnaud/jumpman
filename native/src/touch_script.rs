@@ -6,6 +6,8 @@
 //! Entries are `seconds:what` (sim seconds: 30 sim ticks each, counted from the start of the course; the same clock as `JUMPMAN_LINK_DEMO` ticks / 30). `tap=NAME[:hold seconds]` (default 0.12 s) presses and releases a control: `a b z l` (the round
 //! buttons), `c1 c2 c3 c4` (C-left / down / right / up), `items`, `pause`, or a raw `XxY` point in logical px.
 //! `stick=up|down|left|right|upleft|upright|none` puts a finger on the pad and keeps it there (`none` lifts it).
+//! `swipe=left|right|up|down` flicks a finger 60 px from the middle of the screen and lifts it 0.1 s later (Endless Run's
+//! one-finger controls, `experiments::runner_touch`).
 use crate::bindings::Action;
 use crate::safe_area::SafeArea;
 use crate::touch::{layout, pause_rect, Control};
@@ -18,7 +20,9 @@ use bevy::window::PrimaryWindow;
 pub enum What {
     Tap(String, f32),
     Stick(Option<Vec2>),
-    /// A keyboard press (`key=v` cycles the character, `key=tab` opens Link's item screen, `key=esc`).
+    /// A one-finger flick from the middle of the screen (screen direction, y down).
+    Swipe(Vec2),
+    /// A keyboard press (`key=v` cycles the character, `key=tab` opens Link's item screen, `key=esc`, `key=x` the in-game GAMES list, `key=space`).
     Key(KeyCode),
 }
 
@@ -35,6 +39,16 @@ pub fn parse(script: &str) -> Vec<(f32, What)> {
                 "v" => KeyCode::KeyV,
                 "tab" => KeyCode::Tab,
                 "esc" => KeyCode::Escape,
+                "x" => KeyCode::KeyX,
+                "space" => KeyCode::Space,
+                _ => continue,
+            })
+        } else if let Some(dir) = rest.strip_prefix("swipe=") {
+            What::Swipe(match dir {
+                "left" => Vec2::new(-1.0, 0.0),
+                "right" => Vec2::new(1.0, 0.0),
+                "up" => Vec2::new(0.0, -1.0),
+                "down" => Vec2::new(0.0, 1.0),
                 _ => continue,
             })
         } else if let Some(dir) = rest.strip_prefix("stick=") {
@@ -122,6 +136,12 @@ fn run(mut s: ResMut<Script>, sim: Res<crate::game::runner::GameSim>, windows: Q
                 s.held.push((now + hold, id, pos));
             }
             What::Key(k) => s.keys.push(k),
+            What::Swipe(d) => {
+                let from = size / 2.0;
+                out.write(ev(TouchPhase::Started, from, id));
+                out.write(ev(TouchPhase::Moved, from + d * 60.0, id));
+                s.held.push((now + 0.1, id, from + d * 60.0));
+            }
             What::Stick(dir) => {
                 let pad = layout(size, inset).into_iter().find(|(c, _)| *c == Control::Stick).map(|(_, r)| r.center()).unwrap_or_default();
                 if let Some(old) = s.stick.take() {

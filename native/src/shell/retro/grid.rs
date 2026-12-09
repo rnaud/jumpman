@@ -109,6 +109,27 @@ fn padlock(f: &mut Fb, x: i32, y: i32) {
     f.rect(IRect::new(x + 4, y + 6, 1, 3), rgb(0x20202c));
 }
 
+/// The ONE FINGER chip in a tile's top-left corner (`ExperimentId::one_finger`): a dark plate with a pointing hand.
+pub const FINGER_CHIP: (i32, i32) = (10, 13);
+
+fn finger_chip(f: &mut Fb, x: i32, y: i32) {
+    let ink = rgb(crate::experiments::mode_icons::ONE_FINGER_COLOR);
+    f.rect(IRect::new(x, y, FINGER_CHIP.0, FINGER_CHIP.1), rgb(0x06122a));
+    f.frame(IRect::new(x, y, FINGER_CHIP.0, FINGER_CHIP.1), mix(ink, rgb(0), 0.35));
+    for (gy, row) in crate::experiments::mode_icons::ONE_FINGER_GLYPH.iter().enumerate() {
+        for (gx, c) in row.bytes().enumerate() {
+            if c == b'#' {
+                f.px(x + 2 + gx as i32, y + 2 + gy as i32, ink);
+            }
+        }
+    }
+}
+
+/// The mode plays well with one finger (the shell's id, through the experiments module's list).
+pub fn one_finger(id: crate::shell::ExperimentId) -> bool {
+    id.theirs().is_some_and(|x| x.one_finger())
+}
+
 /// What an empty tab says: the Lab's toys became Sunstone Shindig mini-games.
 pub const EMPTY_LAB: &str = "ITS EXPERIMENTS NOW PLAY AS MINI-GAMES IN SUNSTONE SHINDIG.";
 
@@ -162,6 +183,9 @@ pub fn draw_grid(f: &mut Fb, menu: &Menu, ctx: &Ctx, hits: &mut Hits, anim: &Ani
         if !tile.enabled {
             padlock(f, r.x + r.w - 12, r.y + 3);
         }
+        if one_finger(tile.id) {
+            finger_chip(f, r.x + 3, r.y + 3);
+        }
         hits.0.push((r, Hit::Tile(i)));
     }
     // Scroll arrows when the tab has more rows than fit.
@@ -214,6 +238,23 @@ pub fn draw_grid(f: &mut Fb, menu: &Menu, ctx: &Ctx, hits: &mut Hits, anim: &Ani
         let name = clean(&sign_name(d.id));
         let ns = if Fb::text_width(&name, 2) <= text_w { 2 } else { 1 };
         f.text(tx, b.y + 6, &name, ns, GOLD);
+        // A note under PLAY (landscape) or over it (portrait): why it is locked, or that it takes Mario only.
+        let finger = one_finger(d.id);
+        let note = if let Some(why) = d.lock.filter(|_| !d.enabled) {
+            Some((why, rgb(0xffa090)))
+        } else if mario_only(d.id) {
+            Some((if finger { "MARIO ONLY - ONE FINGER" } else { "MARIO ONLY" }, rgb(0x9fe0ff)))
+        } else if finger {
+            Some(("ONE FINGER", rgb(crate::experiments::mode_icons::ONE_FINGER_COLOR)))
+        } else {
+            None
+        };
+        // On landscape canvases the note sits right of the tagline's lines: wrap the tagline short of it.
+        let note_x = note.map(|(s, _)| (b.x + b.w - 6 - Fb::text_width(s, 1)).max(tx));
+        let text_w = match note_x {
+            Some(nx) if !lay.portrait && nx - 6 - tx >= 12 * 6 => text_w.min(nx - 6 - tx),
+            _ => text_w,
+        };
         let max_chars = (text_w / 6).max(8) as usize;
         let typed: usize = ((t - anim.since).max(0.0) * 60.0) as usize;
         let tag: String = clean(d.id.tagline()).chars().take(typed).collect();
@@ -233,14 +274,11 @@ pub fn draw_grid(f: &mut Fb, menu: &Menu, ctx: &Ctx, hits: &mut Hits, anim: &Ani
             f.text_centered(play.x + play.w / 2, play.y + (play.h - 7) / 2, "LOCKED", 1, rgb(0xc0c0cc));
         }
         hits.0.push((play.inflate(2), Hit::Enter));
-        // A note under PLAY (landscape) or over it (portrait): why it is locked, or that it takes Mario only.
-        let note = if let Some(why) = d.lock.filter(|_| !d.enabled) { Some((why, rgb(0xffa090))) } else if mario_only(d.id) { Some(("MARIO ONLY", rgb(0x9fe0ff))) } else { None };
         if let Some((s, c)) = note {
             if lay.portrait {
                 f.text(tx.min(b.x + 6), play.y - 10, s, 1, c);
             } else {
-                let nx = (b.x + b.w - 6 - Fb::text_width(s, 1)).max(tx);
-                f.text(nx, play.y + play.h + 6, s, 1, c);
+                f.text(note_x.unwrap_or(tx), play.y + play.h + 6, s, 1, c);
             }
         }
     }
@@ -372,5 +410,22 @@ mod tests {
         assert!(hits.0.iter().any(|(_, x)| *x == Hit::Tile(kart)));
         let (_, hits) = draw(240, 520, Wing::Games, kart, &c);
         assert!(hits.0.iter().any(|(_, x)| *x == Hit::Enter));
+    }
+
+    /// The ONE FINGER modes wear the hand chip in their tile's top-left corner (and only they do), at a desktop canvas
+    /// and a landscape-phone one.
+    #[test]
+    fn one_finger_tiles_wear_the_hand_chip() {
+        let c = Ctx::from_registry(Character::Mario, [true; Character::COUNT], |_| true);
+        let ink = rgb(crate::experiments::mode_icons::ONE_FINGER_COLOR);
+        for (w, h) in [(320, 200), (520, 240)] {
+            let (f, hits) = draw(w, h, Wing::Games, 0, &c);
+            for (i, tile) in c.tiles[0].iter().enumerate() {
+                let r = hits.0.iter().find(|(_, x)| *x == Hit::Tile(i)).map(|(r, _)| *r).unwrap();
+                let chip = (0..FINGER_CHIP.1).any(|y| (0..FINGER_CHIP.0).any(|x| f.get(r.x + 3 + x, r.y + 3 + y) == ink));
+                assert_eq!(chip, one_finger(tile.id), "{w}x{h}: {:?}", tile.id);
+            }
+        }
+        assert!(c.tiles[0].iter().any(|t| one_finger(t.id)), "the GAMES tab lists badged modes");
     }
 }

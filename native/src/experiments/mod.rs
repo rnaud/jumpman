@@ -117,6 +117,7 @@ pub mod runner_meta;
 pub mod runner_scenery;
 pub mod run_world;
 pub mod runner;
+pub mod runner_touch;
 pub mod shrink;
 pub mod store;
 pub mod lss;

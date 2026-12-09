@@ -512,6 +512,9 @@ fn mode_card(g: &mut ChildSpawnerCommands, a: &UiAssets, m: &Metrics, e: Experim
                 t.spawn((Text::new("NOW PLAYING"), font(&a.display, 12.0), TextColor(GOLD)));
             } else if let Some(line) = mario_only_tag(e) {
                 t.spawn((Text::new(line), font(&a.display, 11.0), TextColor(hex(0x9fe0ff)), TextShadow { offset: Vec2::new(0.0, 1.5), color: NAVY }));
+            } else if e.theirs().is_some_and(|x| x.one_finger()) {
+                // Plays well with one finger on a phone (`ExperimentId::one_finger`).
+                t.spawn((Text::new("ONE FINGER"), font(&a.display, 11.0), TextColor(hex(crate::experiments::mode_icons::ONE_FINGER_COLOR)), TextShadow { offset: Vec2::new(0.0, 1.5), color: NAVY }));
             }
         });
         if top_pick {

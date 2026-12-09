@@ -554,6 +554,13 @@ pub fn rebuild_menu(open: Res<MenuOpen>, ui: Option<Res<UiAssets>>, root: Single
                     if let Some(icon) = icon {
                         b.spawn((ImageNode::new(icon), Node { position_type: PositionType::Absolute, left: Val::Px(8.0), width: Val::Px(28.0), height: Val::Px(28.0), ..default() }, bevy::ui::FocusPolicy::Pass));
                     }
+                    // ONE FINGER: the mode plays well with one finger on a phone (`ExperimentId::one_finger`).
+                    if id.one_finger() {
+                        let ink = super::mode_icons::ONE_FINGER_COLOR;
+                        let ink = Color::srgb_u8((ink >> 16) as u8, (ink >> 8) as u8, ink as u8);
+                        b.spawn((Node { position_type: PositionType::Absolute, right: Val::Px(8.0), padding: UiRect::axes(Val::Px(6.0), Val::Px(1.0)), border: UiRect::all(Val::Px(1.5)), ..default() }, BackgroundColor(Color::srgba(0.02, 0.07, 0.16, 0.85)), BorderColor::all(ink), crate::button_marker::BorderRadius::all(Val::Px(6.0)), bevy::ui::FocusPolicy::Pass))
+                            .with_child((Text::new("ONE FINGER"), TextFont { font_size: FontSize::Px(11.0), ..default() }, TextColor(ink)));
+                    }
                 });
             }
         });

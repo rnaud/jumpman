@@ -27,6 +27,7 @@ use super::dock::DockItem;
 use super::geometry::{add_box_collision, add_face};
 use super::textures::{textured, tiled_box, tiled_top};
 use super::runner_gen::*;
+use super::runner_touch::{self, SwipeDriver};
 use super::{store, CamPose, Experiment, ExperimentId, Host, StepOverride};
 use crate::render::to_bevy;
 use bevy::math::DVec3;
@@ -214,6 +215,8 @@ pub struct EndlessRunnerExperiment {
     fov: f64,
     roll: f64,
     last_z: f64,
+    /// The one-finger swipe controls on a touch screen (`runner_touch`): the lane and the A / Z presses still to send.
+    swipe: SwipeDriver,
 }
 
 /// One recorded tick: x, y, z, yaw, action, arg, state, timer, speed, vy.
@@ -241,9 +244,10 @@ fn look(theme: usize, kind: BlockKind) -> (&'static str, &'static str) {
     }
 }
 
-/// The intro card's goal line, about the character the player picked.
-pub fn intro_goal(hero: &str) -> String {
-    format!("{hero} never stops running and keeps getting faster. Jump the gaps, dodge the pillars, chain coins. One fall ends it.")
+/// The intro card's goal line, about the character the player picked; `swipes` = the one-finger touch controls are on.
+pub fn intro_goal(hero: &str, swipes: bool) -> String {
+    let how = if swipes { " One finger: swipe to change lane, tap to jump." } else { "" };
+    format!("{hero} never stops running and keeps getting faster. Jump the gaps, dodge the pillars, chain coins. One fall ends it.{how}")
 }
 
 fn hex(c: u32) -> Color {
@@ -312,6 +316,7 @@ impl EndlessRunnerExperiment {
             fov: 60.0,
             roll: 0.0,
             last_z: 0.0,
+            swipe: SwipeDriver::default(),
         }
     }
 
@@ -629,6 +634,7 @@ impl EndlessRunnerExperiment {
         self.clean_best = 0.0;
         self.run_done.clear();
         self.results = None;
+        self.swipe.reset();
         self.best_score = store::get_f64(&self.score_key()).unwrap_or(0.0) as u32;
         self.book = MissionBook::from_json(store::get(MISSION_KEY).as_ref());
         self.last_top = ORIGIN_TOP;
@@ -686,16 +692,18 @@ impl EndlessRunnerExperiment {
 
     fn intro_card(&self, host: &Host) -> Intro {
         let k = |keys: &'static str, touch: &'static str, pad: &'static str| host.prompt(keys, touch, pad).to_string();
+        // The touch text names the swipes (`runner_touch`): on a touch screen they replace the stick and the buttons.
+        let swipes = runner_touch::swipes_on() && !host.pad;
         let track = if self.mode == Mode::Daily { format!("TODAY'S TRACK {}", self.seed) } else { "RANDOM TRACK".to_string() };
         let best = if self.best > 0.0 { format!("BEST {} m  -  {track}", self.best) } else { track };
         Intro {
             kicker: "ENDLESS RUN".into(),
             title: "ENDLESS RUN".into(),
-            goal: intro_goal(host.character.hero_name()),
+            goal: intro_goal(host.character.hero_name(), swipes),
             rows: vec![
-                HelpRow::new(&k("A / D", "STICK", "STICK"), 0x3a4a8a, "STEER", "Pick your lane: around pillars, onto the narrow bridges."),
-                HelpRow::new(&k("SPACE", "A", "A"), 0xd23a2a, "JUMP", "Hold it for a higher, longer jump. Jump at the edge of a gap."),
-                HelpRow::new(&k("CTRL + SPACE", "Z + A", "Z + A"), 0x2f8a4a, "LONG JUMP", "A low, far leap: the safe way over the widest gaps."),
+                HelpRow::new(&k("A / D", if swipes { "SWIPE" } else { "STICK" }, "STICK"), 0x3a4a8a, if swipes { "CHANGE LANE" } else { "STEER" }, if swipes { "Swipe left or right: one lane over. Around pillars, onto the narrow bridges." } else { "Pick your lane: around pillars, onto the narrow bridges." }),
+                HelpRow::new(&k("SPACE", if swipes { "TAP" } else { "A" }, "A"), 0xd23a2a, "JUMP", if swipes { "Tap, or swipe up for a full jump. Keep the finger down after a tap to jump higher." } else { "Hold it for a higher, longer jump. Jump at the edge of a gap." }),
+                HelpRow::new(&k("CTRL + SPACE", if swipes { "SWIPE DOWN" } else { "Z + A" }, "Z + A"), 0x2f8a4a, "LONG JUMP", "A low, far leap: the safe way over the widest gaps."),
                 HelpRow::new("COINS", 0xb8860b, "CHAIN COINS", "Every 10 coins in a row raise the multiplier, up to x5. A knock breaks the chain."),
             ],
             goals_head: format!("MISSIONS  (set {})", self.book.level + 1),
@@ -949,6 +957,7 @@ impl Experiment for EndlessRunnerExperiment {
         host.cam.fog = Some((Color::srgb(c[0], c[1], c[2]), start, end));
         self.world = Some(RunWorld::spawn(host));
         self.fx = Some(RunFx::spawn(host));
+        host.commands.queue(runner_touch::install);
         if let Some(meta) = init_clips(host) {
             let spawn = host.sim.course.spawn.clone();
             let mut ghost = CrowdMario::new(host.course_world(), spawn, Some(meta.as_slice()));
@@ -971,6 +980,7 @@ impl Experiment for EndlessRunnerExperiment {
         self.world = None;
         self.fx = None;
         host.hud.clear();
+        host.commands.queue(runner_touch::uninstall);
     }
 
     fn keydown(&mut self, host: &mut Host, key: KeyCode) -> bool {
@@ -995,6 +1005,8 @@ impl Experiment for EndlessRunnerExperiment {
     }
 
     fn before_step(&mut self, host: &mut Host, controller: &ControllerSnapshot) -> StepOverride {
+        // Swipes since the last step: only a run in progress uses them (the cards have their own buttons).
+        let gestures = runner_touch::drain();
         // Intro card: A (touch / gamepad) starts; the autopilot starts after a beat.
         if self.intro {
             self.intro_t += 1.0 / 30.0;
@@ -1014,6 +1026,7 @@ impl Experiment for EndlessRunnerExperiment {
             }
         }
         if self.track.is_none() || self.state != RunState::Running {
+            self.swipe.reset();
             return StepOverride { controller: Some(ControllerSnapshot::default()), camera_yaw: Some(0xc000) };
         }
         // Always full speed ahead (+X); the player only steers and uses buttons.
@@ -1021,16 +1034,19 @@ impl Experiment for EndlessRunnerExperiment {
         if self.auto {
             controller = ControllerSnapshot::default();
             self.autopilot(host, &mut controller);
+        } else if runner_touch::swipes_on() {
+            // Touch: the swipes pick the lane and press the buttons (the overlay's stick and buttons are hidden).
+            for g in gestures {
+                self.swipe.gesture(g);
+            }
+            controller = ControllerSnapshot::default();
+            let m = &host.sim.mario;
+            self.swipe.apply(m.action & ACT_FLAG_AIR == 0, m.pos[2], &mut controller);
+        } else {
+            self.swipe.reset();
         }
-        let steer = (controller.stick_x / 64.0).clamp(-1.0, 1.0) * 0.55;
-        let x = steer * 64.0;
-        let y = (64.0f64 * 64.0 - x * x).max(0.0).sqrt();
-        // Camera yaw 0xC000: stick-up runs toward +X, stick-right toward +Z.
-        let mut c = controller.clone();
-        c.stick_x = x;
-        c.stick_y = y;
-        c.stick_mag = 64.0;
-        StepOverride { controller: Some(c), camera_yaw: Some(0xc000) }
+        let limit = if runner_touch::swipes_on() && !self.auto { runner_touch::LANE_STEER } else { 0.55 };
+        StepOverride { controller: Some(run_ahead_steering(&controller, limit)), camera_yaw: Some(0xc000) }
     }
 
     fn after_step(&mut self, host: &mut Host) {
@@ -1234,7 +1250,9 @@ mod tests {
     #[test]
     fn the_intro_names_the_chosen_hero() {
         use crate::characters::{smash::Fighter, Character};
-        assert!(intro_goal(Character::Smash(Fighter::Luigi).hero_name()).starts_with("Luigi never stops running"));
+        assert!(intro_goal(Character::Smash(Fighter::Luigi).hero_name(), false).starts_with("Luigi never stops running"));
+        assert!(intro_goal("Mario", true).contains("swipe to change lane, tap to jump"));
+        assert!(!intro_goal("Mario", false).contains("swipe"), "keyboard and pad players read no swipe help");
         assert_eq!(Character::Mario.hero_name(), "Mario");
         assert_eq!(Character::Smash(Fighter::Mario).hero_name(), "Mario");
         assert_eq!(Character::YoungLink.hero_name(), "Link");
@@ -1249,6 +1267,24 @@ mod tests {
         // Leap day.
         assert_eq!(daily_seed_from_days(19782), 20240229.0);
     }
+}
+
+/// The runner's controller: always full speed ahead (stick up), `c.stick_x` steering at most 0.55 of the way to the side,
+/// the buttons as they are. Camera yaw 0xC000: stick-up runs toward +X, stick-right toward +Z.
+pub fn run_ahead(c: &ControllerSnapshot) -> ControllerSnapshot {
+    run_ahead_steering(c, 0.55)
+}
+
+/// [`run_ahead`] with another steering limit: the touch lanes turn harder (`LANE_STEER`) so a swipe lands quickly.
+pub fn run_ahead_steering(c: &ControllerSnapshot, limit: f64) -> ControllerSnapshot {
+    let steer = (c.stick_x / 64.0).clamp(-1.0, 1.0) * limit;
+    let x = steer * 64.0;
+    let y = (64.0f64 * 64.0 - x * x).max(0.0).sqrt();
+    let mut out = c.clone();
+    out.stick_x = x;
+    out.stick_y = y;
+    out.stick_mag = 64.0;
+    out
 }
 
 /// The track's speed-up: this tick's extra step along Mario's facing (his ground or air speed times `speed - 1`), kept
@@ -1430,5 +1466,91 @@ mod run_tests {
             }
             assert!(overlap(&m, c) < 0.5, "tick {t}: the sweeping boulder overlaps Mario");
         }
+    }
+
+    /// A real Mario on a long, wide floor driven the way `before_step` drives him on a touch screen: the swipe driver's
+    /// controller through `run_ahead`, plus the track's speed-up.
+    fn swipe_run(ticks: u32, d: &mut SwipeDriver, m: &mut MarioRuntime, mut each: impl FnMut(u32, &MarioRuntime, &mut SwipeDriver)) {
+        for t in 0..ticks {
+            each(t, m, d);
+            let mut c = ControllerSnapshot::default();
+            d.apply(m.action & ACT_FLAG_AIR == 0, m.pos[2], &mut c);
+            m.step(&run_ahead_steering(&c, runner_touch::LANE_STEER), 0xc000 as f64, false, false);
+            if let Some(off) = carry_offset(m, speed_at((m.pos[0] - ORIGIN_X) / 100.0)) {
+                m.pos[0] += off[0];
+                m.pos[2] += off[2];
+            }
+        }
+    }
+
+    fn swipe_floor() -> MarioRuntime {
+        let mut world = CollisionWorld::new(1024.0, 1e9);
+        let mut faces = vec![];
+        add_box_collision(&mut world, [ORIGIN_X + 30000.0, ORIGIN_TOP - 130.0, 0.0], [62000.0, 260.0, 3000.0], 0.0, &mut faces, &SurfaceOptions::default());
+        world.finalize();
+        MarioRuntime::new(Arc::new(world), SpawnPoint { action: None, pos: [ORIGIN_X, ORIGIN_TOP, 0.0], face_yaw: 0x4000 as f64 }, -1e9)
+    }
+
+    /// Swipe right / left: Mario moves one lane over quickly and then holds it without weaving.
+    #[test]
+    fn a_lane_swipe_moves_mario_one_lane_over_and_he_stays_there() {
+        use runner_touch::{Gesture, LANES};
+        let mut m = swipe_floor();
+        let mut d = SwipeDriver::default();
+        swipe_run(40, &mut d, &mut m, |_, _, _| {});
+        assert!(m.pos[2].abs() < 20.0, "runs straight down the middle lane, z {}", m.pos[2]);
+        for (g, lane) in [(Gesture::Right, 2), (Gesture::Left, 1), (Gesture::Left, 0)] {
+            d.gesture(g);
+            let target = LANES[lane];
+            let mut reached = None;
+            let mut worst: f64 = 0.0;
+            swipe_run(75, &mut d, &mut m, |t, m, _| {
+                if reached.is_none() && (m.pos[2] - target).abs() < 40.0 {
+                    reached = Some(t);
+                }
+                if reached.is_some() {
+                    worst = worst.max((m.pos[2] - target).abs());
+                }
+            });
+            let reached = reached.unwrap_or_else(|| panic!("{g:?}: never reached lane z {target}, at {}", m.pos[2]));
+            eprintln!("{g:?}: lane {target} in {reached} ticks, then within {worst:.0}");
+            assert!(reached <= 13, "{g:?}: {reached} ticks to change lane (under half a second)");
+            assert!(worst < 60.0, "{g:?}: weaves {worst:.0} units off the lane");
+        }
+    }
+
+    /// Tap: a jump at once; a swipe up: a higher one; a held tap as high as the swipe; a swipe down: SM64's long jump.
+    #[test]
+    fn taps_and_swipes_jump_and_long_jump() {
+        use runner_touch::Gesture;
+        let jump = |gestures: &[(u32, Gesture)]| {
+            let mut m = swipe_floor();
+            let mut d = SwipeDriver::default();
+            swipe_run(30, &mut d, &mut m, |_, _, _| {});
+            let (y0, mut top, mut actions) = (m.pos[1], m.pos[1], vec![]);
+            swipe_run(40, &mut d, &mut m, |t, m, d| {
+                for (at, g) in gestures {
+                    if *at == t {
+                        d.gesture(*g);
+                    }
+                }
+                top = top.max(m.pos[1]);
+                if actions.last() != Some(&m.action) {
+                    actions.push(m.action);
+                }
+            });
+            (top - y0, actions)
+        };
+        let (tap, acts) = jump(&[(0, Gesture::Tap)]);
+        assert!(acts.contains(&ACT_JUMP), "a tap jumps: {acts:x?}");
+        let (up, _) = jump(&[(0, Gesture::Up)]);
+        let (held, _) = jump(&[(0, Gesture::HoldStart), (25, Gesture::HoldEnd)]);
+        eprintln!("jump heights: tap {tap:.0}, swipe up {up:.0}, held {held:.0}");
+        assert!(tap > 80.0, "a tap clears a hurdle ({tap:.0})");
+        assert!(up > tap + 40.0, "a swipe up jumps higher than a tap ({up:.0} vs {tap:.0})");
+        assert!(held >= up - 5.0, "holding after the tap jumps as high as a swipe up ({held:.0} vs {up:.0})");
+        let (_, acts) = jump(&[(0, Gesture::Down)]);
+        assert!(acts.contains(&ACT_LONG_JUMP), "a swipe down long-jumps: {acts:x?}");
+        assert!(!acts.contains(&ACT_GROUND_POUND), "never a ground pound");
     }
 }
