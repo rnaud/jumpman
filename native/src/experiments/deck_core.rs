@@ -366,7 +366,15 @@ pub static CARDS: &[CardDef] = &[
     card("star_burst", "Star Burst", K, A, R, 2, &[Dmg(8), Apply(Scorch, 8)], &[Dmg(11), Apply(Scorch, 11)]),
     // Curse
     card("bruise", "Bruise", K, Cu, Rarity::Curse, 0, &[], &[]).dead(),
+    // Act 2 finds (offered only once the second act begins; see [`ACT2_CARDS`]).
+    card("moon_bounce", "Moon Bounce", J, A, U, 1, &[Multi(2, 5), Shell(3)], &[Multi(2, 7), Shell(4)]),
+    card("frost_breath", "Frost Breath", W, S, U, 1, &[ApplyAll(Dizzy, 2), Shell(4)], &[ApplyAll(Dizzy, 2), Shell(7)]),
+    card("comet_dive", "Comet Dive", D, A, R, 2, &[Dmg(16), Apply(Shaken, 2)], &[Dmg(21), Apply(Shaken, 2)]),
+    card("power_bloom", "Power Bloom", K, Pw, R, 2, &[Own(Pumped, 1), Own(Regen, 3)], &[Own(Pumped, 2), Own(Regen, 3)]),
 ];
+
+/// Cards that only appear in rewards and shops from Act 2 on.
+pub const ACT2_CARDS: [&str; 4] = ["moon_bounce", "frost_breath", "comet_dive", "power_bloom"];
 
 pub fn card_id(key: &str) -> u8 {
     CARDS.iter().position(|c| c.key == key).unwrap_or_else(|| panic!("unknown card {key}")) as u8
@@ -450,7 +458,12 @@ pub fn fx_text(f: Fx) -> String {
 
 /// The card pool rewards and shops draw from (no starters or curses).
 pub fn reward_pool(r: Rarity) -> Vec<u8> {
-    (0..CARDS.len() as u8).filter(|i| CARDS[*i as usize].rarity == r).collect()
+    reward_pool_in(r, 1)
+}
+
+/// The pool for `act`: the Act 2 finds join it from the second act.
+pub fn reward_pool_in(r: Rarity, act: u8) -> Vec<u8> {
+    (0..CARDS.len() as u8).filter(|i| CARDS[*i as usize].rarity == r && (act >= 2 || !ACT2_CARDS.contains(&CARDS[*i as usize].key))).collect()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -470,9 +483,13 @@ pub enum Relic {
     BlastPin,
     HeartLocket,
     ThornCharm,
+    // Act 2 finds.
+    MoonLantern,
+    StormCrown,
+    TitanBelt,
 }
 
-pub const RELICS: [Relic; 11] = [Relic::CoinPouch, Relic::SpringBoots, Relic::BrickHelm, Relic::EmberBadge, Relic::CloudSeat, Relic::StarShard, Relic::BigMushroom, Relic::ChainAnklet, Relic::BlastPin, Relic::HeartLocket, Relic::ThornCharm];
+pub const RELICS: [Relic; 14] = [Relic::CoinPouch, Relic::SpringBoots, Relic::BrickHelm, Relic::EmberBadge, Relic::CloudSeat, Relic::StarShard, Relic::BigMushroom, Relic::ChainAnklet, Relic::BlastPin, Relic::HeartLocket, Relic::ThornCharm, Relic::MoonLantern, Relic::StormCrown, Relic::TitanBelt];
 
 impl Relic {
     pub fn name(self) -> &'static str {
@@ -488,6 +505,9 @@ impl Relic {
             Relic::BlastPin => "Blast Pin",
             Relic::HeartLocket => "Heart Locket",
             Relic::ThornCharm => "Thorn Charm",
+            Relic::MoonLantern => "Moon Lantern",
+            Relic::StormCrown => "Storm Crown",
+            Relic::TitanBelt => "Titan Belt",
         }
     }
     pub fn desc(self) -> &'static str {
@@ -503,6 +523,9 @@ impl Relic {
             Relic::BlastPin => "When a foe falls, the others take 4.",
             Relic::HeartLocket => "Heal 6 after every battle.",
             Relic::ThornCharm => "Start every battle Spiky 2.",
+            Relic::MoonLantern => "Start every battle Regen 3.",
+            Relic::StormCrown => "Every battle opens with 5 damage to ALL foes.",
+            Relic::TitanBelt => "Start every battle Tough 1.",
         }
     }
     pub fn tag(self) -> &'static str {
@@ -518,13 +541,24 @@ impl Relic {
             Relic::BlastPin => "BP",
             Relic::HeartLocket => "HL",
             Relic::ThornCharm => "TC",
+            Relic::MoonLantern => "ML",
+            Relic::StormCrown => "SC",
+            Relic::TitanBelt => "TB",
         }
     }
     pub fn price(self) -> i32 {
         match self {
             Relic::BigMushroom | Relic::HeartLocket | Relic::CoinPouch => 120,
             Relic::BlastPin | Relic::ChainAnklet | Relic::CloudSeat => 150,
+            Relic::MoonLantern | Relic::StormCrown | Relic::TitanBelt => 165,
             _ => 135,
+        }
+    }
+    /// The first act whose chests, elites and shops can hold this relic.
+    pub fn act(self) -> u8 {
+        match self {
+            Relic::MoonLantern | Relic::StormCrown | Relic::TitanBelt => 2,
+            _ => 1,
         }
     }
 }
@@ -589,9 +623,19 @@ pub enum EnemyKind {
     TetherHound,
     HornCaptain,
     FuseKing,
+    // Act 2: the high country.
+    Peeper,
+    Creepmite,
+    Puffcap,
+    Burrower,
+    Glider,
+    Frostkite,
+    Grabber,
+    IvoryKeys,
+    Bulwark,
 }
 
-pub const ENEMY_KINDS: [EnemyKind; 13] = [
+pub const ENEMY_KINDS: [EnemyKind; 22] = [
     EnemyKind::Scuttler,
     EnemyKind::FusePup,
     EnemyKind::Rammer,
@@ -605,6 +649,15 @@ pub const ENEMY_KINDS: [EnemyKind; 13] = [
     EnemyKind::TetherHound,
     EnemyKind::HornCaptain,
     EnemyKind::FuseKing,
+    EnemyKind::Peeper,
+    EnemyKind::Creepmite,
+    EnemyKind::Puffcap,
+    EnemyKind::Burrower,
+    EnemyKind::Glider,
+    EnemyKind::Frostkite,
+    EnemyKind::Grabber,
+    EnemyKind::IvoryKeys,
+    EnemyKind::Bulwark,
 ];
 
 pub struct EnemyInfo {
@@ -637,7 +690,20 @@ impl EnemyKind {
             EnemyKind::TetherHound => i("Tether Hound", "actors/chain_chomp/chain_chomp_geo.glb", 54, 60, 0.7, 0.0, true, false),
             EnemyKind::HornCaptain => i("Horn Captain", "actors/bully/bully_boss_geo.glb", 62, 68, 1.0, 0.0, true, false),
             EnemyKind::FuseKing => i("Fuse King", "actors/king_bobomb/king_bobomb_geo.glb", 150, 150, 0.62, 0.0, false, true),
+            EnemyKind::Peeper => i("Peeper", "actors/mr_i_eyeball/mr_i_geo.glb", 25, 30, 0.8, 0.35, false, false),
+            EnemyKind::Creepmite => i("Creepmite", "actors/scuttlebug/scuttlebug_geo.glb", 19, 23, 0.9, 0.0, false, false),
+            EnemyKind::Puffcap => i("Puffcap", "actors/snufit/snufit_geo.glb", 21, 25, 1.1, 0.45, false, false),
+            EnemyKind::Burrower => i("Burrower", "actors/monty_mole/monty_mole_geo.glb", 27, 32, 1.3, 0.0, false, false),
+            EnemyKind::Glider => i("Glider", "actors/flyguy/flyguy_geo.glb", 21, 25, 1.1, 0.6, false, false),
+            EnemyKind::Frostkite => i("Frostkite", "actors/spindrift/spindrift_geo.glb", 19, 23, 1.1, 0.25, false, false),
+            EnemyKind::Grabber => i("Grabber", "actors/chuckya/chuckya_geo.glb", 78, 86, 0.8, 0.0, true, false),
+            EnemyKind::IvoryKeys => i("Ivory Keys", "actors/mad_piano/mad_piano_geo.glb", 82, 90, 0.55, 0.0, true, false),
+            EnemyKind::Bulwark => i("Bulwark", "actors/whomp/whomp_geo.glb", 200, 200, 0.42, 0.0, false, true),
         }
+    }
+    /// The act whose map this foe walks (1 or 2).
+    pub fn act(self) -> u8 {
+        if (self as u8) >= EnemyKind::Peeper as u8 { 2 } else { 1 }
     }
     fn native_height(self) -> f32 {
         match self {
@@ -654,6 +720,15 @@ impl EnemyKind {
             EnemyKind::TetherHound => 1.8,
             EnemyKind::HornCaptain => 2.0,
             EnemyKind::FuseKing => 3.6,
+            EnemyKind::Peeper => 1.6,
+            EnemyKind::Creepmite => 1.2,
+            EnemyKind::Puffcap => 1.2,
+            EnemyKind::Burrower => 1.2,
+            EnemyKind::Glider => 1.6,
+            EnemyKind::Frostkite => 1.4,
+            EnemyKind::Grabber => 2.2,
+            EnemyKind::IvoryKeys => 2.2,
+            EnemyKind::Bulwark => 3.6,
         }
     }
     pub fn name(self) -> &'static str {
@@ -761,8 +836,8 @@ impl Enemy {
     fn phase_for(&self) -> u8 {
         let f = self.hp as f32 / self.max_hp as f32;
         match self.kind {
-            EnemyKind::TetherHound | EnemyKind::HornCaptain => (f <= 0.5) as u8,
-            EnemyKind::FuseKing => (f <= 0.6) as u8 + (f <= 0.25) as u8,
+            EnemyKind::TetherHound | EnemyKind::HornCaptain | EnemyKind::Grabber | EnemyKind::IvoryKeys => (f <= 0.5) as u8,
+            EnemyKind::FuseKing | EnemyKind::Bulwark => (f <= 0.6) as u8 + (f <= 0.25) as u8,
             _ => 0,
         }
     }
@@ -776,6 +851,10 @@ impl Enemy {
             self.pending = Some(match (self.kind, want) {
                 (EnemyKind::TetherHound, _) => Intent { name: "Frenzy", shell: 8, buff: Some((Status::Pumped, 3)), ..Default::default() },
                 (EnemyKind::HornCaptain, _) => Intent { name: "Seeing Red", shell: 10, buff: Some((Status::Pumped, 3)), ..Default::default() },
+                (EnemyKind::Grabber, _) => Intent { name: "Roll Up Sleeves", shell: 12, buff: Some((Status::Pumped, 3)), ..Default::default() },
+                (EnemyKind::IvoryKeys, _) => Intent { name: "Fortissimo", shell: 12, buff: Some((Status::Pumped, 3)), ..Default::default() },
+                (EnemyKind::Bulwark, 1) => Intent { name: "Crumbling Rage", shell: 18, buff: Some((Status::Pumped, 3)), ..Default::default() },
+                (EnemyKind::Bulwark, _) => Intent { name: "Last Stand", shell: 14, buff: Some((Status::Pumped, 4)), ..Default::default() },
                 (_, 1) => Intent { name: "Bellow", shell: 14, buff: Some((Status::Pumped, 3)), ..Default::default() },
                 _ => Intent { name: "Meltdown", shell: 10, buff: Some((Status::Pumped, 4)), ..Default::default() },
             });
@@ -887,6 +966,77 @@ impl Enemy {
                     0 => atk("Rampage", 14, 2),
                     1 => wind("Winding Up!"),
                     _ => atk("Boom Stomp", 32, 1),
+                },
+            },
+            // Act 2.
+            EnemyKind::Peeper => match t % 3 {
+                0 => debuff("Stare Down", Status::Shaken, 2),
+                1 => atk("Glare", 11, 1),
+                _ => Intent { name: "Blink", shell: 8, dmg: 5, hits: 1, ..Default::default() },
+            },
+            EnemyKind::Creepmite => {
+                let v = pick(3, rng, self.last);
+                self.last = v;
+                match v {
+                    0 => atk("Skitter Bite", 4, 3),
+                    1 => atk("Leap", 12, 1),
+                    _ => Intent { name: "Burrow", shell: 7, buff: Some((Status::Pumped, 1)), ..Default::default() },
+                }
+            }
+            EnemyKind::Puffcap => match t % 3 {
+                0 => atk("Pellet Volley", 3, 4),
+                1 => Intent { name: "Spore Cloud", junk: 2, shell: 6, ..Default::default() },
+                _ => atk("Puff", 10, 1),
+            },
+            EnemyKind::Burrower => match t % 3 {
+                0 => guard("Dig In", 12),
+                1 => atk("Pop Out", 13, 1),
+                _ => atk("Rock Toss", 7, 2),
+            },
+            EnemyKind::Glider => match t % 3 {
+                0 => atk("Dive Bomb", 12, 1),
+                1 => Intent { name: "Flame Spit", dmg: 5, hits: 1, debuff: Some((Status::Scorch, 4)), ..Default::default() },
+                _ => Intent { name: "Hover", shell: 8, buff: Some((Status::Pumped, 1)), ..Default::default() },
+            },
+            EnemyKind::Frostkite => match t % 3 {
+                0 => atk("Whirl", 5, 2),
+                1 => Intent { name: "Chill", dmg: 4, hits: 1, debuff: Some((Status::Dizzy, 2)), ..Default::default() },
+                _ => atk("Gust", 10, 1),
+            },
+            EnemyKind::Grabber => {
+                let extra = if self.phase > 0 { 3 } else { 0 };
+                match t % 4 {
+                    0 => Intent { name: "Grab and Throw", dmg: 13 + extra, hits: 1, debuff: Some((Status::Dizzy, 1)), ..Default::default() },
+                    1 => atk("Spin Toss", 6 + extra, 3),
+                    2 => Intent { name: "Brace", shell: 14, buff: Some((Status::Pumped, 2)), ..Default::default() },
+                    _ => atk("Body Slam", 17 + extra, 1),
+                }
+            }
+            EnemyKind::IvoryKeys => {
+                let extra = if self.phase > 0 { 2 } else { 0 };
+                match t % 4 {
+                    0 => atk("Chomp Chord", 6 + extra, 3),
+                    1 => Intent { name: "Discord", dmg: 6, hits: 1, junk: 2, ..Default::default() },
+                    2 => Intent { name: "Crescendo", shell: 12, buff: Some((Status::Pumped, 3)), ..Default::default() },
+                    _ => atk("Lid Slam", 18 + extra, 1),
+                }
+            }
+            EnemyKind::Bulwark => match self.phase {
+                0 => match t % 4 {
+                    0 => atk("Topple", 15, 1),
+                    1 => Intent { name: "Call the Diggers", shell: 12, summon: Some(EnemyKind::Burrower), ..Default::default() },
+                    2 => Intent { name: "Tremor", dmg: 10, hits: 1, debuff: Some((Status::Dizzy, 1)), ..Default::default() },
+                    _ => buff("Set the Stones", Status::Pumped, 2),
+                },
+                1 => match t % 3 {
+                    0 => Intent { name: "Rubble Rain", dmg: 7, hits: 3, junk: 1, ..Default::default() },
+                    1 => Intent { name: "Wall Up", shell: 16, junk: 2, ..Default::default() },
+                    _ => atk("Crush", 24, 1),
+                },
+                _ => match t % 3 {
+                    0 => atk("Rampart Rush", 15, 2),
+                    1 => wind("Rearing Up!"),
+                    _ => atk("Earthsplitter", 30, 1),
                 },
             },
         };
@@ -1042,6 +1192,17 @@ impl Combat {
         }
         if c.has(Relic::ThornCharm) {
             c.st.add(Status::Spiky, 2);
+        }
+        if c.has(Relic::MoonLantern) {
+            c.st.add(Status::Regen, 3);
+        }
+        if c.has(Relic::TitanBelt) {
+            c.st.add(Status::Tough, 1);
+        }
+        if c.has(Relic::StormCrown) {
+            for i in 0..c.foes.len() {
+                c.lose(Who::Foe(i), None, 5, false);
+            }
         }
         c.momentum = c.stride();
         c.begin_turn();
@@ -2009,7 +2170,10 @@ mod tests {
             assert!(std::path::Path::new(&format!("{}/../assets/{}", env!("CARGO_MANIFEST_DIR"), k.info().model)).exists(), "{} model missing", k.name());
         }
         assert!(ENEMY_KINDS.iter().filter(|k| !k.info().elite && !k.info().boss).count() >= 10);
-        assert_eq!(ENEMY_KINDS.iter().filter(|k| k.info().elite).count(), 2);
+        for act in [1u8, 2] {
+            assert_eq!(ENEMY_KINDS.iter().filter(|k| k.info().elite && k.act() == act).count(), 2, "two elites in act {act}");
+            assert_eq!(ENEMY_KINDS.iter().filter(|k| k.info().boss && k.act() == act).count(), 1, "one boss in act {act}");
+        }
     }
 
     #[test]

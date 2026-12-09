@@ -218,6 +218,10 @@ pub enum Cmd {
     Aim(i8),
     DrinkTonic(usize),
     ShowRelic(usize),
+    /// Leave the act-clear screen for the next act.
+    NextAct,
+    /// Pick the Ascension level on the start screen.
+    SetAscension(u8),
 }
 
 #[derive(Clone, Debug)]
@@ -311,6 +315,36 @@ pub struct Saved {
     pub runs: u32,
     /// New runs use the shared daily seed (the toggle on the map and summary screens).
     pub daily: bool,
+    /// Highest Ascension level open (0 until the first full win), and the level new runs start on.
+    pub asc_unlocked: u8,
+    pub asc: u8,
+}
+
+impl Saved {
+    pub fn from_json(s: &str) -> Saved {
+        let v: serde_json::Value = serde_json::from_str(s).unwrap_or_default();
+        let asc_unlocked = (v["asc_unlocked"].as_u64().unwrap_or(0) as u8).min(ASCENSIONS);
+        Saved {
+            best_depth: v["best_depth"].as_u64().unwrap_or(0) as u32,
+            best_score: v["best_score"].as_i64().unwrap_or(0) as i32,
+            wins: v["wins"].as_u64().unwrap_or(0) as u32,
+            runs: v["runs"].as_u64().unwrap_or(0) as u32,
+            daily: v["daily"].as_bool().unwrap_or(false),
+            asc_unlocked,
+            asc: (v["asc"].as_u64().unwrap_or(0) as u8).min(asc_unlocked),
+        }
+    }
+    pub fn to_json(&self) -> String {
+        serde_json::json!({ "best_depth": self.best_depth, "best_score": self.best_score, "wins": self.wins, "runs": self.runs, "daily": self.daily, "asc_unlocked": self.asc_unlocked, "asc": self.asc }).to_string()
+    }
+    /// Bank a finished run: a full win at the highest open level opens the next one. Returns whether it did.
+    pub fn bank_ascension(&mut self, won: bool, level: u8) -> bool {
+        if won && level >= self.asc_unlocked && self.asc_unlocked < ASCENSIONS {
+            self.asc_unlocked += 1;
+            return true;
+        }
+        false
+    }
 }
 
 fn save_path() -> std::path::PathBuf {
@@ -318,8 +352,13 @@ fn save_path() -> std::path::PathBuf {
 }
 
 pub fn load_saved() -> Saved {
-    let v: serde_json::Value = std::fs::read_to_string(save_path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-    Saved { best_depth: v["best_depth"].as_u64().unwrap_or(0) as u32, best_score: v["best_score"].as_i64().unwrap_or(0) as i32, wins: v["wins"].as_u64().unwrap_or(0) as u32, runs: v["runs"].as_u64().unwrap_or(0) as u32, daily: v["daily"].as_bool().unwrap_or(false) }
+    let mut s = Saved::from_json(&std::fs::read_to_string(save_path()).unwrap_or_default());
+    // `JUMPMAN_DECK_ASC=n` (screenshots): open and pick Ascension n for this session.
+    if let Some(n) = std::env::var("JUMPMAN_DECK_ASC").ok().and_then(|v| v.parse::<u8>().ok()) {
+        s.asc_unlocked = s.asc_unlocked.max(n.min(ASCENSIONS));
+        s.asc = n.min(ASCENSIONS);
+    }
+    s
 }
 
 fn write_saved(s: Saved) {
@@ -327,12 +366,12 @@ fn write_saved(s: Saved) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let _ = std::fs::write(path, serde_json::json!({ "best_depth": s.best_depth, "best_score": s.best_score, "wins": s.wins, "runs": s.runs, "daily": s.daily }).to_string());
+    let _ = std::fs::write(path, s.to_json());
 }
 
 /// Test hooks mark a run as not eligible for the records.
 fn cheating() -> bool {
-    ["JUMPMAN_DECK_START", "JUMPMAN_DECK_GIVE", "JUMPMAN_DECK_RELICS", "JUMPMAN_DECK_HP", "JUMPMAN_DECK_COINS", "JUMPMAN_DECK_DEPTH", "JUMPMAN_DECK_FOES", "JUMPMAN_DECK_AUTOPLAY"].iter().any(|k| std::env::var_os(k).is_some())
+    ["JUMPMAN_DECK_START", "JUMPMAN_DECK_GIVE", "JUMPMAN_DECK_RELICS", "JUMPMAN_DECK_HP", "JUMPMAN_DECK_COINS", "JUMPMAN_DECK_DEPTH", "JUMPMAN_DECK_FOES", "JUMPMAN_DECK_AUTOPLAY", "JUMPMAN_DECK_ASC"].iter().any(|k| std::env::var_os(k).is_some())
 }
 
 /// Whole UTC days since the epoch.
@@ -393,6 +432,8 @@ pub struct DeckGame {
     pub rev: u32,
     pub saved: Saved,
     pub record_new: bool,
+    /// This run opened the next Ascension level.
+    pub asc_new: bool,
     pub foes3d: Vec<Foe3d>,
     pub foe_screen: Vec<FoeScreen>,
     pub floaters: Vec<Floater>,
@@ -435,7 +476,8 @@ pub fn cycle_foe(order: &[usize], cur: Option<usize>, dir: i32) -> Option<usize>
 impl DeckGame {
     pub fn new(character: Character, runs: u32, seed: u64) -> Self {
         let hero = hero_of(character);
-        let mut run = Run::new(seed, hero);
+        let saved = load_saved();
+        let mut run = Run::with(seed, hero, saved.asc.min(saved.asc_unlocked));
         let mut script: Vec<(f64, String)> = vec![];
         if let Ok(s) = std::env::var("JUMPMAN_DECK_SCRIPT") {
             for item in s.split(',') {
@@ -501,8 +543,9 @@ impl DeckGame {
             selected: None,
             modal: Modal::None,
             rev: 1,
-            saved: load_saved(),
+            saved,
             record_new: false,
+            asc_new: false,
             foes3d: vec![],
             foe_screen: vec![],
             floaters: vec![],
@@ -534,6 +577,23 @@ impl DeckGame {
     fn apply_start_hook(&mut self) {
         let Ok(start) = std::env::var("JUMPMAN_DECK_START") else { return };
         let (what, arg) = start.split_once(':').map_or((start.as_str(), None), |(a, b)| (a, Some(b)));
+        // `act2`, `battle2`, `elite2`, `boss2`, ...: the same, on the second act's map; `actclear`: the act-clear screen.
+        let what = match what.strip_suffix('2') {
+            Some(w) if self.run.act == 1 => {
+                self.run.stats.bosses = 1;
+                self.run.stats.nodes_cleared = BOSS_ROW as u32 + 1;
+                self.run.screen = Screen::ActClear;
+                self.run.begin_next_act();
+                if w == "act" { "map" } else { w }
+            }
+            _ => what,
+        };
+        if what == "actclear" {
+            self.run.stats = Stats { bosses: 1, nodes_cleared: BOSS_ROW as u32 + 1, battles: 4, elites: 1, cards_played: 70, damage: 300, best_chain: 3, coins_earned: 110 };
+            self.run.pos = Some(self.run.map.boss());
+            self.run.screen = Screen::ActClear;
+            return;
+        }
         let foes: Option<Vec<EnemyKind>> = std::env::var("JUMPMAN_DECK_FOES").ok().map(|s| {
             s.split(',')
                 .filter_map(|n| {
@@ -591,7 +651,11 @@ impl DeckGame {
                 }
             }
             "won" | "lost" => {
-                self.run.stats = Stats { nodes_cleared: if what == "won" { 7 } else { 4 }, battles: 5, elites: 1, cards_played: 120, damage: 480, best_chain: 4, coins_earned: 140 };
+                let won = what == "won";
+                if won {
+                    self.run.act = ACTS;
+                }
+                self.run.stats = Stats { bosses: if won { 2 } else { 0 }, nodes_cleared: if won { 14 } else { 4 }, battles: if won { 10 } else { 3 }, elites: if won { 2 } else { 1 }, cards_played: 120, damage: 480, best_chain: 4, coins_earned: 140 };
                 self.run.screen = if what == "won" { Screen::Won } else { Screen::Lost };
             }
             _ => {}
@@ -628,7 +692,7 @@ impl DeckGame {
 
     /// True on the map before the first stop is entered: nothing to lose by re-rolling the run.
     pub fn fresh_start(&self) -> bool {
-        self.run.screen == Screen::Map && self.run.pos.is_none() && self.run.cleared.is_empty() && !self.run.ended()
+        self.run.act == 1 && self.run.screen == Screen::Map && self.run.pos.is_none() && self.run.cleared.is_empty() && !self.run.ended()
     }
 
     /// Flip the daily-seed setting. On a fresh start the map is regenerated from the new seed immediately.
@@ -640,10 +704,24 @@ impl DeckGame {
         }
         if self.fresh_start() {
             self.seed = if self.daily { daily } else { random };
-            self.run = Run::new(self.seed, hero_of(self.character));
+            self.run = Run::with(self.seed, hero_of(self.character), self.saved.asc);
         }
         self.rev += 1;
         self.toast = Some((if self.daily { "Daily seed ON: everyone gets today's map".to_string() } else { "Daily seed OFF: random runs".to_string() }, self.t));
+    }
+
+    /// Pick the Ascension level for new runs (only on a fresh start, only up to the highest open level).
+    pub fn set_ascension(&mut self, level: u8) -> bool {
+        if !self.fresh_start() || level > self.saved.asc_unlocked {
+            return false;
+        }
+        self.saved.asc = level;
+        if !self.cheated {
+            write_saved(self.saved);
+        }
+        self.run = Run::with(self.seed, hero_of(self.character), level);
+        self.rev += 1;
+        true
     }
 
     /// Living foes ordered left to right on screen (index order until they have been projected).
@@ -782,6 +860,12 @@ impl DeckGame {
                 self.modal = Modal::None;
                 return;
             }
+            Cmd::SetAscension(l) => {
+                if self.set_ascension(l) {
+                    self.toast = Some((format!("{}: {}", ascension_name(l), ascension_text(l)), self.t));
+                }
+                return;
+            }
             Cmd::ShowRelic(i) => {
                 if let Some(r) = self.run.relics.get(i) {
                     self.toast = Some((format!("{}: {}", r.name(), r.desc()), self.t));
@@ -884,7 +968,12 @@ impl DeckGame {
             Cmd::DrinkTonic(s) => {
                 self.run.drink_tonic(s);
             }
-            Cmd::Retry | Cmd::Menu | Cmd::Open(_) | Cmd::Close | Cmd::Select(_) | Cmd::ToggleDaily | Cmd::Aim(_) | Cmd::EndTurn | Cmd::ShowRelic(_) => {}
+            Cmd::NextAct => {
+                if self.run.begin_next_act() {
+                    self.banner = Some((format!("ACT {}: THE HIGH COUNTRY", self.run.act), self.t, Color::srgb(1.0, 0.85, 0.3)));
+                }
+            }
+            Cmd::Retry | Cmd::Menu | Cmd::Open(_) | Cmd::Close | Cmd::Select(_) | Cmd::ToggleDaily | Cmd::Aim(_) | Cmd::EndTurn | Cmd::ShowRelic(_) | Cmd::SetAscension(_) => {}
         }
         self.drain_events();
         if self.run.screen != before || matches!(cmd, Cmd::RewardCard(_) | Cmd::SkipCard | Cmd::TakeGold | Cmd::TakeRelic | Cmd::TakePotion | Cmd::BuyCard(_) | Cmd::BuyRelic(_) | Cmd::BuyPotion(_) | Cmd::RemoveCard(_) | Cmd::RestHeal | Cmd::RestUpgrade(_) | Cmd::EventChoice(_) | Cmd::DrinkTonic(_)) {
@@ -1058,6 +1147,8 @@ pub(super) fn parse_cmd(s: &str) -> Option<Cmd> {
         "retry" => Cmd::Retry,
         "select" => Cmd::Select(n(1)),
         "daily" => Cmd::ToggleDaily,
+        "nextact" => Cmd::NextAct,
+        "asc" => Cmd::SetAscension(n(1)? as u8),
         "aim" => Cmd::Aim(match p.get(1).copied() {
             Some("l") => -1,
             Some("r") => 1,
@@ -1149,6 +1240,7 @@ pub(super) fn autoplay_step(g: &mut DeckGame) -> Option<Cmd> {
             }
         }
         Screen::Treasure => Some(Cmd::TakeTreasure),
+        Screen::ActClear => Some(Cmd::NextAct),
         Screen::Won | Screen::Lost => None,
     }
 }
@@ -1185,7 +1277,7 @@ fn process_cmds(mut g: ResMut<DeckGame>, state: Res<crate::shell::AppState>, mut
                     fresh.fast = fast;
                     fresh.autoplay = auto;
                     // A retry starts clean: ignore the one-off start hook state.
-                    fresh.run = Run::new(seed, hero_of(character));
+                    fresh.run = Run::with(seed, hero_of(character), saved.asc.min(saved.asc_unlocked));
                     fresh.rev = g.rev + 1;
                     fresh.script.clear();
                     *g = fresh;
@@ -1511,6 +1603,12 @@ fn flow(mut g: ResMut<DeckGame>, state: Res<crate::shell::AppState>) {
             let mut s = g.saved;
             s.runs += 1;
             s.wins += g.run.won() as u32;
+            let level = g.run.ascension;
+            g.asc_new = s.bank_ascension(g.run.won(), level);
+            if g.asc_new {
+                // The next climb starts on the new level.
+                s.asc = s.asc_unlocked;
+            }
             g.record_new = score > s.best_score || depth > s.best_depth;
             s.best_depth = s.best_depth.max(depth);
             s.best_score = s.best_score.max(score);
@@ -1586,7 +1684,8 @@ fn sync_foes(
         let mut pos = to_bevy(f.home);
         // Centre-origin models (the Tether Hound's ball, the Gloomwisp, the Zapper) stand on their lowest point, then hover.
         pos.y += foe_rest_lift(f.kind, smooth(alive_u) as f32) + info.hover * 100.0 * 0.01 * 1.5 + (t as f32 * 2.0 + i as f32 * 1.7).sin() * if info.hover > 0.0 { 0.12 } else { 0.0 };
-        let mut yaw = -std::f32::consts::FRAC_PI_2;
+        // The Peeper's eye is a flat disc that only reads face-on: it watches the camera instead of the hero.
+        let mut yaw = if f.kind == EnemyKind::Peeper { 0.0 } else { -std::f32::consts::FRAC_PI_2 };
         let mut visible = alive_u > 0.0;
         if let Some((t0, dur)) = f.lunge {
             let u = ((t - t0) / dur).clamp(0.0, 1.0);
@@ -1727,7 +1826,7 @@ fn update_props(
         put("actors/coin/yellow_coin_geo.glb", at(stage(), 250.0, 30.0, 360.0), 2.2, 0.0, &[Screen::Shop], 2.5);
         put("actors/treasure_chest/treasure_chest_base_geo.glb", at(stage(), 20.0, 0.0, 120.0), 1.5, -0.5, &[Screen::Treasure], 0.0);
         put("actors/exclamation_box/exclamation_box_geo.glb", at(stage(), -40.0, 120.0, 120.0), 2.4, 0.0, &[Screen::Event], 1.2);
-        put("actors/star/star_geo.glb", at(stage(), 260.0, 190.0, 0.0), 3.0, 0.0, &[Screen::Reward, Screen::Won], 2.4);
+        put("actors/star/star_geo.glb", at(stage(), 260.0, 190.0, 0.0), 3.0, 0.0, &[Screen::Reward, Screen::Won, Screen::ActClear], 2.4);
         commands.spawn((XpEntity, PropLight, PointLight { intensity: 3_000_000.0, range: 12.0, color: Color::srgb(1.0, 0.6, 0.25), ..default() }, Transform::from_translation(to_bevy(at(stage(), -40.0, 120.0, 120.0))), Visibility::Hidden));
     }
     let screen = g.run.screen;
@@ -1767,7 +1866,7 @@ fn camera_and_ambience(g: Res<DeckGame>, mut shell: ResMut<super::Shell>, mut ca
         (to_bevy(at(stage(), 150.0, 560.0, 1500.0)), to_bevy(at(stage(), 150.0, 20.0, 0.0)))
     } else {
         match g.run.screen {
-            Screen::Map | Screen::Won | Screen::Lost => (to_bevy(at(stage(), -80.0, 330.0, 1250.0)), to_bevy(at(stage(), -90.0, 150.0, 0.0))),
+            Screen::Map | Screen::Won | Screen::Lost | Screen::ActClear => (to_bevy(at(stage(), -80.0, 330.0, 1250.0)), to_bevy(at(stage(), -90.0, 150.0, 0.0))),
             _ => (to_bevy(at(stage(), 40.0, 380.0, 1350.0)), to_bevy(at(stage(), 60.0, 110.0, 0.0))),
         }
     };

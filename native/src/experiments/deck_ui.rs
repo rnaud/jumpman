@@ -5,7 +5,7 @@
 use crate::button_marker::{Button, BorderRadius};
 use super::deck::*;
 use super::deck_core::*;
-use super::deck_run::{NodeKind, Screen, BOSS_ROW};
+use super::deck_run::{ascension_name, ascension_text, NodeKind, Screen, ACTS, ASCENSIONS, BOSS_ROW};
 use super::XpEntity;
 use crate::safe_area::SafeArea;
 use crate::shell::theme::*;
@@ -346,6 +346,12 @@ fn top_bar(p: &mut ChildSpawnerCommands, a: &UiAssets, g: &DeckGame, with_deck: 
         r.spawn((Node { padding: UiRect::axes(Val::Px(8.0), Val::Px(2.0)), border: UiRect::all(Val::Px(2.0)), ..default() }, BackgroundColor(panel_bg()), BorderColor::all(GOLD), BorderRadius::all(Val::Px(10.0)))).with_children(|c| {
             c.spawn(disp_text(a, g.hero_name(), 15.0, GOLD_HI));
         });
+        if g.run.act >= 2 {
+            chip(r, a, "ACT 2", hex(0x3a7fa0), 10.0);
+        }
+        if g.run.ascension > 0 {
+            chip(r, a, &format!("ASC {}", g.run.ascension), hex(0xb0402a), 10.0);
+        }
         r.spawn((Node { align_items: AlignItems::Center, column_gap: Val::Px(4.0), ..default() },)).with_children(|c| {
             c.spawn(body(a, &format!("HP {}/{}", g.run.hp, g.run.max_hp), 13.0, hex(0xff9a8a)));
         });
@@ -415,6 +421,7 @@ fn ui_build(mut commands: Commands, g: Res<DeckGame>, assets: Option<Res<UiAsset
             Screen::Rest => build_rest(&mut commands, &a, &area, &g),
             Screen::Event => build_event(&mut commands, &a, &area, &g),
             Screen::Treasure => build_treasure(&mut commands, &a, &area, &g),
+            Screen::ActClear => build_act_clear(&mut commands, &a, &area, &g),
             Screen::Won | Screen::Lost => build_summary(&mut commands, &a, &area, &g),
         };
         ui.root = Some(root);
@@ -1414,14 +1421,66 @@ pub fn map_pos(n: &Node_, g: &DeckGame, rect: Rect) -> Vec2 {
 
 type Node_ = super::deck_run::Node;
 
+/// Each act's map has its own look: the castle lawn at dusk, then the high country's cold violet night.
+fn act_look(act: u8) -> (Color, Color, Color, &'static str) {
+    if act >= 2 {
+        (hex(0x1d0f3a).with_alpha(0.88), hex(0x0d3b4a).with_alpha(0.9), hex(0x9fe7ff), "ACT 2 - THE HIGH COUNTRY")
+    } else {
+        (Color::srgba(0.02, 0.03, 0.12, 0.8), Color::srgba(0.05, 0.12, 0.08, 0.82), GOLD_HI, "ACT 1 - THE CASTLE LAWN")
+    }
+}
+
+/// The start screen's Ascension picker: arrows either side of the chosen level and its modifier, or a locked chip.
+fn ascension_picker(p: &mut ChildSpawnerCommands, a: &UiAssets, g: &DeckGame) {
+    let open = g.saved.asc_unlocked;
+    let cur = g.run.ascension;
+    p.spawn((Node { position_type: PositionType::Absolute, left: Val::Percent(50.0), top: Val::Px(40.0), margin: UiRect::left(Val::Px(-200.0)), width: Val::Px(400.0), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)), border: UiRect::all(Val::Px(2.0)), row_gap: Val::Px(2.0), ..default() }, BackgroundColor(panel_bg()), BorderColor::all(if cur > 0 { hex(0xff7a5a) } else { GOLD_LO }), BorderRadius::all(Val::Px(12.0)))).with_children(|c| {
+        if open == 0 {
+            c.spawn(disp_text(a, "ASCENSION LOCKED", 13.0, CREAM.with_alpha(0.7)));
+            c.spawn(body(a, "Win both acts to open Ascension 1: a harder climb, worth more score.", 10.0, CREAM.with_alpha(0.8)));
+            return;
+        }
+        c.spawn(Node { column_gap: Val::Px(8.0), align_items: AlignItems::Center, ..default() }).with_children(|r| {
+            let mut b = act_button(r, a, ButtonKind::Blue, 34.0, 26.0, 14.0, "<", Cmd::SetAscension(cur.saturating_sub(1)));
+            if cur == 0 {
+                b.insert(Disabled);
+            }
+            r.spawn(disp_text(a, &ascension_name(cur).to_uppercase(), 16.0, if cur > 0 { hex(0xffa07a) } else { GOLD_HI }));
+            let mut b = act_button(r, a, ButtonKind::Blue, 34.0, 26.0, 14.0, ">", Cmd::SetAscension((cur + 1).min(open)));
+            if cur >= open {
+                b.insert(Disabled);
+            }
+            r.spawn(body(a, &format!("{open}/{ASCENSIONS} open"), 9.5, CREAM.with_alpha(0.75)));
+        });
+        let text = if cur == 0 { "The standard climb.".to_string() } else { format!("Adds: {}", ascension_text(cur)) };
+        c.spawn((Text::new(clean(text)), font(&a.body, 10.0), TextColor(CREAM), TextLayout::justify(Justify::Center)));
+        if cur > 1 {
+            c.spawn(body(a, &format!("plus every lower level ({})", (1..cur).map(|l| l.to_string()).collect::<Vec<_>>().join(", ")), 8.5, CREAM.with_alpha(0.7)));
+        }
+    });
+}
+
 fn build_map(commands: &mut Commands, a: &UiAssets, area: &SafeArea, g: &DeckGame, win: Vec2) -> Entity {
-    let root = screen_root(commands, area, Color::srgba(0.02, 0.03, 0.12, 0.8));
+    let (tint, low, trail, act_title) = act_look(g.run.act);
+    let root = screen_root(commands, area, tint);
+    commands.entity(root).insert(BackgroundGradient::from(LinearGradient::to_bottom(vec![ColorStop::percent(tint, 0.0), ColorStop::percent(tint, 45.0), ColorStop::percent(low, 100.0)])));
     let top = 40.0;
     let bottom = 34.0;
-    let rect = Rect::new(area.left + 10.0, area.top + top + 8.0, win.x - area.right - 10.0, win.y - area.bottom - bottom - 6.0);
+    let fresh = g.fresh_start();
+    let top_pad = if fresh { 76.0 } else { 18.0 };
+    let rect = Rect::new(area.left + 10.0, area.top + top + top_pad, win.x - area.right - 10.0, win.y - area.bottom - bottom - 6.0);
     let avail = g.run.available();
     commands.entity(root).with_children(|p| {
         top_bar(p, a, g, true);
+        // The act banner, top centre (left of the picker when it is up).
+        p.spawn(Node { position_type: PositionType::Absolute, left: Val::Px(0.0), right: Val::Px(0.0), top: Val::Px(if fresh { 112.0 } else { 40.0 }), justify_content: JustifyContent::Center, ..default() }).with_children(|c| {
+            c.spawn((Node { padding: UiRect::axes(Val::Px(12.0), Val::Px(1.0)), border: UiRect::all(Val::Px(1.5)), ..default() }, BackgroundColor(Color::srgba(0.0, 0.0, 0.05, 0.55)), BorderColor::all(trail.with_alpha(0.7)), BorderRadius::all(Val::Px(9.0)))).with_children(|t| {
+                t.spawn(disp_text(a, act_title, 11.0, trail));
+            });
+        });
+        if fresh {
+            ascension_picker(p, a, g);
+        }
         // Edges as dotted trails.
         for n in &g.run.map.nodes {
             for t in &n.next {
@@ -1431,7 +1490,7 @@ fn build_map(commands: &mut Commands, a: &UiAssets, area: &SafeArea, g: &DeckGam
                 let dots = ((p1 - p0).length() / 9.0) as i32;
                 for k in 1..dots {
                     let q = p0.lerp(p1, k as f32 / dots as f32);
-                    p.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(q.x - 2.0), top: Val::Px(q.y - 2.0), width: Val::Px(4.0), height: Val::Px(4.0), ..default() }, BackgroundColor(if walked { GOLD_HI } else if live { Color::WHITE } else { Color::srgba(1.0, 1.0, 1.0, 0.28) }), BorderRadius::all(Val::Px(2.0))));
+                    p.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(q.x - 2.0), top: Val::Px(q.y - 2.0), width: Val::Px(4.0), height: Val::Px(4.0), ..default() }, BackgroundColor(if walked { trail } else if live { Color::WHITE } else { Color::srgba(1.0, 1.0, 1.0, 0.28) }), BorderRadius::all(Val::Px(2.0))));
                 }
             }
         }
@@ -1472,7 +1531,7 @@ fn build_map(commands: &mut Commands, a: &UiAssets, area: &SafeArea, g: &DeckGam
             }
         });
         p.spawn(Node { position_type: PositionType::Absolute, right: Val::Px(area.right + 10.0), bottom: Val::Px(area.bottom + 4.0), ..default() }).with_children(|r| {
-            r.spawn(body(a, &format!("Best: {} stops   Score {}", g.saved.best_depth, g.saved.best_score), 10.0, GOLD_HI));
+            r.spawn(body(a, &format!("Best: {} stops   Score {}", g.saved.best_depth, g.saved.best_score), 10.0, trail));
         });
     });
     root
@@ -1490,11 +1549,18 @@ fn rect_local(rect: Rect, area: &SafeArea, _top: f32) -> Rect {
 fn build_reward(commands: &mut Commands, a: &UiAssets, area: &SafeArea, g: &DeckGame) -> Entity {
     let root = screen_root(commands, area, Color::srgba(0.02, 0.03, 0.12, 0.55));
     let Some(r) = g.run.reward.clone() else { return root };
-    let boss = g.run.pos.is_some_and(|p| g.run.map.nodes[p].kind == NodeKind::Boss);
+    let boss_node = g.run.pos.is_some_and(|p| g.run.map.nodes[p].kind == NodeKind::Boss);
+    // The final boss has no card pick; the Act 1 boss offers rares for the climb.
+    let boss = boss_node && r.cards.is_empty();
+    let title = match (boss_node, g.run.act) {
+        (true, 1) => "THE FUSE KING FALLS!",
+        (true, _) => "THE BULWARK CRUMBLES!",
+        _ => "VICTORY!",
+    };
     commands.entity(root).with_children(|p| {
         top_bar(p, a, g, true);
         p.spawn(Node { width: Val::Percent(100.0), justify_content: JustifyContent::Center, margin: UiRect::top(Val::Px(2.0)), ..default() }).with_children(|c| {
-            outlined(c, a, if boss { "THE FUSE KING FALLS!" } else { "VICTORY!" }, 26.0, GOLD);
+            outlined(c, a, title, 26.0, GOLD);
         });
         p.spawn(Node { width: Val::Percent(100.0), flex_grow: 1.0, align_items: AlignItems::Center, justify_content: JustifyContent::Center, column_gap: Val::Px(16.0), ..default() }).with_children(|row| {
             // Loot column.
@@ -1522,7 +1588,7 @@ fn build_reward(commands: &mut Commands, a: &UiAssets, area: &SafeArea, g: &Deck
             // Card choices.
             if !boss && !r.card_done {
                 row.spawn(Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(4.0), ..default() }).with_children(|c| {
-                    c.spawn(body(a, "Add a card to your deck", 12.0, CREAM));
+                    c.spawn(body(a, if boss_node { "A rare card for the climb ahead" } else { "Add a card to your deck" }, 12.0, if boss_node { GOLD_HI } else { CREAM }));
                     c.spawn(Node { column_gap: Val::Px(12.0), ..default() }).with_children(|cards| {
                         for (i, card) in r.cards.iter().enumerate() {
                             cards.spawn((Button, Act(Cmd::RewardCard(i)), Node { ..default() }, Outline { width: Val::Px(0.0), offset: Val::Px(3.0), color: GOLD_HI }, BackgroundColor(Color::NONE))).with_children(|b| {
@@ -1537,7 +1603,7 @@ fn build_reward(commands: &mut Commands, a: &UiAssets, area: &SafeArea, g: &Deck
             }
         });
         p.spawn(Node { width: Val::Percent(100.0), justify_content: JustifyContent::Center, margin: UiRect::bottom(Val::Px(4.0)), ..default() }).with_children(|c| {
-            act_button(c, a, ButtonKind::Gold, 190.0, 40.0, 17.0, if boss { "CLAIM VICTORY" } else { "CONTINUE" }, Cmd::LeaveReward);
+            act_button(c, a, ButtonKind::Gold, 190.0, 40.0, 17.0, if boss { "CLAIM VICTORY" } else if boss_node { "ONWARD" } else { "CONTINUE" }, Cmd::LeaveReward);
         });
     });
     root
@@ -1626,7 +1692,7 @@ fn side_panel(commands: &mut Commands, a: &UiAssets, area: &SafeArea, g: &DeckGa
 
 fn build_rest(commands: &mut Commands, a: &UiAssets, area: &SafeArea, g: &DeckGame) -> Entity {
     let rested = g.run.rested;
-    let heal = (g.run.max_hp as f32 * 0.3).round() as i32;
+    let heal = (g.run.max_hp as f32 * g.run.rest_fraction()).round() as i32;
     side_panel(commands, a, area, g, |c| {
         kicker(c, a, "CAMPFIRE");
         outlined(c, a, "A quiet fire", 24.0, GOLD);
@@ -1706,15 +1772,64 @@ fn build_treasure(commands: &mut Commands, a: &UiAssets, area: &SafeArea, g: &De
 // Summary
 // ---------------------------------------------------------------------------------------------
 
+/// A row of star icons, `lit` of `n` gold.
+fn star_strip(p: &mut ChildSpawnerCommands, a: &UiAssets, n: u32, lit: u32, size: f32) {
+    p.spawn(Node { column_gap: Val::Px(size * 0.15), align_items: AlignItems::Center, ..default() }).with_children(|r| {
+        for i in 0..n {
+            r.spawn((ImageNode { image: a.star.clone(), color: if i < lit { Color::WHITE } else { Color::srgba(0.12, 0.16, 0.38, 0.95) }, ..default() }, Node { width: Val::Px(size), height: Val::Px(size), ..default() }));
+        }
+    });
+}
+
+/// Between the acts: the first boss is down, the road climbs. A moment of its own before the new map.
+fn build_act_clear(commands: &mut Commands, a: &UiAssets, area: &SafeArea, g: &DeckGame) -> Entity {
+    let root = screen_root(commands, area, Color::srgba(0.03, 0.02, 0.12, 0.62));
+    commands.entity(root).insert(BackgroundGradient::from(LinearGradient::to_bottom(vec![ColorStop::percent(Color::srgba(0.02, 0.03, 0.12, 0.55), 0.0), ColorStop::percent(hex(0x1d0f3a).with_alpha(0.85), 100.0)])));
+    let s = g.run.stats;
+    let heal = ((g.run.max_hp - g.run.hp) * 3 + 3) / 4;
+    commands.entity(root).with_children(|p| {
+        top_bar(p, a, g, false);
+        p.spawn(Node { width: Val::Percent(100.0), flex_grow: 1.0, justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() }).with_children(|row| {
+            panel(row, a, Node { padding: UiRect::axes(Val::Px(34.0), Val::Px(14.0)), row_gap: Val::Px(6.0), width: Val::Px(470.0), align_items: AlignItems::Center, ..default() }).with_children(|c| {
+                kicker(c, a, "THE FUSE KING FALLS");
+                outlined(c, a, "ACT 1 CLEARED!", 38.0, GOLD);
+                star_strip(c, a, 2, 1, 34.0);
+                c.spawn((Text::new(clean("Past the castle lawn the road climbs into the high country: colder winds, sharper foes, and the Bulwark at the top.".to_string())), font(&a.body, 12.0), TextColor(CREAM), TextLayout::justify(Justify::Center), Node { width: Val::Percent(100.0), ..default() }));
+                c.spawn(Node { width: Val::Percent(100.0), justify_content: JustifyContent::SpaceEvenly, margin: UiRect::vertical(Val::Px(4.0)), ..default() }).with_children(|r| {
+                    for (label, value) in [("STOPS", s.nodes_cleared.to_string()), ("BATTLES", s.battles.to_string()), ("ELITES", s.elites.to_string()), ("DECK", g.run.deck.len().to_string())] {
+                        r.spawn(Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Center, ..default() }).with_children(|col| {
+                            col.spawn(disp_text(a, &value, 20.0, Color::WHITE));
+                            col.spawn(body(a, label, 9.0, CREAM.with_alpha(0.8)));
+                        });
+                    }
+                });
+                if heal > 0 {
+                    c.spawn(disp_text(a, &format!("A rest on the climb: +{heal} HP"), 14.0, hex(0xb6ff9a)));
+                }
+                act_button(c, a, ButtonKind::Gold, 230.0, 46.0, 18.0, "CLIMB ON", Cmd::NextAct);
+            });
+        });
+    });
+    root
+}
+
 fn build_summary(commands: &mut Commands, a: &UiAssets, area: &SafeArea, g: &DeckGame) -> Entity {
-    let root = screen_root(commands, area, Color::srgba(0.04, 0.0, 0.1, 0.45));
     let won = g.run.won();
+    let root = screen_root(commands, area, if won { Color::srgba(0.06, 0.03, 0.0, 0.5) } else { Color::srgba(0.04, 0.0, 0.1, 0.45) });
+    if won {
+        commands.entity(root).insert(BackgroundGradient::from(LinearGradient::to_bottom(vec![ColorStop::percent(hex(0xffcc33).with_alpha(0.4), 0.0), ColorStop::percent(Color::srgba(0.1, 0.04, 0.12, 0.5), 45.0), ColorStop::percent(Color::srgba(0.04, 0.0, 0.1, 0.7), 100.0)])));
+    }
     let s = g.run.stats;
     commands.entity(root).with_children(|p| {
         p.spawn(Node { width: Val::Percent(100.0), flex_grow: 1.0, justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() }).with_children(|row| {
-            panel(row, a, Node { padding: UiRect::axes(Val::Px(30.0), Val::Px(12.0)), row_gap: Val::Px(4.0), width: Val::Px(420.0), align_items: AlignItems::Center, ..default() }).with_children(|c| {
-                kicker(c, a, "STAR DECK");
-                outlined(c, a, if won { "ACT CLEARED!" } else { "RUN OVER" }, 34.0, if won { GOLD } else { RED_HI });
+            panel(row, a, Node { padding: UiRect::axes(Val::Px(30.0), Val::Px(10.0)), row_gap: Val::Px(3.0), width: Val::Px(440.0), align_items: AlignItems::Center, ..default() }).with_children(|c| {
+                kicker(c, a, &format!("STAR DECK - {}", ascension_name(g.run.ascension).to_uppercase()));
+                outlined(c, a, if won { "THE CLIMB IS WON!" } else { "RUN OVER" }, 32.0, if won { GOLD } else { RED_HI });
+                star_strip(c, a, ACTS as u32, s.bosses.min(ACTS as u32), if won { 38.0 } else { 26.0 });
+                if g.asc_new {
+                    c.spawn(disp_text(a, &format!("ASCENSION {} UNLOCKED!", g.saved.asc_unlocked), 16.0, hex(0xffa07a)));
+                    c.spawn(body(a, ascension_text(g.saved.asc_unlocked), 10.0, CREAM));
+                }
                 if g.record_new {
                     c.spawn(disp_text(a, "NEW BEST!", 16.0, hex(0xb6ff9a)));
                 }
@@ -1725,10 +1840,10 @@ fn build_summary(commands: &mut Commands, a: &UiAssets, area: &SafeArea, g: &Dec
                     });
                 };
                 row("Hero", g.hero_name().to_string(), Color::WHITE);
-                row("Stops cleared", format!("{} / {}", s.nodes_cleared, BOSS_ROW + 1), Color::WHITE);
+                row("Acts cleared", format!("{} / {}", s.bosses.min(ACTS as u32), ACTS), if s.bosses > 0 { GOLD_HI } else { Color::WHITE });
+                row("Stops cleared", format!("{} / {}", s.nodes_cleared, (BOSS_ROW + 1) * ACTS as usize), Color::WHITE);
                 row("Battles won", s.battles.to_string(), Color::WHITE);
                 row("Longest chain", format!("x{}", s.best_chain + 1), Color::WHITE);
-                row("Cards played", s.cards_played.to_string(), Color::WHITE);
                 row("Deck size", g.run.deck.len().to_string(), Color::WHITE);
                 row("Score", g.run.score().to_string(), GOLD_HI);
                 row("Best score", g.saved.best_score.to_string(), GOLD_HI);

@@ -78,6 +78,14 @@ pub struct Hud {
     /// Preview shows the running wave (true) or the one to come (false), and which.
     pub preview_current: bool,
     pub preview_wave: u32,
+    /// Coins an early call pays right now.
+    pub call_bonus: u32,
+    /// Stars the run would earn with the lives left now.
+    pub stars_now: u8,
+    pub mode: Mode,
+    pub diff: Difficulty,
+    pub towers: u8,
+    pub max_towers: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -107,6 +115,10 @@ pub struct CardView {
     pub damage: f32,
     pub per_sec: f32,
     pub effect: f32,
+    /// The final upgrade: the chosen branch (0 none), its price while it can be bought, and whether it is affordable.
+    pub branch: u8,
+    pub branch_cost: Option<u32>,
+    pub branch_afford: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -137,6 +149,7 @@ pub struct TowerItem {
     pub jam: bool,
     pub rally: bool,
     pub selected: bool,
+    pub branch: u8,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -152,10 +165,80 @@ pub struct Summary {
     pub won: bool,
     pub map: usize,
     pub waves_cleared: u32,
+    pub waves: u32,
     pub kills: u32,
     pub coins: u32,
     pub best: u32,
     pub new_best: bool,
+    pub lives: i32,
+    pub max_lives: i32,
+    /// Stars this run earned (campaign) and the best on this map at this difficulty.
+    pub stars: u8,
+    pub best_stars: u8,
+    pub diff: Difficulty,
+    pub mode: Mode,
+    /// This run earned the map's third star for the first time: its challenge just opened.
+    pub unlocked: bool,
+    /// Damage dealt per tower kind (Coin Spouts deal none), and how many towers were specialised.
+    pub tower_dmg: [u32; 6],
+    pub branches: u32,
+}
+
+/// What `gate.json` keeps: the best wave per map, the best stars per map and difficulty, cleared challenges and the
+/// last difficulty picked.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GateRecord {
+    pub best_wave: [u32; 2],
+    pub stars: [[u8; 3]; 2],
+    pub challenge: [bool; 2],
+    pub diff: u8,
+}
+
+impl Default for GateRecord {
+    /// A fresh record opens on Normal.
+    fn default() -> Self {
+        Self { best_wave: [0; 2], stars: [[0; 3]; 2], challenge: [false; 2], diff: Difficulty::Normal as u8 }
+    }
+}
+
+impl GateRecord {
+    pub fn from_json(s: &str) -> Self {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(s) else { return Self::default() };
+        let mut r = Self { diff: v["diff"].as_u64().map_or(1, |d| d.min(2) as u8), ..Self::default() };
+        for m in 0..2 {
+            r.best_wave[m] = v["best_wave"][m].as_u64().unwrap_or(0) as u32;
+            r.challenge[m] = v["challenge"][m].as_bool().unwrap_or(false);
+            for d in 0..3 {
+                r.stars[m][d] = v["stars"][m][d].as_u64().unwrap_or(0).min(3) as u8;
+            }
+        }
+        r
+    }
+    pub fn to_json(&self) -> String {
+        serde_json::json!({ "best_wave": self.best_wave, "stars": self.stars, "challenge": self.challenge, "diff": self.diff }).to_string()
+    }
+    /// Best stars on `map` at any difficulty.
+    pub fn best_stars(&self, map: usize) -> u8 {
+        self.stars[map % 2].iter().copied().max().unwrap_or(0)
+    }
+    /// A map's challenge opens with three stars on it (any difficulty).
+    pub fn challenge_open(&self, map: usize) -> bool {
+        self.best_stars(map) >= 3
+    }
+    /// Bank a finished run; returns (new best wave, challenge newly opened).
+    pub fn bank(&mut self, map: usize, diff: Difficulty, mode: Mode, won: bool, waves_cleared: u32, stars: u8) -> (bool, bool) {
+        let m = map % 2;
+        if mode != Mode::Campaign {
+            self.challenge[m] |= won;
+            return (false, false);
+        }
+        let was_open = self.challenge_open(m);
+        let new_best = waves_cleared > self.best_wave[m];
+        self.best_wave[m] = self.best_wave[m].max(waves_cleared);
+        let d = diff as usize;
+        self.stars[m][d] = self.stars[m][d].max(stars);
+        (new_best, !was_open && self.challenge_open(m))
+    }
 }
 
 /// UI -> experiment.
@@ -173,7 +256,16 @@ pub enum Cmd {
     NextWave,
     Interact,
     Retry,
+    /// The results card's "next map" (the other map's campaign).
     OtherMap,
+    /// Back to the map picker from the results card.
+    MapSelect,
+    /// Pick the campaign difficulty on the map picker.
+    SetDiff(u8),
+    /// Start a map's challenge (once it is open).
+    PickChallenge(usize),
+    /// Buy the open tower card's final upgrade as branch 1 or 2.
+    Branch(u8),
     /// A tap on the playfield, as an arena-plane point (SM64 units, relative to the centre).
     Tap([f32; 2]),
 }
@@ -189,7 +281,9 @@ pub struct GateBridge {
     pub cmds: Vec<Cmd>,
     pub summary: Option<Summary>,
     pub summary_ready: bool,
-    pub best: [u32; 2],
+    /// The saved record (stars, best waves, open challenges) and the difficulty picked on the map picker.
+    pub record: GateRecord,
+    pub diff: Difficulty,
     pub preview: Preview,
     pub enemies: Vec<RItem>,
     /// Ported OoT / BK units for `foes_view`.
@@ -274,8 +368,15 @@ struct Shared {
     bar_bg: Handle<StandardMaterial>,
     bar_fill: Handle<StandardMaterial>,
     bar_boss: Handle<StandardMaterial>,
-    pedestal: Handle<Mesh>,
     pedestal_mats: [Handle<StandardMaterial>; 6],
+    /// Tower bases by tier (wood, stone, brick), a gold trim ring, the tower's colour band, the branch banner.
+    tier_mesh: [Handle<Mesh>; 3],
+    tier_mats: [Handle<StandardMaterial>; 3],
+    trim: (Handle<Mesh>, Handle<StandardMaterial>),
+    band: Handle<Mesh>,
+    pole: (Handle<Mesh>, Handle<StandardMaterial>),
+    flag: Handle<Mesh>,
+    flag_mats: [Handle<StandardMaterial>; 2],
     pip: (Handle<Mesh>, Handle<StandardMaterial>),
     jam: (Handle<Mesh>, Handle<StandardMaterial>),
     rally: (Handle<Mesh>, Handle<StandardMaterial>),
@@ -287,6 +388,12 @@ struct TowerSlot {
     kind: u8,
     model: Entity,
     pips: [Entity; 3],
+    tiers: [Entity; 3],
+    trim: Entity,
+    banner: Entity,
+    flag: Entity,
+    flag_b: u8,
+    band: Entity,
     jam: Entity,
     rally: Entity,
     select: Entity,
@@ -314,7 +421,24 @@ fn unlit_blend(materials: &mut Assets<StandardMaterial>, c: Color) -> Handle<Sta
     materials.add(StandardMaterial { base_color: c, unlit: true, alpha_mode: AlphaMode::Blend, cull_mode: None, ..default() })
 }
 
-fn build_shared(meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>) -> Shared {
+/// Tower base heights by tier (SM64 units): each level stands its tower taller.
+const TIER_H: [f32; 3] = [30.0, 50.0, 72.0];
+const TIER_R: [f32; 3] = [84.0, 92.0, 100.0];
+
+/// A lit, repeating course texture (flat `fallback` colour when the file is missing).
+fn tex_mat(assets: &AssetServer, root: &AssetRoot, materials: &mut Assets<StandardMaterial>, name: &str, tint: Color, fallback: Color) -> Handle<StandardMaterial> {
+    use bevy::image::{ImageAddressMode, ImageFilterMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor};
+    use crate::button_marker::LoadWithSettings;
+    let map = super::textures::texture_path(name).filter(|p| root.exists(p)).map(|p| {
+        assets.load_builder_with_settings(p.to_string(), |s: &mut ImageLoaderSettings| {
+            s.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor { address_mode_u: ImageAddressMode::Repeat, address_mode_v: ImageAddressMode::Repeat, mag_filter: ImageFilterMode::Nearest, min_filter: ImageFilterMode::Linear, mipmap_filter: ImageFilterMode::Linear, ..default() });
+        })
+    });
+    let flat = map.is_none();
+    materials.add(StandardMaterial { base_color: if flat { fallback } else { tint }, base_color_texture: map, perceptual_roughness: 0.85, ..default() })
+}
+
+fn build_shared(meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>, assets: &AssetServer, root: &AssetRoot) -> Shared {
     let sphere = |meshes: &mut Assets<Mesh>, r: f32| meshes.add(Sphere::new(r * SCALE).mesh().ico(1).unwrap());
     let half = TILE * 0.46 * SCALE;
     Shared {
@@ -329,8 +453,18 @@ fn build_shared(meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMateri
         bar_bg: unlit(materials, Color::srgb(0.05, 0.05, 0.1)),
         bar_fill: unlit(materials, Color::srgb(0.25, 0.9, 0.3)),
         bar_boss: unlit(materials, Color::srgb(0.95, 0.25, 0.25)),
-        pedestal: meshes.add(Cylinder::new(86.0 * SCALE, 34.0 * SCALE)),
-        pedestal_mats: std::array::from_fn(|i| materials.add(StandardMaterial { base_color: Color::srgb(TOWER_TINTS[i][0], TOWER_TINTS[i][1], TOWER_TINTS[i][2]), perceptual_roughness: 0.8, ..default() })),
+        pedestal_mats: std::array::from_fn(|i| materials.add(StandardMaterial { base_color: Color::srgb(TOWER_TINTS[i][0], TOWER_TINTS[i][1], TOWER_TINTS[i][2]), perceptual_roughness: 0.6, ..default() })),
+        tier_mesh: std::array::from_fn(|i| meshes.add(Cylinder::new(TIER_R[i] * SCALE, TIER_H[i] * SCALE).mesh().resolution(8))),
+        tier_mats: [
+            tex_mat(assets, root, materials, "planks", Color::srgb(1.05, 0.95, 0.85), hex(0x9a6a3a)),
+            tex_mat(assets, root, materials, "stone", Color::srgb(1.0, 1.0, 1.05), hex(0x9a9aa4)),
+            tex_mat(assets, root, materials, "brick", Color::srgb(1.0, 0.92, 0.9), hex(0xa04a3a)),
+        ],
+        trim: (meshes.add(Torus::new(96.0 * SCALE, 108.0 * SCALE)), materials.add(StandardMaterial { base_color: hex(0xffcc33), metallic: 0.7, perceptual_roughness: 0.3, ..default() })),
+        band: meshes.add(Cylinder::new(1.0, 1.0).mesh().resolution(8)),
+        pole: (meshes.add(Cylinder::new(5.0 * SCALE, 210.0 * SCALE)), materials.add(StandardMaterial { base_color: hex(0x5a3a22), perceptual_roughness: 0.8, ..default() })),
+        flag: meshes.add(Cuboid::new(70.0 * SCALE, 46.0 * SCALE, 4.0 * SCALE)),
+        flag_mats: [unlit(materials, hex(0xe8603a)), unlit(materials, hex(0x3a8fe8))],
         pip: (sphere(meshes, 12.0), unlit(materials, Color::srgb(1.0, 0.9, 0.2))),
         jam: (sphere(meshes, 30.0), unlit(materials, Color::srgb(0.9, 0.1, 0.1))),
         rally: (meshes.add(Annulus::new(0.9, 1.0)), unlit_blend(materials, Color::srgba(1.0, 0.9, 0.3, 0.85))),
@@ -364,7 +498,18 @@ fn set_vis(q: &mut Query<(&mut Transform, &mut Visibility), With<Pooled>>, e: En
 fn spawn_tower(commands: &mut Commands, assets: &AssetServer, root: &AssetRoot, shared: &Shared, kind: u8) -> TowerSlot {
     let k = (kind - 1) as usize;
     let rootent = commands.spawn((XpEntity, Pooled, Transform::default(), Visibility::Hidden)).id();
-    let ped = commands.spawn((Mesh3d(shared.pedestal.clone()), MeshMaterial3d(shared.pedestal_mats[k].clone()), Transform::from_xyz(0.0, 17.0 * SCALE, 0.0))).id();
+    // Three bases, one per tier, swapped as the tower levels up: a wooden deck, a stone drum, a brick keep.
+    let tiers: [Entity; 3] = std::array::from_fn(|i| {
+        commands.spawn((Pooled, Mesh3d(shared.tier_mesh[i].clone()), MeshMaterial3d(shared.tier_mats[i].clone()), Transform::from_xyz(0.0, TIER_H[i] * 0.5 * SCALE, 0.0), if i == 0 { Visibility::Inherited } else { Visibility::Hidden })).id()
+    });
+    // A band of the tower's own colour around the top of the base (scaled to the tier each frame).
+    let band = commands.spawn((Mesh3d(shared.band.clone()), MeshMaterial3d(shared.pedestal_mats[k].clone()), Transform::from_xyz(0.0, TIER_H[0] * SCALE, 0.0).with_scale(Vec3::new(TIER_R[0] * 1.04 * SCALE, 9.0 * SCALE, TIER_R[0] * 1.04 * SCALE)))).id();
+    let trim = commands.spawn((Pooled, Mesh3d(shared.trim.0.clone()), MeshMaterial3d(shared.trim.1.clone()), Transform::from_xyz(0.0, (TIER_H[2] - 4.0) * SCALE, 0.0), Visibility::Hidden)).id();
+    // The specialisation banner: a pole at the back edge of the base with a flag in the branch's colour.
+    let banner = commands.spawn((Pooled, Transform::from_xyz(-TIER_R[2] * 0.72 * SCALE, (TIER_H[2] + 105.0) * SCALE, -TIER_R[2] * 0.72 * SCALE), Visibility::Hidden)).id();
+    let pole = commands.spawn((Mesh3d(shared.pole.0.clone()), MeshMaterial3d(shared.pole.1.clone()), Transform::default())).id();
+    let flag = commands.spawn((Mesh3d(shared.flag.clone()), MeshMaterial3d(shared.flag_mats[0].clone()), Transform::from_xyz(37.0 * SCALE, 78.0 * SCALE, 0.0))).id();
+    commands.entity(banner).add_children(&[pole, flag]);
     let (path, scale, lift) = TOWER_MODELS[k];
     let model = if root.exists(path) {
         let mut m = crate::render::object_view::spawn_model(commands, assets, root, path, true);
@@ -373,17 +518,19 @@ fn spawn_tower(commands: &mut Commands, assets: &AssetServer, root: &AssetRoot, 
     } else {
         commands.spawn((Mesh3d(shared.pip.0.clone()), MeshMaterial3d(shared.pip.1.clone()), Transform::from_xyz(0.0, lift * SCALE, 0.0).with_scale(Vec3::splat(4.0)))).id()
     };
+    // Level pips: gold studs on the front of the base.
     let pips: [Entity; 3] = std::array::from_fn(|i| {
-        let a = (i as f32 - 1.0) * 0.55;
-        commands.spawn((Mesh3d(shared.pip.0.clone()), MeshMaterial3d(shared.pip.1.clone()), Transform::from_xyz(a.sin() * 80.0 * SCALE, 40.0 * SCALE, a.cos() * 80.0 * SCALE), Visibility::Hidden)).id()
+        let a = (i as f32 - 1.0) * 0.42;
+        commands.spawn((Pooled, Mesh3d(shared.pip.0.clone()), MeshMaterial3d(shared.pip.1.clone()), Transform::from_xyz(a.sin() * 104.0 * SCALE, 18.0 * SCALE, a.cos() * 104.0 * SCALE), Visibility::Hidden)).id()
     });
-    let jam = commands.spawn((Mesh3d(shared.jam.0.clone()), MeshMaterial3d(shared.jam.1.clone()), Transform::from_xyz(0.0, 230.0 * SCALE, 0.0), Visibility::Hidden)).id();
-    let rally = commands.spawn((Mesh3d(shared.rally.0.clone()), MeshMaterial3d(shared.rally.1.clone()), Transform::from_xyz(0.0, 6.0 * SCALE, 0.0).with_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)).with_scale(Vec3::splat(110.0 * SCALE)), Visibility::Hidden, Drape::new(6.0 * SCALE))).id();
-    let select = commands.spawn((Mesh3d(shared.select.0.clone()), MeshMaterial3d(shared.select.1.clone()), Transform::from_xyz(0.0, 8.0 * SCALE, 0.0).with_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)).with_scale(Vec3::splat(100.0 * SCALE)), Visibility::Hidden, Drape::new(8.0 * SCALE))).id();
-    let mut children = vec![ped, model, jam, rally, select];
+    let jam = commands.spawn((Pooled, Mesh3d(shared.jam.0.clone()), MeshMaterial3d(shared.jam.1.clone()), Transform::from_xyz(0.0, 260.0 * SCALE, 0.0), Visibility::Hidden)).id();
+    let rally = commands.spawn((Pooled, Mesh3d(shared.rally.0.clone()), MeshMaterial3d(shared.rally.1.clone()), Transform::from_xyz(0.0, 6.0 * SCALE, 0.0).with_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)).with_scale(Vec3::splat(122.0 * SCALE)), Visibility::Hidden, Drape::new(6.0 * SCALE))).id();
+    let select = commands.spawn((Pooled, Mesh3d(shared.select.0.clone()), MeshMaterial3d(shared.select.1.clone()), Transform::from_xyz(0.0, 8.0 * SCALE, 0.0).with_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)).with_scale(Vec3::splat(114.0 * SCALE)), Visibility::Hidden, Drape::new(8.0 * SCALE))).id();
+    let mut children = vec![band, trim, banner, model, jam, rally, select];
+    children.extend(tiers);
     children.extend(pips);
     commands.entity(rootent).add_children(&children);
-    TowerSlot { root: rootent, kind, model, pips, jam, rally, select }
+    TowerSlot { root: rootent, kind, model, pips, tiers, trim, banner, flag, flag_b: 0, band, jam, rally, select }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -403,7 +550,7 @@ fn sync_render(
         minimal.0 = true;
     }
     if pools.shared.is_none() {
-        pools.shared = Some(build_shared(&mut meshes, &mut materials));
+        pools.shared = Some(build_shared(&mut meshes, &mut materials, &assets, &root));
         pools.enemy_slot = vec![None; ENEMY_SLOTS];
         pools.bars = vec![None; ENEMY_SLOTS];
         pools.towers = (0..TOWER_SLOTS).map(|_| None).collect();
@@ -512,9 +659,29 @@ fn sync_render(
             tf.translation = item.pos;
             tf.rotation = Quat::IDENTITY;
         }
-        // Level scales the model; the shot kick squashes it for a moment; ranged towers turn to aim.
+        // Level swaps the base (wood, stone, brick with gold trim), raises and grows the model; the shot kick
+        // squashes it for a moment; ranged towers turn to aim; a specialised tower flies its branch's banner.
+        let tier = (item.level as usize).min(2);
+        let rise = (TIER_H[tier] - 34.0) * SCALE;
+        for (i, e) in slot.tiers.iter().enumerate() {
+            set_vis(&mut q, *e, i == tier);
+        }
+        set_vis(&mut q, slot.trim, tier == 2);
+        set_vis(&mut q, slot.banner, item.branch > 0);
+        let r = TIER_R[tier] * 1.04 * SCALE;
+        commands.entity(slot.band).insert(Transform::from_xyz(0.0, (TIER_H[tier] - 4.0) * SCALE, 0.0).with_scale(Vec3::new(r, 9.0 * SCALE, r)));
+        if item.branch > 0 {
+            let b = item.branch.min(2);
+            if slot.flag_b != b {
+                commands.entity(slot.flag).insert(MeshMaterial3d(shared.flag_mats[(b - 1) as usize].clone()));
+                if let Some(s) = pools.towers[i].as_mut() {
+                    s.flag_b = b;
+                }
+            }
+        }
+        let slot = pools.towers[i].as_ref().unwrap();
         let (_, base, lift) = TOWER_MODELS[(item.kind - 1) as usize];
-        let k = base * (1.0 + 0.16 * item.level as f32) * (1.0 + 0.12 * item.kick);
+        let k = base * (1.0 + 0.14 * item.level as f32 + if item.branch > 0 { 0.14 } else { 0.0 }) * (1.0 + 0.12 * item.kick);
         // Cannon and flower turn to aim (the barrel leans toward its target); the star and the coin spin.
         let yaw = match item.kind - 1 {
             0 | 2 => item.yaw,
@@ -524,7 +691,7 @@ fn sync_render(
         let lean = if item.kind == 1 { Quat::from_rotation_x(0.9) } else { Quat::IDENTITY };
         // The Prism Star is a flat model: face it to the camera and pinwheel it in its own plane so it never shows edge-on.
         let rot = if item.kind == 5 { cam_rot * Quat::from_rotation_z(bridge.time * 1.8) } else { Quat::from_rotation_y(yaw) * lean };
-        commands.entity(slot.model).insert(Transform::from_xyz(0.0, lift * SCALE, 0.0).with_scale(Vec3::splat(k)).with_rotation(rot));
+        commands.entity(slot.model).insert(Transform::from_xyz(0.0, lift * SCALE + rise, 0.0).with_scale(Vec3::splat(k)).with_rotation(rot));
         for (p, e) in slot.pips.iter().enumerate() {
             set_vis(&mut q, *e, item.level as usize >= p);
         }
@@ -593,6 +760,7 @@ fn sync_render(
             if let Some(mut m) = materials.get_mut(&*mat) {
                 let c = match item.kind {
                     1 => [1.0, 0.6, 0.2],
+                    4 => [0.55, 0.9, 1.0],
                     2 => [0.8, 0.8, 1.0],
                     _ => [1.0, 0.95, 0.4],
                 };
@@ -618,7 +786,8 @@ fn sync_render(
             t.translation = c.pos + Vec3::Y * 0.1;
         }
         if let Some(mut m) = materials.get_mut(&shared.cell.1) {
-            let col = if c.ok { Color::srgba(0.2, 1.0, 0.3, 0.5) } else { Color::srgba(1.0, 0.2, 0.2, 0.5) };
+            let a = 0.36 + 0.2 * (bridge.time * 6.0).sin();
+            let col = if c.ok { Color::srgba(1.0, 0.9, 0.35, a) } else { Color::srgba(1.0, 0.2, 0.2, a) };
             if m.base_color != col {
                 m.base_color = col;
             }
@@ -674,6 +843,12 @@ enum GateBtn {
     Retry,
     OtherMap,
     Menu,
+    /// The tower card's two specialisations.
+    Branch(u8),
+    /// The map picker's difficulty buttons and challenge buttons, the result card's map-picker button.
+    Diff(u8),
+    Challenge(usize),
+    MapSelect,
 }
 
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
@@ -697,7 +872,21 @@ enum Label {
     Banner,
     Hint,
     Cost(u8),
+    /// The Iron challenge's tower count, the mode chip.
+    Towers,
+    BranchCost(u8),
 }
+
+/// The wave preview's foe discs (background colour and letter) and the HUD's projected stars.
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+struct BadgeDisc(u8);
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+struct BadgeRow(u8);
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+struct HudStar(u8);
+/// The wave-progress bar fill (`false`) or the challenge chip that only shows in a challenge (`true`).
+#[derive(Component)]
+struct WaveFill(bool);
 
 #[derive(Resource, Default)]
 struct UiState {
@@ -710,7 +899,7 @@ struct UiState {
     last_hud: Option<Hud>,
     last_preview: Option<(Preview, u32, bool)>,
     last_menu: Option<MenuView>,
-    last_best: [u32; 2],
+    last_record: Option<(GateRecord, Difficulty)>,
     selected: [Option<GateBtn>; 2],
 }
 
@@ -732,8 +921,20 @@ fn text(a: &UiAssets, s: &str, size: f32, color: Color) -> impl Bundle {
     (Text::new(clean(s.to_string())), font(&a.body, size), TextColor(color), TextShadow { offset: Vec2::new(0.0, 2.0), color: NAVY })
 }
 
+fn disp(a: &UiAssets, s: &str, size: f32, color: Color) -> impl Bundle {
+    (Text::new(clean(s.to_string())), font(&a.display, size), TextColor(color), TextShadow { offset: Vec2::new(0.0, 2.0), color: NAVY })
+}
+
 fn pill<'a>(p: &'a mut ChildSpawnerCommands<'_>, bg: Color) -> EntityCommands<'a> {
-    p.spawn((Node { padding: UiRect::axes(Val::Px(9.0), Val::Px(2.0)), border: UiRect::all(Val::Px(2.0)), align_items: AlignItems::Center, column_gap: Val::Px(5.0), height: Val::Px(28.0), ..default() }, BackgroundColor(bg), BorderColor::all(NAVY), BorderRadius::all(Val::Px(99.0)), UiBlock))
+    p.spawn((
+        Node { padding: UiRect::axes(Val::Px(10.0), Val::Px(2.0)), border: UiRect::all(Val::Px(2.0)), align_items: AlignItems::Center, column_gap: Val::Px(6.0), height: Val::Px(32.0), ..default() },
+        BackgroundColor(bg),
+        BackgroundGradient::from(LinearGradient::to_bottom(vec![ColorStop::percent(shade(bg, 0.18), 0.0), ColorStop::percent(bg, 60.0), ColorStop::percent(shade(bg, -0.2), 100.0)])),
+        BorderColor::all(NAVY),
+        BorderRadius::all(Val::Px(99.0)),
+        BoxShadow(vec![ShadowStyle { color: Color::srgba(0.0, 0.0, 0.1, 0.55), x_offset: Val::Px(0.0), y_offset: Val::Px(3.0), spread_radius: Val::Px(0.0), blur_radius: Val::Px(0.0) }]),
+        UiBlock,
+    ))
 }
 
 fn small_button<'a>(p: &'a mut ChildSpawnerCommands, a: &UiAssets, kind: ButtonKind, w: f32, h: f32, size: f32, label: &str, id: GateBtn, lab: Option<Label>) -> EntityCommands<'a> {
@@ -754,32 +955,92 @@ fn small_button<'a>(p: &'a mut ChildSpawnerCommands, a: &UiAssets, kind: ButtonK
     b
 }
 
+/// A star icon, gold when lit and a dark blue silhouette when not.
+fn star_icon(p: &mut ChildSpawnerCommands, a: &UiAssets, lit: bool, size: f32) -> Entity {
+    p.spawn((ImageNode { image: a.star.clone(), color: star_tint(lit), ..default() }, Node { width: Val::Px(size), height: Val::Px(size), flex_shrink: 0.0, ..default() })).id()
+}
+
+fn star_tint(lit: bool) -> Color {
+    if lit { Color::WHITE } else { Color::srgba(0.12, 0.16, 0.38, 0.95) }
+}
+
+fn star_row(p: &mut ChildSpawnerCommands, a: &UiAssets, n: u8, size: f32) {
+    p.spawn(Node { column_gap: Val::Px(size * 0.12), align_items: AlignItems::Center, ..default() }).with_children(|r| {
+        for i in 0..3u8 {
+            star_icon(r, a, i < n, size);
+        }
+    });
+}
+
+/// A foe kind's disc on the wave preview: colour and letter.
+pub fn foe_badge(k: u8) -> (Color, &'static str) {
+    let (rgb, s) = match EKind::from_u8(k) {
+        Some(EKind::Goomba) => (0x9a6233, "G"),
+        Some(EKind::Bomb) => (0x2a2a33, "B"),
+        Some(EKind::Bully) => (0x3c4a7a, "U"),
+        Some(EKind::Spiny) => (0xd8402c, "S"),
+        Some(EKind::Boo) => (0xd8dbe8, "O"),
+        Some(EKind::Lakitu) => (0x3fae4a, "L"),
+        Some(EKind::Koopa) => (0x46b84f, "K"),
+        Some(EKind::KingBomb) => (0xc9a227, "K"),
+        Some(EKind::Chomp) => (0x23232c, "C"),
+        Some(EKind::Whomp) => (0x8f8a84, "W"),
+        Some(EKind::Bat) => (0x5b3f86, "B"),
+        Some(EKind::Peahat) => (0x6aa84f, "P"),
+        Some(EKind::Wolfos) => (0x6f7a8f, "W"),
+        Some(EKind::Tektite) => (0xb2443b, "T"),
+        Some(EKind::Bigbutt) => (0x7d4a2a, "M"),
+        _ => (0x666666, "?"),
+    };
+    (hex(rgb), s)
+}
+
 fn spawn_hud(commands: &mut Commands, a: &UiAssets, area: &SafeArea) -> Entity {
     let a = a.hud(); // in-game heads-up element: keeps the pre-v3 look
     let mut node = root_node(area);
-    node.padding.top = Val::Px(area.top.max(0.0) + 4.0);
+    node.padding.top = Val::Px(area.top.max(0.0) + 6.0);
     let root = commands.spawn((XpEntity, Overlay, GlobalZIndex(12), node)).id();
     commands.entity(root).with_children(|p| {
-        p.spawn((Node { align_items: AlignItems::Center, column_gap: Val::Px(6.0), ..default() },)).with_children(|r| {
-            pill(r, NAVY_2).with_children(|c| {
-                icon(c, &a.coin, 16.0);
-                c.spawn((Label::Coins, text(a, "0", 15.0, GOLD_HI)));
+        p.spawn((Node { align_items: AlignItems::Center, column_gap: Val::Px(7.0), ..default() },)).with_children(|r| {
+            pill(r, hex(0x2a3f9a)).with_children(|c| {
+                icon(c, &a.coin, 18.0);
+                c.spawn((Label::Coins, disp(a, "0", 17.0, GOLD_HI)));
             });
-            pill(r, NAVY_2).with_children(|c| {
-                c.spawn(text(a, "GATE", 11.0, CREAM));
-                c.spawn((Label::Lives, text(a, "20", 15.0, Color::WHITE)));
+            // Lives (the gate's health) with the stars they are worth right now.
+            pill(r, hex(0x9a2a3a)).with_children(|c| {
+                c.spawn(text(a, "LIVES", 10.0, hex(0xffd0d0)));
+                c.spawn((Label::Lives, disp(a, "20", 17.0, Color::WHITE)));
+                c.spawn(Node { column_gap: Val::Px(1.0), margin: UiRect::left(Val::Px(2.0)), ..default() }).with_children(|s| {
+                    for i in 0..3u8 {
+                        let e = star_icon(s, a, true, 15.0);
+                        s.commands().entity(e).insert(HudStar(i));
+                    }
+                });
             });
-            pill(r, NAVY_2).with_children(|c| {
-                c.spawn((Label::Wave, text(a, "WAVE 0/15", 13.0, Color::WHITE)));
+            // Wave n / N over a progress bar.
+            r.spawn((
+                Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Center, padding: UiRect::axes(Val::Px(12.0), Val::Px(2.0)), border: UiRect::all(Val::Px(2.0)), row_gap: Val::Px(2.0), height: Val::Px(34.0), justify_content: JustifyContent::Center, ..default() },
+                BackgroundColor(hex(0x1a2766)),
+                BorderColor::all(NAVY),
+                BorderRadius::all(Val::Px(10.0)),
+                UiBlock,
+            ))
+            .with_children(|c| {
+                c.spawn((Label::Wave, disp(a, "WAVE 0/15", 14.0, Color::WHITE)));
+                c.spawn((Node { width: Val::Px(110.0), height: Val::Px(5.0), ..default() }, BackgroundColor(Color::srgba(0.0, 0.0, 0.1, 0.6)), BorderRadius::all(Val::Px(3.0)))).with_children(|b| {
+                    b.spawn((WaveFill(false), Node { width: Val::Percent(0.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(GOLD), BorderRadius::all(Val::Px(3.0))));
+                });
             });
-            pill(r, NAVY_2).with_children(|c| {
+            pill(r, hex(0x1f2f7a)).with_children(|c| {
                 c.spawn((Label::Timer, text(a, "NEXT 0:40", 13.0, CREAM)));
             });
-            small_button(r, a, ButtonKind::Gold, 64.0, 30.0, 12.0, "CALL", GateBtn::Next, Some(Label::Next));
-            small_button(r, a, ButtonKind::Blue, 40.0, 30.0, 13.0, "x1", GateBtn::Speed, Some(Label::Speed));
-            small_button(r, a, ButtonKind::Blue, 40.0, 30.0, 12.0, "||", GateBtn::Pause, Some(Label::Pause));
+            pill(r, hex(0x6a2a8a)).insert(WaveFill(true)).with_children(|c| {
+                c.spawn((Label::Towers, text(a, "", 12.0, Color::WHITE)));
+            });
+            small_button(r, a, ButtonKind::Blue, 42.0, 32.0, 13.0, "x1", GateBtn::Speed, Some(Label::Speed));
+            small_button(r, a, ButtonKind::Blue, 42.0, 32.0, 12.0, "||", GateBtn::Pause, Some(Label::Pause));
         });
-        p.spawn((Label::Hint, text(a, "Build towers on grass. Punch, dive and ground-pound to help, and stand by a tower to rally it.", 11.0, CREAM), Node { margin: UiRect::top(Val::Px(4.0)), max_width: Val::Px(380.0), ..default() }));
+        p.spawn((Label::Hint, text(a, "Tap a build pad to raise a tower. Punch, dive and ground-pound to help, and stand by a tower to rally it.", 11.0, CREAM), Node { margin: UiRect::top(Val::Px(6.0)), max_width: Val::Px(400.0), ..default() }));
     });
     root
 }
@@ -805,18 +1066,27 @@ fn spawn_preview(commands: &mut Commands, a: &UiAssets, area: &SafeArea) -> Enti
             Overlay,
             UiBlock,
             GlobalZIndex(10),
-            Node { position_type: PositionType::Absolute, right: Val::Px(right.max(8.0) - 6.0), top: Val::Px(top), width: Val::Px(142.0), padding: UiRect::axes(Val::Px(8.0), Val::Px(5.0)), border: UiRect::all(Val::Px(2.0)), flex_direction: FlexDirection::Column, row_gap: Val::Px(1.0), ..default() },
-            BackgroundColor(Color::srgba(0.04, 0.09, 0.28, 0.82)),
-            BorderColor::all(NAVY),
-            BorderRadius::all(Val::Px(10.0)),
+            Node { position_type: PositionType::Absolute, right: Val::Px(right.max(8.0) - 6.0), top: Val::Px(top), width: Val::Px(168.0), padding: UiRect::axes(Val::Px(8.0), Val::Px(6.0)), border: UiRect::all(Val::Px(3.0)), flex_direction: FlexDirection::Column, row_gap: Val::Px(3.0), ..default() },
+            BackgroundColor(Color::srgba(0.04, 0.09, 0.28, 0.88)),
+            BorderColor::all(GOLD),
+            BorderRadius::all(Val::Px(12.0)),
         ))
         .id();
     commands.entity(root).with_children(|p| {
-        p.spawn((Label::PreviewHead, Text::new("NEXT - WAVE 1"), font(&a.display, 12.0), TextColor(GOLD)));
+        p.spawn((Label::PreviewHead, Text::new("NEXT - WAVE 1"), font(&a.display, 13.0), TextColor(GOLD), TextShadow { offset: Vec2::new(0.0, 2.0), color: NAVY }));
         p.spawn((Label::PreviewTag, text(a, "", 10.0, RED_HI)));
         for i in 0..6u8 {
-            p.spawn((Label::Preview(i), text(a, "", 11.0, CREAM)));
+            p.spawn((BadgeRow(i), Node { align_items: AlignItems::Center, column_gap: Val::Px(6.0), ..default() })).with_children(|r| {
+                r.spawn((BadgeDisc(i), Node { width: Val::Px(22.0), height: Val::Px(22.0), border: UiRect::all(Val::Px(2.0)), justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() }, BackgroundColor(hex(0x9a6233)), BorderColor::all(NAVY), BorderRadius::all(Val::Px(11.0))))
+                    .with_children(|d| {
+                        d.spawn((BadgeDisc(i), Text::new("G"), font(&a.display, 12.0), TextColor(Color::WHITE)));
+                    });
+                r.spawn((Label::Preview(i), text(a, "", 11.0, CREAM)));
+            });
         }
+        p.spawn(Node { margin: UiRect::top(Val::Px(3.0)), ..default() }).with_children(|r| {
+            small_button(r, a, ButtonKind::Gold, 150.0, 34.0, 12.0, "CALL EARLY", GateBtn::Next, Some(Label::Next));
+        });
     });
     root
 }
@@ -835,7 +1105,13 @@ fn short_effect(c: &CardView) -> String {
 fn card_lines(c: &CardView) -> [String; 3] {
     let tk = TKind::from_u8(c.kind - 1).unwrap_or(TKind::Bombard);
     let l1 = if tk == TKind::Spout { format!("{}   every {:.1}s", short_effect(c), 90.0 / TICKS_PER_SEC as f32) } else if tk == TKind::Eye { format!("{}   Range {:.0}", short_effect(c), c.range) } else { format!("Dmg {:.0}   {:.1}/s   Range {:.0}", c.damage, c.per_sec, c.range) };
-    let l2 = if tk == TKind::Spout || tk == TKind::Eye || tk == TKind::Prism { String::new() } else { short_effect(c) };
+    let l2 = if c.branch > 0 {
+        tk.branch_blurb(c.branch).to_string()
+    } else if tk == TKind::Spout || tk == TKind::Eye || tk == TKind::Prism {
+        String::new()
+    } else {
+        short_effect(c)
+    };
     let l3 = if c.jam {
         "JAMMED - stand close to repair it".to_string()
     } else if c.overdrive {
@@ -848,6 +1124,11 @@ fn card_lines(c: &CardView) -> [String; 3] {
         format!("{} kills, {} damage", c.kills, c.dealt)
     };
     [l1, l2, l3]
+}
+
+/// Colour of a tower's specialisation (banners on the board, the card's branch buttons).
+pub fn branch_color(b: u8) -> Color {
+    if b == 1 { hex(0xe8603a) } else { hex(0x3a8fe8) }
 }
 
 fn spawn_menu(commands: &mut Commands, a: &UiAssets, area: &SafeArea, menu: &MenuView) -> Option<Entity> {
@@ -866,8 +1147,8 @@ fn spawn_menu(commands: &mut Commands, a: &UiAssets, area: &SafeArea, menu: &Men
                 .id();
             commands.entity(root).with_children(|p| {
                 p.spawn((
-                    Node { padding: UiRect::axes(Val::Px(10.0), Val::Px(3.0)), border: UiRect::all(Val::Px(2.0)), max_width: Val::Px(420.0), ..default() },
-                    BackgroundColor(Color::srgba(0.04, 0.09, 0.28, 0.85)),
+                    Node { padding: UiRect::axes(Val::Px(10.0), Val::Px(3.0)), border: UiRect::all(Val::Px(2.0)), max_width: Val::Px(440.0), ..default() },
+                    BackgroundColor(Color::srgba(0.04, 0.09, 0.28, 0.88)),
                     BorderColor::all(NAVY),
                     BorderRadius::all(Val::Px(10.0)),
                     UiBlock,
@@ -875,77 +1156,154 @@ fn spawn_menu(commands: &mut Commands, a: &UiAssets, area: &SafeArea, menu: &Men
                 .with_children(|i| {
                     i.spawn((Label::BuildInfo, text(a, "Pick a tower", 12.0, CREAM)));
                 });
-                p.spawn((Node { column_gap: Val::Px(5.0), padding: UiRect::all(Val::Px(5.0)), border: UiRect::all(Val::Px(3.0)), ..default() }, BackgroundColor(Color::srgba(0.04, 0.09, 0.28, 0.88)), BorderColor::all(GOLD), BorderRadius::all(Val::Px(14.0)), UiBlock)).with_children(|row| {
+                p.spawn((Node { column_gap: Val::Px(5.0), padding: UiRect::all(Val::Px(5.0)), border: UiRect::all(Val::Px(3.0)), ..default() }, BackgroundColor(Color::srgba(0.04, 0.09, 0.28, 0.9)), BorderColor::all(GOLD), BorderRadius::all(Val::Px(14.0)), UiBlock)).with_children(|row| {
                     for k in 0..6u8 {
-                        let mut btn = button(row, a, ButtonSpec::new(ButtonKind::Chip, Val::Px(58.0), Val::Px(52.0), 11.0), "");
-                        btn.insert((GateBtn::Type(k), UiBlock, Node { width: Val::Px(58.0), height: Val::Px(52.0), flex_direction: FlexDirection::Column, justify_content: JustifyContent::Center, align_items: AlignItems::Center, border: UiRect::all(Val::Px(3.0)), flex_shrink: 0.0, ..default() }));
+                        let tint = TOWER_TINTS[k as usize];
+                        let mut btn = button(row, a, ButtonSpec::new(ButtonKind::Chip, Val::Px(62.0), Val::Px(58.0), 11.0), "");
+                        btn.insert((GateBtn::Type(k), UiBlock, Node { width: Val::Px(62.0), height: Val::Px(58.0), flex_direction: FlexDirection::Column, justify_content: JustifyContent::Center, align_items: AlignItems::Center, border: UiRect::all(Val::Px(3.0)), row_gap: Val::Px(1.0), flex_shrink: 0.0, ..default() }));
                         btn.with_children(|c| {
-                            c.spawn(text(a, SHORT_NAMES[k as usize], 11.0, Color::srgb(TOWER_TINTS[k as usize][0] * 0.4 + 0.6, TOWER_TINTS[k as usize][1] * 0.4 + 0.6, TOWER_TINTS[k as usize][2] * 0.4 + 0.6)));
-                            c.spawn((Label::Cost(k), text(a, &format!("{}", TKind::from_u8(k).unwrap().spec(0).cost), 13.0, if b.afford[k as usize] { GOLD_HI } else { RED_HI })));
+                            // A swatch of the tower's colour.
+                            c.spawn((Node { width: Val::Px(16.0), height: Val::Px(16.0), border: UiRect::all(Val::Px(2.0)), ..default() }, BackgroundColor(Color::srgb(tint[0], tint[1], tint[2])), BorderColor::all(NAVY), BorderRadius::all(Val::Px(8.0))));
+                            c.spawn(text(a, SHORT_NAMES[k as usize], 10.0, Color::srgb(tint[0] * 0.4 + 0.6, tint[1] * 0.4 + 0.6, tint[2] * 0.4 + 0.6)));
+                            c.spawn(Node { column_gap: Val::Px(2.0), align_items: AlignItems::Center, ..default() }).with_children(|r| {
+                                icon(r, &a.coin, 11.0);
+                                r.spawn((Label::Cost(k), text(a, &format!("{}", TKind::from_u8(k).unwrap().spec(0).cost), 12.0, if b.afford[k as usize] { GOLD_HI } else { RED_HI })));
+                            });
                         });
                     }
-                    small_button(row, a, ButtonKind::Red, 34.0, 52.0, 14.0, "X", GateBtn::Close, None);
+                    small_button(row, a, ButtonKind::Red, 34.0, 58.0, 14.0, "X", GateBtn::Close, None);
                 });
             });
             Some(root)
         }
-        MenuView::Card(_) => {
+        MenuView::Card(c) => {
             let left = area.left.max(0.0) + 10.0;
-            let top = area.top.max(0.0) + 40.0;
+            let top = area.top.max(0.0) + 52.0;
+            let branching = c.branch_cost.is_some();
+            let width = if branching { 300.0 } else { 222.0 };
             let root = commands
                 .spawn((
                     XpEntity,
                     Overlay,
                     UiBlock,
                     GlobalZIndex(14),
-                    Node { position_type: PositionType::Absolute, left: Val::Px(left), top: Val::Px(top), width: Val::Px(214.0), padding: UiRect::axes(Val::Px(9.0), Val::Px(6.0)), border: UiRect::all(Val::Px(3.0)), flex_direction: FlexDirection::Column, row_gap: Val::Px(2.0), ..default() },
-                    BackgroundColor(Color::srgba(0.04, 0.09, 0.28, 0.9)),
-                    BorderColor::all(GOLD),
+                    Node { position_type: PositionType::Absolute, left: Val::Px(left), top: Val::Px(top), width: Val::Px(width), padding: UiRect::axes(Val::Px(9.0), Val::Px(6.0)), border: UiRect::all(Val::Px(3.0)), flex_direction: FlexDirection::Column, row_gap: Val::Px(2.0), ..default() },
+                    BackgroundColor(Color::srgba(0.04, 0.09, 0.28, 0.92)),
+                    BorderColor::all(if c.branch > 0 { branch_color(c.branch) } else { GOLD }),
                     BorderRadius::all(Val::Px(14.0)),
                 ))
                 .id();
+            let tk = TKind::from_u8(c.kind - 1).unwrap_or(TKind::Bombard);
             commands.entity(root).with_children(|p| {
                 p.spawn(Node { justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::Center, ..default() }).with_children(|r| {
-                    r.spawn((Label::CardTitle, Text::new("TOWER"), font(&a.display, 15.0), TextColor(GOLD), TextShadow { offset: Vec2::new(0.0, 2.0), color: NAVY }));
+                    r.spawn(Node { flex_direction: FlexDirection::Column, ..default() }).with_children(|t| {
+                        t.spawn((Label::CardTitle, Text::new("TOWER"), font(&a.display, 15.0), TextColor(GOLD), TextShadow { offset: Vec2::new(0.0, 2.0), color: NAVY }));
+                        // Level pips: three, plus a fourth in the branch colour once specialised.
+                        t.spawn(Node { column_gap: Val::Px(3.0), margin: UiRect::top(Val::Px(1.0)), ..default() }).with_children(|pp| {
+                            for i in 0..4u8 {
+                                let on = i <= c.level && i < 3 || (i == 3 && c.branch > 0);
+                                let col = if i == 3 { if c.branch > 0 { branch_color(c.branch) } else { Color::srgba(1.0, 1.0, 1.0, 0.12) } } else if on { GOLD } else { Color::srgba(1.0, 1.0, 1.0, 0.15) };
+                                pp.spawn((Node { width: Val::Px(14.0), height: Val::Px(5.0), ..default() }, BackgroundColor(col), BorderRadius::all(Val::Px(2.0))));
+                            }
+                        });
+                    });
                     small_button(r, a, ButtonKind::Red, 28.0, 24.0, 12.0, "X", GateBtn::Close, None);
                 });
                 for i in 0..3u8 {
                     p.spawn((Label::CardLine(i), text(a, "", 11.0, if i == 2 { CREAM.with_alpha(0.85) } else { Color::WHITE })));
                 }
                 p.spawn(Node { margin: UiRect::top(Val::Px(3.0)), ..default() }).with_children(|r| {
-                    small_button(r, a, ButtonKind::Blue, 196.0, 28.0, 12.0, "Target: First", GateBtn::Mode, Some(Label::CardMode));
+                    small_button(r, a, ButtonKind::Blue, width - 24.0, 28.0, 12.0, "Target: First", GateBtn::Mode, Some(Label::CardMode));
                 });
-                p.spawn(Node { column_gap: Val::Px(6.0), margin: UiRect::top(Val::Px(2.0)), ..default() }).with_children(|r| {
-                    small_button(r, a, ButtonKind::Green, 110.0, 34.0, 13.0, "UPGRADE", GateBtn::Upgrade, Some(Label::CardUp));
-                    small_button(r, a, ButtonKind::Gold, 80.0, 34.0, 13.0, "SELL", GateBtn::Sell, Some(Label::CardSell));
-                });
+                if branching {
+                    p.spawn((Node { margin: UiRect::top(Val::Px(3.0)), ..default() },)).with_children(|k| {
+                        k.spawn(disp(a, "FINAL UPGRADE - PICK ONE", 11.0, GOLD_HI));
+                    });
+                    p.spawn(Node { column_gap: Val::Px(6.0), ..default() }).with_children(|r| {
+                        for b in [1u8, 2] {
+                            let kind = if b == 1 { ButtonKind::Red } else { ButtonKind::Blue };
+                            let mut btn = button(r, a, ButtonSpec::new(kind, Val::Px(134.0), Val::Px(92.0), 11.0), "");
+                            btn.insert((GateBtn::Branch(b), UiBlock, Node { width: Val::Px(134.0), height: Val::Px(92.0), flex_direction: FlexDirection::Column, justify_content: JustifyContent::Center, align_items: AlignItems::Center, padding: UiRect::all(Val::Px(5.0)), border: UiRect::all(Val::Px(3.0)), row_gap: Val::Px(2.0), flex_shrink: 0.0, ..default() }));
+                            btn.with_children(|t| {
+                                t.spawn(disp(a, &tk.branch_name(b).to_uppercase(), 12.0, Color::WHITE));
+                                t.spawn((text(a, tk.branch_blurb(b), 9.0, CREAM), TextLayout::justify(Justify::Center), Node { width: Val::Percent(100.0), ..default() }));
+                                t.spawn(Node { column_gap: Val::Px(3.0), align_items: AlignItems::Center, ..default() }).with_children(|cc| {
+                                    icon(cc, &a.coin, 12.0);
+                                    cc.spawn((Label::BranchCost(b), disp(a, &c.branch_cost.unwrap_or(0).to_string(), 13.0, if c.branch_afford { GOLD_HI } else { RED_HI })));
+                                });
+                            });
+                        }
+                    });
+                    p.spawn(Node { margin: UiRect::top(Val::Px(3.0)), ..default() }).with_children(|r| {
+                        small_button(r, a, ButtonKind::Gold, width - 24.0, 30.0, 13.0, "SELL", GateBtn::Sell, Some(Label::CardSell));
+                    });
+                } else {
+                    p.spawn(Node { column_gap: Val::Px(6.0), margin: UiRect::top(Val::Px(2.0)), ..default() }).with_children(|r| {
+                        small_button(r, a, ButtonKind::Green, 116.0, 34.0, 13.0, "UPGRADE", GateBtn::Upgrade, Some(Label::CardUp));
+                        small_button(r, a, ButtonKind::Gold, 82.0, 34.0, 13.0, "SELL", GateBtn::Sell, Some(Label::CardSell));
+                    });
+                }
             });
             Some(root)
         }
     }
 }
 
-fn spawn_maps(commands: &mut Commands, a: &UiAssets, area: &SafeArea, best: [u32; 2]) -> Entity {
+fn spawn_maps(commands: &mut Commands, a: &UiAssets, area: &SafeArea, rec: &GateRecord, diff: Difficulty, short: bool) -> Entity {
     let mut node = root_node(area);
     node.justify_content = JustifyContent::Center;
-    node.row_gap = Val::Px(8.0);
-    let root = commands.spawn((XpEntity, Overlay, UiBlock, GlobalZIndex(22), node, BackgroundColor(Color::srgba(0.02, 0.05, 0.16, 0.8)))).id();
+    let root = commands.spawn((XpEntity, Overlay, UiBlock, GlobalZIndex(22), node, BackgroundColor(Color::srgba(0.02, 0.05, 0.16, 0.45)))).id();
+    let card_h = if short { 96.0 } else { 138.0 };
     commands.entity(root).with_children(|p| {
-        outlined(p, a, "HOLD THE GATE", 34.0, GOLD);
-        p.spawn(text(a, "Choose a map. Build towers, fight beside them, and keep the foes from the gate for 15 waves.", 12.0, CREAM));
-        p.spawn(Node { column_gap: Val::Px(14.0), margin: UiRect::top(Val::Px(6.0)), ..default() }).with_children(|row| {
-            for (i, m) in MAPS.iter().enumerate() {
-                let mut b = button(row, a, ButtonSpec::new(ButtonKind::Blue, Val::Px(230.0), Val::Px(118.0), 16.0), "");
-                b.insert((GateBtn::Map(i), UiBlock, Node { width: Val::Px(230.0), height: Val::Px(118.0), flex_direction: FlexDirection::Column, justify_content: JustifyContent::Center, align_items: AlignItems::Center, padding: UiRect::all(Val::Px(8.0)), border: UiRect::all(Val::Px(3.0)), row_gap: Val::Px(3.0), ..default() }));
-                b.with_children(|c| {
-                    c.spawn((Text::new(clean(if crate::hints::pad_active() { m.name.to_string() } else { format!("[{}] {}", i + 1, m.name) })), font(&a.display, 20.0), TextColor(GOLD_HI), TextShadow { offset: Vec2::new(0.0, 2.0), color: NAVY }));
-                    c.spawn((text(a, m.blurb, 11.0, Color::WHITE), TextLayout::justify(Justify::Center), Node { width: Val::Percent(100.0), ..default() }));
-                    c.spawn(text(a, &format!("Best: wave {}/{}", best[i], WAVES), 12.0, CREAM));
-                });
+        panel(p, a, Node { padding: UiRect::axes(Val::Px(22.0), Val::Px(if short { 6.0 } else { 12.0 })), row_gap: Val::Px(if short { 4.0 } else { 7.0 }), align_items: AlignItems::Center, ..default() }).with_children(|p| {
+            if !short {
+                kicker(p, a, "TOWER DEFENCE ON THE CASTLE LAWN");
             }
+            outlined(p, a, "HOLD THE GATE", if short { 26.0 } else { 36.0 }, GOLD);
+            if !short {
+                p.spawn(text(a, "Build towers, fight beside them, and keep the foes from the castle gate.", 12.0, CREAM));
+            }
+            // Difficulty.
+            p.spawn(Node { column_gap: Val::Px(6.0), align_items: AlignItems::Center, margin: UiRect::top(Val::Px(2.0)), ..default() }).with_children(|r| {
+                r.spawn(disp(a, "DIFFICULTY", 12.0, CREAM));
+                for d in ALL_DIFFS {
+                    let kind = if d == diff { ButtonKind::Gold } else { ButtonKind::Blue };
+                    let mut b = button(r, a, ButtonSpec::new(kind, Val::Px(98.0), Val::Px(32.0), 13.0), &d.name().to_uppercase());
+                    b.insert((GateBtn::Diff(d as u8), UiBlock));
+                }
+            });
+            p.spawn(text(a, diff.blurb(), 11.0, GOLD_HI));
+            p.spawn(Node { column_gap: Val::Px(14.0), margin: UiRect::top(Val::Px(4.0)), ..default() }).with_children(|row| {
+                for (i, m) in MAPS.iter().enumerate() {
+                    row.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(6.0), align_items: AlignItems::Center, ..default() }).with_children(|col| {
+                        let mut b = button(col, a, ButtonSpec::new(ButtonKind::Blue, Val::Px(250.0), Val::Px(card_h), 16.0), "");
+                        b.insert((GateBtn::Map(i), UiBlock, Node { width: Val::Px(250.0), height: Val::Px(card_h), flex_direction: FlexDirection::Column, justify_content: JustifyContent::Center, align_items: AlignItems::Center, padding: UiRect::all(Val::Px(8.0)), border: UiRect::all(Val::Px(3.0)), row_gap: Val::Px(4.0), ..default() }));
+                        b.with_children(|c| {
+                            c.spawn((Text::new(clean(if crate::hints::pad_active() { m.name.to_string() } else { format!("[{}] {}", i + 1, m.name) })), font(&a.display, 20.0), TextColor(GOLD_HI), TextShadow { offset: Vec2::new(0.0, 2.0), color: NAVY }));
+                            if !short {
+                                c.spawn((text(a, m.blurb, 10.5, Color::WHITE), TextLayout::justify(Justify::Center), Node { width: Val::Percent(100.0), ..default() }));
+                            }
+                            star_row(c, a, rec.stars[i][diff as usize], 26.0);
+                            let best = rec.best_wave[i];
+                            c.spawn(text(a, &if best >= WAVES { format!("Held on {}", ALL_DIFFS.iter().filter(|d| rec.stars[i][**d as usize] > 0).map(|d| d.name()).collect::<Vec<_>>().join(", ")) } else { format!("Best: wave {best}/{WAVES}") }, 10.5, CREAM));
+                        });
+                        let ch = Mode::challenge_of(i);
+                        let open = rec.challenge_open(i);
+                        let (kind, label) = match (open, rec.challenge[i]) {
+                            (true, true) => (ButtonKind::Green, format!("{} CHALLENGE - CLEARED", ch.name().to_uppercase())),
+                            (true, false) => (ButtonKind::Red, format!("{} CHALLENGE", ch.name().to_uppercase())),
+                            _ => (ButtonKind::Chip, format!("{} - EARN 3 STARS", ch.name().to_uppercase())),
+                        };
+                        let mut cb = button(col, a, ButtonSpec::new(kind, Val::Px(250.0), Val::Px(34.0), 12.0), &label);
+                        cb.insert((GateBtn::Challenge(i), UiBlock));
+                        if !short { col.spawn((text(a, ch.blurb(), 9.5, if open { CREAM } else { CREAM.with_alpha(0.55) }), TextLayout::justify(Justify::Center), Node { max_width: Val::Px(250.0), ..default() })); }
+                    });
+                }
+            });
+            let hint = "Tap a map, or press 1 / 2.  D: difficulty.  3 / 4: challenges.";
+            crate::hints::note(hint);
+            p.spawn((crate::hints::ControlHint, text(a, hint, 10.0, CREAM.with_alpha(0.8))));
         });
-        crate::hints::note("Tap a map, or press 1 / 2");
-        p.spawn((crate::hints::ControlHint, text(a, "Tap a map, or press 1 / 2", 11.0, CREAM.with_alpha(0.8))));
     });
     root
 }
@@ -953,28 +1311,75 @@ fn spawn_maps(commands: &mut Commands, a: &UiAssets, area: &SafeArea, best: [u32
 fn spawn_summary(commands: &mut Commands, a: &UiAssets, area: &SafeArea, s: &Summary) -> Entity {
     let mut node = root_node(area);
     node.justify_content = JustifyContent::Center;
-    let root = commands.spawn((XpEntity, Overlay, UiBlock, GlobalZIndex(22), node, BackgroundColor(Color::srgba(0.06, 0.0, 0.08, 0.6)))).id();
+    let root = commands.spawn((XpEntity, Overlay, UiBlock, GlobalZIndex(22), node, BackgroundColor(Color::srgba(0.06, 0.0, 0.08, 0.55)))).id();
     commands.entity(root).with_children(|p| {
-        panel(p, a, Node { padding: UiRect::axes(Val::Px(30.0), Val::Px(12.0)), row_gap: Val::Px(5.0), width: Val::Px(400.0), align_items: AlignItems::Center, ..default() }).with_children(|c| {
-            kicker(c, a, &format!("HOLD THE GATE - {}", MAPS[s.map % MAPS.len()].name.to_uppercase()));
-            let (title, color) = if s.won { ("GATE HELD!", GOLD) } else if s.new_best { ("NEW BEST!", GOLD) } else { ("GATE FALLEN", RED_HI) };
-            outlined(c, a, title, 38.0, color);
-            let mut row = |label: &str, value: String, color: Color| {
-                c.spawn(Node { width: Val::Percent(100.0), justify_content: JustifyContent::SpaceBetween, ..default() }).with_children(|r| {
-                    r.spawn(text(a, label, 15.0, CREAM));
-                    r.spawn((Text::new(clean(value)), font(&a.display, 19.0), TextColor(color), TextShadow { offset: Vec2::new(0.0, 2.0), color: NAVY }));
-                });
-            };
-            row("Waves cleared", format!("{} / {}", s.waves_cleared, WAVES), Color::WHITE);
-            row("Foes defeated", s.kills.to_string(), Color::WHITE);
-            row("Coins earned", s.coins.to_string(), GOLD_HI);
-            row("Best on this map", format!("wave {}", s.best), GOLD_HI);
-            c.spawn(Node { column_gap: Val::Px(8.0), margin: UiRect::top(Val::Px(8.0)), ..default() }).with_children(|r| {
-                for (label, kind, which, w) in [("RETRY", ButtonKind::Gold, GateBtn::Retry, 110.0), ("OTHER MAP", ButtonKind::Green, GateBtn::OtherMap, 120.0), ("MAIN MENU", ButtonKind::Blue, GateBtn::Menu, 120.0)] {
-                    let mut b = button(r, a, ButtonSpec::new(kind, Val::Px(w), Val::Px(44.0), 15.0), label);
-                    b.insert((which, UiBlock));
+        p.spawn(Node { column_gap: Val::Px(12.0), row_gap: Val::Px(8.0), align_items: AlignItems::Center, justify_content: JustifyContent::Center, flex_wrap: FlexWrap::Wrap, max_width: Val::Percent(98.0), ..default() }).with_children(|p| {
+            panel(p, a, Node { padding: UiRect::axes(Val::Px(28.0), Val::Px(12.0)), row_gap: Val::Px(5.0), width: Val::Px(420.0), align_items: AlignItems::Center, ..default() }).with_children(|c| {
+                let what = if s.mode == Mode::Campaign { s.diff.name().to_uppercase() } else { format!("{} CHALLENGE", s.mode.name().to_uppercase()) };
+                kicker(c, a, &format!("{} - {}", MAPS[s.map % MAPS.len()].name.to_uppercase(), what));
+                let (title, color) = if s.won { ("GATE HELD!", GOLD) } else if s.new_best { ("NEW BEST!", GOLD) } else { ("GATE FALLEN", RED_HI) };
+                outlined(c, a, title, 38.0, color);
+                if s.mode == Mode::Campaign {
+                    star_row(c, a, s.stars, 44.0);
+                    let note = match (s.won, s.stars) {
+                        (false, _) => "Hold all 15 waves to earn stars".to_string(),
+                        (true, 3) => "Flawless defence: three stars!".to_string(),
+                        (true, _) => format!("Keep {} lives for three stars", (s.max_lives * 9 + 9) / 10),
+                    };
+                    c.spawn(text(a, &note, 12.0, CREAM));
+                } else if s.won {
+                    c.spawn(disp(a, "CHALLENGE CLEARED!", 18.0, hex(0xb6ff9a)));
                 }
+                if s.unlocked {
+                    c.spawn(disp(a, &format!("{} CHALLENGE UNLOCKED!", Mode::challenge_of(s.map).name().to_uppercase()), 15.0, hex(0xb6ff9a)));
+                }
+                let mut row = |label: &str, value: String, color: Color| {
+                    c.spawn(Node { width: Val::Percent(100.0), justify_content: JustifyContent::SpaceBetween, ..default() }).with_children(|r| {
+                        r.spawn(text(a, label, 15.0, CREAM));
+                        r.spawn((Text::new(clean(value)), font(&a.display, 19.0), TextColor(color), TextShadow { offset: Vec2::new(0.0, 2.0), color: NAVY }));
+                    });
+                };
+                row("Waves cleared", format!("{} / {}", s.waves_cleared, s.waves), Color::WHITE);
+                row("Lives kept", format!("{} / {}", s.lives, s.max_lives), if s.lives * 10 >= s.max_lives * 9 { GOLD_HI } else { Color::WHITE });
+                row("Foes defeated", s.kills.to_string(), Color::WHITE);
+                row("Coins earned", s.coins.to_string(), GOLD_HI);
+                if s.mode == Mode::Campaign {
+                    c.spawn(Node { width: Val::Percent(100.0), justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::Center, ..default() }).with_children(|r| {
+                        r.spawn(text(a, &format!("Best on {}", s.diff.name()), 15.0, CREAM));
+                        star_row(r, a, s.best_stars, 20.0);
+                    });
+                }
+                c.spawn(Node { column_gap: Val::Px(6.0), margin: UiRect::top(Val::Px(8.0)), ..default() }).with_children(|r| {
+                    for (label, kind, which, w) in [("RETRY", ButtonKind::Gold, GateBtn::Retry, 92.0), ("NEXT MAP", ButtonKind::Green, GateBtn::OtherMap, 104.0), ("MAPS", ButtonKind::Blue, GateBtn::MapSelect, 80.0), ("MENU", ButtonKind::Blue, GateBtn::Menu, 80.0)] {
+                        let mut b = button(r, a, ButtonSpec::new(kind, Val::Px(w), Val::Px(44.0), 14.0), label);
+                        b.insert((which, UiBlock));
+                    }
+                });
             });
+            if s.tower_dmg.iter().any(|d| *d > 0) {
+                panel(p, a, Node { padding: UiRect::axes(Val::Px(16.0), Val::Px(12.0)), row_gap: Val::Px(4.0), width: Val::Px(260.0), flex_direction: FlexDirection::Column, ..default() }).with_children(|c| {
+                    kicker(c, a, "DAMAGE BY TOWER");
+                    let total = s.tower_dmg.iter().sum::<u32>().max(1) as f32;
+                    let top = *s.tower_dmg.iter().max().unwrap_or(&1) as f32;
+                    let mut order: Vec<usize> = (0..6).filter(|k| s.tower_dmg[*k] > 0).collect();
+                    order.sort_by_key(|k| std::cmp::Reverse(s.tower_dmg[*k]));
+                    for k in order {
+                        let d = s.tower_dmg[k] as f32;
+                        let tint = TOWER_TINTS[k];
+                        let col = Color::srgb(tint[0], tint[1], tint[2]);
+                        c.spawn(Node { width: Val::Percent(100.0), justify_content: JustifyContent::SpaceBetween, ..default() }).with_children(|r| {
+                            r.spawn(text(a, TKind::from_u8(k as u8).map_or("", |t| t.name()), 11.0, CREAM));
+                            r.spawn(text(a, &format!("{:.0}%", 100.0 * d / total), 11.0, Color::WHITE));
+                        });
+                        c.spawn((Node { width: Val::Percent(100.0), height: Val::Px(7.0), ..default() }, BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.08)), BorderRadius::all(Val::Px(3.0)))).with_children(|b| {
+                            b.spawn((Node { width: Val::Percent(100.0 * d / top), height: Val::Percent(100.0), ..default() }, BackgroundColor(col), BorderRadius::all(Val::Px(3.0))));
+                        });
+                    }
+                    if s.branches > 0 {
+                        c.spawn(text(a, &format!("{} tower{} specialised", s.branches, if s.branches == 1 { "" } else { "s" }), 10.0, CREAM.with_alpha(0.8)));
+                    }
+                });
+            }
         });
     });
     root
@@ -988,7 +1393,9 @@ fn set_text(t: &mut Text, s: &str) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn manage_ui(mut commands: Commands, bridge: Res<GateBridge>, assets: Option<Res<UiAssets>>, area: Res<SafeArea>, mut ui: ResMut<UiState>) {
+fn manage_ui(mut commands: Commands, bridge: Res<GateBridge>, assets: Option<Res<UiAssets>>, area: Res<SafeArea>, mut ui: ResMut<UiState>, windows: Query<&Window>) {
+    // Phone landscape (under ~520 px tall): the map picker drops its tagline and blurbs.
+    let short = windows.iter().next().is_some_and(|w| w.height() < 520.0);
     let Some(a) = assets else { return };
     let playing = bridge.stage != Stage::MapSelect;
     if ui.hud.is_none() && playing {
@@ -1012,20 +1419,21 @@ fn manage_ui(mut commands: Commands, bridge: Res<GateBridge>, assets: Option<Res
         ui.last_hud = None;
         ui.last_preview = None;
     }
-    // Map picker.
+    // Map picker: rebuilt when the record or the difficulty changes.
+    let key = (bridge.record, bridge.diff);
     match (ui.maps, bridge.stage == Stage::MapSelect) {
         (None, true) => {
-            ui.maps = Some(spawn_maps(&mut commands, &a, &area, bridge.best));
-            ui.last_best = bridge.best;
+            ui.maps = Some(spawn_maps(&mut commands, &a, &area, &bridge.record, bridge.diff, short));
+            ui.last_record = Some(key);
         }
         (Some(e), false) => {
             commands.entity(e).despawn();
             ui.maps = None;
         }
-        (Some(e), true) if ui.last_best != bridge.best => {
+        (Some(e), true) if ui.last_record != Some(key) => {
             commands.entity(e).despawn();
-            ui.maps = Some(spawn_maps(&mut commands, &a, &area, bridge.best));
-            ui.last_best = bridge.best;
+            ui.maps = Some(spawn_maps(&mut commands, &a, &area, &bridge.record, bridge.diff, short));
+            ui.last_record = Some(key);
         }
         _ => {}
     }
@@ -1070,11 +1478,15 @@ fn kind_color(k: u8) -> Color {
     }
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn update_ui(
     bridge: Res<GateBridge>,
     mut ui: ResMut<UiState>,
-    mut labels: Query<(&Label, &mut Text, &mut Node, Option<&mut TextColor>)>,
+    mut labels: Query<(&Label, &mut Text, &mut Node, Option<&mut TextColor>), (Without<BadgeDisc>, Without<BadgeRow>, Without<WaveFill>)>,
+    mut discs: Query<(&BadgeDisc, Option<&mut BackgroundColor>, Option<&mut Text>, Option<&mut TextColor>)>,
+    mut rows: Query<(&BadgeRow, &mut Node), (Without<Label>, Without<WaveFill>)>,
+    mut fill: Query<(&WaveFill, &mut Node), (Without<Label>, Without<BadgeRow>)>,
+    mut stars: Query<(&HudStar, &mut ImageNode)>,
     mut mode: ResMut<ModeButtons>,
     touch: Res<TouchControls>,
     mut commands: Commands,
@@ -1086,6 +1498,53 @@ fn update_ui(
     let hud_changed = ui.last_hud != Some(h);
     let preview_changed = ui.last_preview != Some(pv);
     let menu_changed = ui.last_menu != Some(bridge.menu);
+    if hud_changed {
+        for (s, mut img) in &mut stars {
+            let c = star_tint(s.0 < h.stars_now && h.mode == Mode::Campaign);
+            if img.color != c {
+                img.color = c;
+            }
+        }
+        for (f, mut n) in &mut fill {
+            if f.0 {
+                let d = if h.mode == Mode::Campaign { Display::None } else { Display::Flex };
+                if n.display != d {
+                    n.display = d;
+                }
+                continue;
+            }
+            let w = Val::Percent(100.0 * h.wave.min(h.waves) as f32 / h.waves.max(1) as f32);
+            if n.width != w {
+                n.width = w;
+            }
+        }
+    }
+    if preview_changed {
+        let p = bridge.preview;
+        for (r, mut n) in &mut rows {
+            let d = if (r.0 as usize) < p.n { Display::Flex } else { Display::None };
+            if n.display != d {
+                n.display = d;
+            }
+        }
+        for (d, bg, t, tc) in &mut discs {
+            let i = d.0 as usize;
+            if i >= p.n {
+                continue;
+            }
+            let (col, letter) = foe_badge(p.kinds[i]);
+            if let Some(mut bg) = bg {
+                bg.0 = col;
+            }
+            if let Some(mut t) = t {
+                set_text(&mut t, letter);
+            }
+            if let Some(mut tc) = tc {
+                // Dark letters on the pale discs (Boo).
+                tc.0 = if col.to_srgba().red + col.to_srgba().green > 1.5 { NAVY } else { Color::WHITE };
+            }
+        }
+    }
     if hud_changed || preview_changed || menu_changed {
         for (l, mut t, mut n, color) in &mut labels {
             match *l {
@@ -1093,7 +1552,7 @@ fn update_ui(
                 Label::Lives if hud_changed => {
                     set_text(&mut t, &format!("{}", h.lives.max(0)));
                     if let Some(mut c) = color {
-                        c.0 = if h.lives * 4 <= h.max_lives { RED_HI } else { Color::WHITE };
+                        c.0 = if h.lives * 4 <= h.max_lives && h.max_lives > 1 { hex(0xffd84a) } else { Color::WHITE };
                     }
                 }
                 Label::Wave if hud_changed => set_text(&mut t, &format!("WAVE {}/{}", h.wave, h.waves)),
@@ -1101,15 +1560,32 @@ fn update_ui(
                     let s = if h.wave >= h.waves && !h.spawning {
                         "FINAL WAVE".to_string()
                     } else if h.spawning {
-                        format!("{} foes", h.alive)
+                        format!("{} FOES", h.alive)
                     } else {
                         format!("NEXT {}:{:02}", h.timer / 60, h.timer % 60)
                     };
                     set_text(&mut t, &s);
                 }
+                Label::Towers if hud_changed => {
+                    let s = match h.mode {
+                        Mode::Campaign => String::new(),
+                        Mode::Iron => format!("IRON  {}/{} TOWERS", h.towers, h.max_towers),
+                        Mode::Heroic => "HEROIC".to_string(),
+                    };
+                    set_text(&mut t, &s);
+                }
                 Label::Speed if hud_changed => set_text(&mut t, if h.speed >= 2 { "x2" } else { "x1" }),
                 Label::Pause if hud_changed => set_text(&mut t, if h.paused { ">" } else { "||" }),
-                Label::Next if hud_changed => set_text(&mut t, if h.can_call { "CALL" } else { "..." }),
+                Label::Next if hud_changed => {
+                    let s = if !h.can_call {
+                        "WAVE MARCHING".to_string()
+                    } else if h.call_bonus > 0 {
+                        format!("CALL EARLY +{}", h.call_bonus)
+                    } else {
+                        "CALL NOW".to_string()
+                    };
+                    set_text(&mut t, &s);
+                }
                 Label::Banner if hud_changed => {
                     let d = if h.paused { Display::Flex } else { Display::None };
                     if n.display != d {
@@ -1147,16 +1623,16 @@ fn update_ui(
                         if let Some(mut c) = color {
                             c.0 = kind_color(p.kinds[i]);
                         }
-                        if n.display != Display::Flex {
-                            n.display = Display::Flex;
-                        }
-                    } else if n.display != Display::None {
-                        n.display = Display::None;
                     }
                 }
                 Label::Cost(k) if menu_changed => {
                     if let (MenuView::Build(b), Some(mut c)) = (bridge.menu, color) {
                         c.0 = if b.afford[k as usize] { GOLD_HI } else { RED_HI };
+                    }
+                }
+                Label::BranchCost(_) if menu_changed => {
+                    if let (MenuView::Card(cv), Some(mut c)) = (bridge.menu, color) {
+                        c.0 = if cv.branch_afford { GOLD_HI } else { RED_HI };
                     }
                 }
                 Label::BuildInfo if menu_changed => {
@@ -1167,15 +1643,19 @@ fn update_ui(
                                 let tk = TKind::from_u8(k).unwrap();
                                 format!("{} {}c: {}  Tap again to build", tk.name(), tk.spec(0).cost, tk.blurb())
                             }
-                            (None, None) => "Pick a tower to build here".to_string(),
+                            (None, None) => "Pick a tower to build on this pad".to_string(),
                         };
                         set_text(&mut t, &s);
                     }
                 }
                 Label::CardTitle if menu_changed => {
                     if let MenuView::Card(c) = bridge.menu {
-                        let name = TKind::from_u8(c.kind - 1).map_or("", |k| k.name());
-                        set_text(&mut t, &format!("{} LV {}", name.to_uppercase(), c.level + 1));
+                        let tk = TKind::from_u8(c.kind - 1).unwrap_or(TKind::Bombard);
+                        let s = if c.branch > 0 { tk.branch_name(c.branch).to_uppercase() } else { format!("{} LV {}", tk.name().to_uppercase(), c.level + 1) };
+                        set_text(&mut t, &s);
+                        if let Some(mut col) = color {
+                            col.0 = if c.branch > 0 { shade(branch_color(c.branch), 0.35) } else { GOLD };
+                        }
                     }
                 }
                 Label::CardLine(i) if menu_changed => {
@@ -1256,7 +1736,7 @@ fn update_ui(
     } else if bridge.pad_focus {
         match bridge.menu {
             MenuView::Build(_) => Some(if bridge.focus < 6 { GateBtn::Type(bridge.focus as u8) } else { GateBtn::Close }),
-            MenuView::Card(_) => Some([GateBtn::Upgrade, GateBtn::Sell, GateBtn::Mode, GateBtn::Close][bridge.focus.min(3)]),
+            MenuView::Card(c) => Some(card_focus(&c)[bridge.focus.min(card_focus(&c).len() - 1)]),
             MenuView::None => None,
         }
     } else {
@@ -1281,6 +1761,36 @@ fn update_ui(
         }
         ui.selected = sel;
     }
+}
+
+/// The gamepad's walk through the tower card: the branch picks while they are on offer, else upgrade.
+fn card_focus(c: &CardView) -> Vec<GateBtn> {
+    if c.branch_cost.is_some() {
+        vec![GateBtn::Branch(1), GateBtn::Branch(2), GateBtn::Sell, GateBtn::Mode, GateBtn::Close]
+    } else {
+        vec![GateBtn::Upgrade, GateBtn::Sell, GateBtn::Mode, GateBtn::Close]
+    }
+}
+
+fn btn_cmd(b: GateBtn) -> Option<Cmd> {
+    Some(match b {
+        GateBtn::Type(k) => Cmd::PickType(k),
+        GateBtn::Close => Cmd::Close,
+        GateBtn::Upgrade => Cmd::Upgrade,
+        GateBtn::Sell => Cmd::Sell,
+        GateBtn::Mode => Cmd::CycleMode,
+        GateBtn::Speed => Cmd::Speed,
+        GateBtn::Pause => Cmd::Pause,
+        GateBtn::Next => Cmd::NextWave,
+        GateBtn::Map(m) => Cmd::PickMap(m),
+        GateBtn::Retry => Cmd::Retry,
+        GateBtn::OtherMap => Cmd::OtherMap,
+        GateBtn::Branch(b) => Cmd::Branch(b),
+        GateBtn::Diff(d) => Cmd::SetDiff(d),
+        GateBtn::Challenge(m) => Cmd::PickChallenge(m),
+        GateBtn::MapSelect => Cmd::MapSelect,
+        GateBtn::Menu => return None,
+    })
 }
 
 fn gather_input(
@@ -1310,10 +1820,14 @@ fn gather_input(
         }
     };
     if bridge.stage == Stage::MapSelect {
-        for (k, i) in [(KeyCode::Digit1, 0), (KeyCode::Digit2, 1)] {
+        for (k, c) in [(KeyCode::Digit1, Cmd::PickMap(0)), (KeyCode::Digit2, Cmd::PickMap(1)), (KeyCode::Digit3, Cmd::PickChallenge(0)), (KeyCode::Digit4, Cmd::PickChallenge(1))] {
             if keys.just_pressed(k) {
-                push(&mut bridge, Cmd::PickMap(i));
+                push(&mut bridge, c);
             }
+        }
+        if keys.just_pressed(KeyCode::KeyD) || pads.iter().any(|p| p.just_pressed(GamepadButton::North)) {
+            let d = (bridge.diff as u8 + 1) % 3;
+            push(&mut bridge, Cmd::SetDiff(d));
         }
         // Gamepad: d-pad (or the shoulder buttons) moves the highlight between the maps, A starts the highlighted one, B leaves.
         let maps = MAPS.len();
@@ -1345,9 +1859,17 @@ fn gather_input(
         if keys.just_pressed(KeyCode::KeyP) || pads.iter().any(|p| p.just_pressed(GamepadButton::DPadDown)) {
             push(&mut bridge, Cmd::Pause);
         }
+        // With the final-upgrade choice on screen, 1 and 2 pick a specialisation.
+        let branching = matches!(bridge.menu, MenuView::Card(c) if c.branch_cost.is_some());
         for (i, k) in [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4, KeyCode::Digit5, KeyCode::Digit6].into_iter().enumerate() {
             if keys.just_pressed(k) {
-                push(&mut bridge, Cmd::PickType(i as u8));
+                if branching {
+                    if i < 2 {
+                        push(&mut bridge, Cmd::Branch(i as u8 + 1));
+                    }
+                } else {
+                    push(&mut bridge, Cmd::PickType(i as u8));
+                }
             }
         }
         if keys.just_pressed(KeyCode::KeyU) {
@@ -1368,7 +1890,7 @@ fn gather_input(
         // Gamepad: d-pad left/right walks the open menu, South activates the focused entry.
         let n = match bridge.menu {
             MenuView::Build(_) => 7,
-            MenuView::Card(_) => 4,
+            MenuView::Card(c) => card_focus(&c).len(),
             MenuView::None => 0,
         };
         if n > 0 {
@@ -1385,7 +1907,11 @@ fn gather_input(
                 let c = match bridge.menu {
                     MenuView::Build(_) if f < 6 => Cmd::PickType(f as u8),
                     MenuView::Build(_) => Cmd::Close,
-                    _ => [Cmd::Upgrade, Cmd::Sell, Cmd::CycleMode, Cmd::Close][f.min(3)],
+                    MenuView::Card(cv) => {
+                        let order = card_focus(&cv);
+                        btn_cmd(order[f.min(order.len() - 1)]).unwrap_or(Cmd::Close)
+                    }
+                    MenuView::None => Cmd::Close,
                 };
                 push(&mut bridge, c);
             }
@@ -1408,24 +1934,12 @@ fn gather_input(
             continue;
         }
         bridge.pad_focus = false;
-        let c = match *b {
-            GateBtn::Type(k) => Cmd::PickType(k),
-            GateBtn::Close => Cmd::Close,
-            GateBtn::Upgrade => Cmd::Upgrade,
-            GateBtn::Sell => Cmd::Sell,
-            GateBtn::Mode => Cmd::CycleMode,
-            GateBtn::Speed => Cmd::Speed,
-            GateBtn::Pause => Cmd::Pause,
-            GateBtn::Next => Cmd::NextWave,
-            GateBtn::Map(m) => Cmd::PickMap(m),
-            GateBtn::Retry => Cmd::Retry,
-            GateBtn::OtherMap => Cmd::OtherMap,
-            GateBtn::Menu => {
+        match btn_cmd(*b) {
+            Some(c) => push(&mut bridge, c),
+            None => {
                 menu.write(ReturnToMenu);
-                continue;
             }
-        };
-        push(&mut bridge, c);
+        }
     }
 }
 
@@ -1550,6 +2064,45 @@ mod tests {
     }
 
     #[test]
+    fn the_record_banks_stars_unlocks_challenges_and_round_trips() {
+        let mut r = GateRecord::default();
+        assert!(!r.challenge_open(0));
+        // Two stars on Normal: best wave and stars kept, the challenge still shut.
+        let (nb, un) = r.bank(0, Difficulty::Normal, Mode::Campaign, true, WAVES, 2);
+        assert!(nb && !un);
+        assert_eq!((r.best_wave[0], r.stars[0][1], r.best_stars(0)), (WAVES, 2, 2));
+        assert!(!r.challenge_open(0));
+        // A worse run never lowers the record.
+        r.bank(0, Difficulty::Normal, Mode::Campaign, false, 4, 0);
+        assert_eq!((r.best_wave[0], r.stars[0][1]), (WAVES, 2));
+        // Three stars on any difficulty opens the challenge, once.
+        let (_, un) = r.bank(0, Difficulty::Casual, Mode::Campaign, true, WAVES, 3);
+        assert!(un && r.challenge_open(0) && !r.challenge_open(1));
+        let (_, un) = r.bank(0, Difficulty::Veteran, Mode::Campaign, true, WAVES, 3);
+        assert!(!un, "already open");
+        // A challenge run marks the challenge cleared and leaves the campaign stars alone.
+        r.bank(0, Difficulty::Normal, Mode::Heroic, false, 3, 0);
+        assert!(!r.challenge[0]);
+        r.bank(0, Difficulty::Normal, Mode::Heroic, true, CHALLENGE_WAVES, 0);
+        assert!(r.challenge[0] && r.stars[0] == [3, 2, 3]);
+        r.diff = 2;
+        let back = GateRecord::from_json(&r.to_json());
+        assert_eq!(back, r);
+        // Old saves (best waves only) still load.
+        let old = GateRecord::from_json(r#"{"best_wave":[7,15]}"#);
+        assert_eq!((old.best_wave, old.stars, old.diff), ([7, 15], [[0; 3]; 2], 1));
+        assert_eq!(GateRecord::from_json("not json"), GateRecord::default());
+    }
+
+    #[test]
+    fn every_foe_kind_has_a_preview_badge() {
+        for k in ALL_EKINDS {
+            let (_, s) = foe_badge(k as u8);
+            assert_ne!(s, "?", "{}", k.name());
+        }
+    }
+
+    #[test]
     fn model_files_exist_in_the_asset_tree() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets");
         if !root.exists() {
@@ -1565,7 +2118,7 @@ mod tests {
         for k in 0..6u8 {
             let tk = TKind::from_u8(k).unwrap();
             let s = tk.spec(1);
-            let c = CardView { kind: k + 1, level: 1, mode: 0, up_cost: Some(150), afford: true, sell: 100, jam: false, rally: false, overdrive: false, kills: 3, dealt: 99, range: s.range, damage: s.damage, per_sec: 30.0 / s.interval, effect: s.effect };
+            let c = CardView { kind: k + 1, level: 1, mode: 0, up_cost: Some(150), afford: true, sell: 100, jam: false, rally: false, overdrive: false, kills: 3, dealt: 99, range: s.range, damage: s.damage, per_sec: 30.0 / s.interval, effect: s.effect, branch: (k % 3).min(2), branch_cost: None, branch_afford: false };
             let lines = card_lines(&c);
             assert!(lines[0].len() > 3 && lines.iter().all(|l| clean(l.clone()).is_ascii()), "{:?}", lines);
         }

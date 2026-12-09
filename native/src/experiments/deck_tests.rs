@@ -18,7 +18,7 @@ fn commands_drive_a_whole_run_and_events_stay_consistent() {
         let mut hand: std::collections::HashSet<u32> = Default::default();
         let (mut draw_n, mut discard_n) = (0i64, 0i64);
         let mut in_combat = false;
-        while !g.run.ended() && steps < 3000 {
+        while !g.run.ended() && steps < 8000 {
             steps += 1;
             if g.run.screen != Screen::Combat {
                 in_combat = false;
@@ -126,7 +126,7 @@ fn bot_runs_are_neither_trivial_nor_hopeless() {
     for seed in 0..n as u64 {
         let mut run = Run::new(1000 + seed, Hero::ALL[seed as usize % 4]);
         let mut steps = 0;
-        while !run.ended() && steps < 400 {
+        while !run.ended() && steps < 900 {
             run.bot_act();
             steps += 1;
         }
@@ -136,8 +136,86 @@ fn bot_runs_are_neither_trivial_nor_hopeless() {
     }
     let avg = depth as f32 / n as f32;
     eprintln!("bot balance: {wins}/{n} wins, average {avg:.2} stops cleared");
-    assert!(avg > 2.0 && avg < 7.0, "average depth {avg}");
+    assert!(avg > 2.0 && avg < 11.0, "average depth {avg}");
     assert!(wins < n * 9 / 10, "a bot should not win nine runs in ten ({wins}/{n})");
+}
+
+/// `JUMPMAN_DECK_AUTOPLAY`'s policy, through the same command path as the UI: it clears Act 1, takes the act-clear
+/// screen and plays on into the second act's map and fights.
+#[test]
+fn the_autoplayer_finishes_act_one_and_enters_act_two() {
+    let mut reached = 0;
+    for seed in 0..16u64 {
+        let mut g = game(500 + seed, [Character::Mario, Character::Link, Character::YoungLink, Character::Banjo][seed as usize % 4]);
+        g.run = Run::new(500 + seed, g.run.hero);
+        let mut steps = 0;
+        let mut saw_clear = false;
+        let mut act2_fight = false;
+        while !g.run.ended() && steps < 8000 {
+            steps += 1;
+            g.queue.clear();
+            g.t = g.q_end + 1.0;
+            saw_clear |= g.run.screen == Screen::ActClear;
+            act2_fight |= g.run.act == 2 && g.run.screen == Screen::Combat;
+            if let Some(cmd) = autoplay_step(&mut g) {
+                g.execute(cmd);
+            } else if g.run.screen == Screen::Combat {
+                g.run.finish_combat();
+                g.combat_open = false;
+                g.rev += 1;
+            }
+        }
+        assert!(g.run.ended(), "seed {seed} stuck at {:?} after {steps} steps", g.run.screen);
+        if g.run.act == 2 {
+            reached += 1;
+            assert!(saw_clear, "seed {seed}: Act 2 without the act-clear screen");
+            assert!(act2_fight || g.run.stats.nodes_cleared <= 8, "seed {seed}: never fought in Act 2");
+        }
+    }
+    assert!(reached >= 4, "the autoplayer reached Act 2 in {reached}/16 runs");
+}
+
+#[test]
+fn ascension_unlocks_save_and_load() {
+    let mut s = Saved::default();
+    assert_eq!((s.asc_unlocked, s.asc), (0, 0));
+    assert!(!s.bank_ascension(false, 0), "a loss opens nothing");
+    assert!(s.bank_ascension(true, 0), "the first full win opens Ascension 1");
+    assert_eq!(s.asc_unlocked, 1);
+    assert!(!s.bank_ascension(true, 0), "a win below the top level opens nothing new");
+    assert!(s.bank_ascension(true, 1));
+    assert_eq!(s.asc_unlocked, 2);
+    s.asc = 2;
+    s.best_score = 900;
+    s.wins = 3;
+    let back = Saved::from_json(&s.to_json());
+    assert_eq!(back, s);
+    // Old saves load with the ladder shut; a chosen level above the open one is clamped.
+    let old = Saved::from_json(r#"{"best_depth":5,"best_score":300,"wins":1,"runs":4,"daily":true}"#);
+    assert_eq!((old.best_depth, old.wins, old.daily, old.asc_unlocked, old.asc), (5, 1, true, 0, 0));
+    assert_eq!(Saved::from_json(r#"{"asc_unlocked":2,"asc":5}"#).asc, 2);
+    assert_eq!(Saved::from_json(r#"{"asc_unlocked":99}"#).asc_unlocked, ASCENSIONS);
+    let mut top = Saved { asc_unlocked: ASCENSIONS, ..Saved::default() };
+    assert!(!top.bank_ascension(true, ASCENSIONS), "the ladder ends");
+}
+
+#[test]
+fn the_ascension_picker_only_works_on_a_fresh_start() {
+    let mut g = game(31, Character::Mario);
+    g.cheated = true;
+    g.saved.asc_unlocked = 3;
+    g.saved.asc = 0;
+    g.run = Run::new(31, g.run.hero);
+    g.execute(Cmd::SetAscension(2));
+    assert_eq!((g.run.ascension, g.saved.asc), (2, 2));
+    g.execute(Cmd::SetAscension(5));
+    assert_eq!(g.run.ascension, 2, "not above the highest open level");
+    let n = g.run.map.rows[0][0];
+    g.execute(Cmd::Node(n));
+    g.execute(Cmd::SetAscension(0));
+    assert_eq!(g.run.ascension, 2, "locked once the run is under way");
+    assert_eq!(parse_cmd("asc.3"), Some(Cmd::SetAscension(3)));
+    assert_eq!(parse_cmd("nextact"), Some(Cmd::NextAct));
 }
 
 #[test]
