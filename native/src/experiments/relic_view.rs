@@ -146,7 +146,19 @@ pub struct Snap {
     pub hp: f32,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// The run's opening card: where you are, what to do, what you carry in from earlier runs.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct IntroView {
+    pub place: String,
+    pub goal: String,
+    pub hero: String,
+    pub stash_pct: u32,
+    pub best_floor: u32,
+    /// The heirloom the run starts with: (name, rarity).
+    pub heirloom: Option<(String, u8)>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SummaryView {
     pub victory: bool,
     pub floor: u32,
@@ -161,6 +173,10 @@ pub struct SummaryView {
     pub best_floor: u32,
     pub new_best_floor: bool,
     pub legacy_pct: u32,
+    /// The heirloom handed down to the next run: (name, rarity).
+    pub kept: Option<(String, u8)>,
+    /// Share of the run's gold banked (60 on a death, 100 on a win).
+    pub bank_pct: u32,
 }
 
 #[derive(Resource, Default)]
@@ -178,6 +194,7 @@ pub struct RelicBridge {
     pub atk_held: bool,
     pub summary: Option<SummaryView>,
     pub summary_ready: bool,
+    pub intro: Option<IntroView>,
     pub enemies: Vec<RItem>,
     /// Ported OoT / BK foes, drawn by `foes_view` (the entry in `enemies` only carries the elite ring).
     pub foes: Vec<super::foes_view::FoeItem>,
@@ -220,6 +237,7 @@ impl RelicBridge {
         self.screen = Screen::None;
         self.summary = None;
         self.summary_ready = false;
+        self.intro = None;
         self.names.clear();
         self.hud = Hud::default();
     }
@@ -398,6 +416,9 @@ fn build_shared(meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMateri
         elite_rings: [glow(materials, Color::srgba(0.4, 1.0, 1.0, 0.8)), glow(materials, Color::srgba(1.0, 0.4, 0.4, 0.8)), glow(materials, Color::srgba(1.0, 0.3, 0.8, 0.8)), glow(materials, Color::srgba(1.0, 0.6, 0.1, 0.8)), glow(materials, Color::srgba(0.5, 0.6, 1.0, 0.8))],
     }
 }
+
+/// Loot beam (height, width) multipliers by rarity: none for common, a stub for uncommon, a column for epic and up.
+const BEAM_SIZE: [(f32, f32); 5] = [(0.0, 0.0), (0.3, 0.7), (0.55, 0.9), (1.0, 1.2), (1.5, 1.7)];
 
 fn place(q: &mut Query<(&mut Transform, &mut Visibility), With<Pooled>>, e: Entity, item: &RItem, rot: Quat) {
     let Ok((mut tf, mut vis)) = q.get_mut(e) else { return };
@@ -607,7 +628,7 @@ fn sync_render(
         place(&mut q, e, &RItem { aux: 0.0, ..*item }, rot);
     }
 
-    // Drops: coins spin, potions bob, items are rarity-coloured cubes with a beam from epic up.
+    // Drops: coins spin, potions bob, items are rarity-coloured cubes with a beam from uncommon up.
     let flat = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
     for (i, item) in bridge.drops.iter().enumerate() {
         if item.kind == 0 && pools.drop[i].is_none() {
@@ -633,18 +654,27 @@ fn sync_render(
             _ => Quat::IDENTITY,
         };
         place(&mut q, e, item, rot);
-        // Beam.
-        let epic = item.kind == 3 && item.aux >= 3.0;
-        if epic || pools.beam[i].is_some() {
-            let b = *pools.beam[i].get_or_insert_with(|| hidden(&mut commands, (Mesh3d(shared.beam.clone()), MeshMaterial3d(shared.beam_mats[(item.aux as usize).min(4)].clone()))));
-            if epic {
-                commands.entity(b).insert(MeshMaterial3d(shared.beam_mats[(item.aux as usize).min(4)].clone()));
+        // Beam: from uncommon up, taller and wider with the rarity (a legendary reads across the room).
+        let lit = item.kind == 3 && item.aux >= 1.0;
+        if lit || pools.beam[i].is_some() {
+            let r = (item.aux as usize).min(4);
+            let b = *pools.beam[i].get_or_insert_with(|| hidden(&mut commands, (Mesh3d(shared.beam.clone()), MeshMaterial3d(shared.beam_mats[r].clone()))));
+            if lit {
+                commands.entity(b).insert(MeshMaterial3d(shared.beam_mats[r].clone()));
             }
             let mut beam = *item;
-            beam.kind = if epic { 1 } else { 0 };
+            beam.kind = if lit { 1 } else { 0 };
             beam.pos += Vec3::Y * 2.0;
             beam.scale = 1.0;
             place(&mut q, b, &beam, Quat::IDENTITY);
+            if lit {
+                let (h, w) = BEAM_SIZE[r];
+                if let Ok((mut tf, _)) = q.get_mut(b) {
+                    // The cylinder is centred on the drop: lift it so it stands on it.
+                    tf.translation = item.pos + Vec3::Y * (420.0 * SCALE * h * 0.5 - 20.0 * SCALE);
+                    tf.scale = Vec3::new(w, h, w);
+                }
+            }
         }
     }
 

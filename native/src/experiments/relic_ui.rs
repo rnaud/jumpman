@@ -97,6 +97,7 @@ struct UiState {
     refs: Refs,
     screen: Option<(Entity, Screen, u32, Sel)>,
     summary: Option<Entity>,
+    intro: Option<Entity>,
     sel: Sel,
 }
 
@@ -441,33 +442,69 @@ fn p_node(col: &mut ChildSpawnerCommands, a: &UiAssets, n: Perk, rank: u8, can: 
     });
 }
 
-fn spawn_summary(commands: &mut Commands, a: &UiAssets, area: &SafeArea, s: &SummaryView) -> Entity {
+/// The opening card: a title plate over the first room that fades by itself (the run is not held).
+fn spawn_intro(commands: &mut Commands, a: &UiAssets, area: &SafeArea, v: &IntroView) -> Entity {
+    let mut node = root_node(area);
+    node.justify_content = JustifyContent::FlexStart;
+    node.padding.top = Val::Px(area.top + 54.0);
+    let root = commands.spawn((XpEntity, Overlay, GlobalZIndex(24), node)).id();
+    commands.entity(root).with_children(|p| {
+        panel(p, a, Node { padding: UiRect::axes(Val::Px(26.0), Val::Px(10.0)), row_gap: Val::Px(2.0), width: Val::Px(440.0), max_width: Val::Percent(92.0), align_items: AlignItems::Center, ..default() }).with_children(|c| {
+            kicker(c, a, "RELIC DESCENT");
+            outlined(c, a, &clean(v.place.clone()), 24.0, GOLD);
+            c.spawn((Text::new(clean(v.goal.clone())), font(&a.display, 15.0), TextColor(CREAM), TextShadow { offset: Vec2::new(0.0, 2.0), color: NAVY }));
+            let mut carried = format!("{}  -  3 FLOORS, ONE RELIC", v.hero);
+            if v.stash_pct > 0 {
+                carried += &format!("  -  STASH +{}% POWER", v.stash_pct);
+            }
+            if v.best_floor > 0 {
+                carried += &format!("  -  DEEPEST {}", v.best_floor);
+            }
+            c.spawn((Text::new(clean(carried)), font(&a.body, 11.0), TextColor(Color::srgba(1.0, 1.0, 1.0, 0.75))));
+            if let Some((name, r)) = &v.heirloom {
+                c.spawn((Text::new(clean(format!("HEIRLOOM IN YOUR PACK: {name}"))), font(&a.display, 13.0), TextColor(rarity_color(*r)), TextShadow { offset: Vec2::new(0.0, 2.0), color: NAVY }));
+            }
+        });
+    });
+    root
+}
+
+fn summary_row(c: &mut ChildSpawnerCommands, a: &UiAssets, label: &str, value: String, color: Color, compact: bool) {
+    c.spawn(Node { width: Val::Percent(100.0), justify_content: JustifyContent::SpaceBetween, ..default() }).with_children(|r| {
+        r.spawn(text(a, label, if compact { 11.0 } else { 14.0 }, CREAM));
+        r.spawn((Text::new(clean(value)), font(&a.display, if compact { 13.0 } else { 17.0 }), TextColor(color), TextShadow { offset: Vec2::new(0.0, 2.0), color: NAVY }));
+    });
+}
+
+fn spawn_summary(commands: &mut Commands, a: &UiAssets, area: &SafeArea, s: &SummaryView, compact: bool) -> Entity {
     let mut node = root_node(area);
     node.justify_content = JustifyContent::Center;
     let root = commands.spawn((XpEntity, Overlay, SummaryRoot, GlobalZIndex(26), node, BackgroundColor(if s.victory { Color::srgba(0.1, 0.07, 0.0, 0.66) } else { Color::srgba(0.06, 0.0, 0.08, 0.66) }))).id();
     commands.entity(root).with_children(|p| {
-        panel(p, a, Node { padding: UiRect::axes(Val::Px(28.0), Val::Px(10.0)), row_gap: Val::Px(3.0), width: Val::Px(420.0), align_items: AlignItems::Center, ..default() }).with_children(|c| {
+        panel(p, a, Node { padding: UiRect::axes(Val::Px(28.0), Val::Px(if compact { 5.0 } else { 10.0 })), row_gap: Val::Px(if compact { 0.0 } else { 3.0 }), width: Val::Px(if compact { 460.0 } else { 420.0 }), align_items: AlignItems::Center, ..default() }).with_children(|c| {
             kicker(c, a, "RELIC DESCENT");
-            outlined(c, a, if s.victory { "RELIC CLAIMED!" } else { "YOU FELL" }, 34.0, if s.victory { GOLD } else { RED_HI });
-            let mut row = |label: &str, value: String, color: Color| {
-                c.spawn(Node { width: Val::Percent(100.0), justify_content: JustifyContent::SpaceBetween, ..default() }).with_children(|r| {
-                    r.spawn(text(a, label, 14.0, CREAM));
-                    r.spawn((Text::new(clean(value)), font(&a.display, 17.0), TextColor(color), TextShadow { offset: Vec2::new(0.0, 2.0), color: NAVY }));
-                });
-            };
-            row("Floor reached", format!("{} / {}", s.floor, FLOORS), Color::WHITE);
-            row("Level", s.level.to_string(), Color::WHITE);
-            row("Foes defeated", s.kills.to_string(), Color::WHITE);
-            row("Gear found", format!("{} (best {})", s.items, RARITIES[(s.best_rarity as usize).min(4)].name()), rarity_color(s.best_rarity));
-            row("Time", clock(s.secs), Color::WHITE);
-            row("Gold banked", format!("+{}", s.banked), GOLD_HI);
-            row("Stash", format!("{}  (+{}% power)", s.stash, s.legacy_pct), GOLD_HI);
-            if s.new_best_floor {
-                row("New deepest floor", s.best_floor.to_string(), GOLD);
+            outlined(c, a, if s.victory { "RELIC CLAIMED!" } else { "YOU FELL" }, if compact { 24.0 } else { 34.0 }, if s.victory { GOLD } else { RED_HI });
+            let row = |c: &mut ChildSpawnerCommands, label: &str, value: String, color: Color| summary_row(c, a, label, value, color, compact);
+            row(c, "Floor reached", format!("{} / {}", s.floor, FLOORS), Color::WHITE);
+            row(c, "Level", s.level.to_string(), Color::WHITE);
+            row(c, "Foes defeated", s.kills.to_string(), Color::WHITE);
+            row(c, "Gear found", format!("{} (best {})", s.items, RARITIES[(s.best_rarity as usize).min(4)].name()), rarity_color(s.best_rarity));
+            row(c, "Time", clock(s.secs), Color::WHITE);
+            // What the run leaves behind: banked gold, the stash's power, the heirloom for the next run.
+            c.spawn((Node { width: Val::Percent(100.0), height: Val::Px(2.0), margin: UiRect::vertical(Val::Px(if compact { 2.0 } else { 4.0 })), ..default() }, BackgroundColor(GOLD.with_alpha(0.35))));
+            kicker(c, a, if s.victory { "YOU KEEP" } else { "YOU KEEP, EVEN IN DEFEAT" });
+            row(c, &format!("Gold banked ({}%)", s.bank_pct), format!("+{} of {}", s.banked, s.gold), GOLD_HI);
+            row(c, "Stash", format!("{}  (+{}% power)", s.stash, s.legacy_pct), GOLD_HI);
+            match &s.kept {
+                Some((name, r)) => row(c, "Heirloom for next run", name.clone(), rarity_color(*r)),
+                None => row(c, "Heirloom for next run", "none (find uncommon gear)".into(), Color::srgba(1.0, 1.0, 1.0, 0.55)),
             }
-            c.spawn(Node { column_gap: Val::Px(12.0), margin: UiRect::top(Val::Px(6.0)), ..default() }).with_children(|r| {
+            if s.new_best_floor {
+                row(c, "New deepest floor", s.best_floor.to_string(), GOLD);
+            }
+            c.spawn(Node { column_gap: Val::Px(12.0), margin: UiRect::top(Val::Px(if compact { 3.0 } else { 6.0 })), ..default() }).with_children(|r| {
                 for (label, kind, act, w) in [("RETRY", ButtonKind::Gold, Act::Retry, 170.0), ("MAIN MENU", ButtonKind::Blue, Act::Menu, 150.0)] {
-                    let mut b = button(r, a, ButtonSpec::new(kind, Val::Px(w), Val::Px(44.0), 19.0), label);
+                    let mut b = button(r, a, ButtonSpec::new(kind, Val::Px(w), Val::Px(if compact { 36.0 } else { 44.0 }), if compact { 16.0 } else { 19.0 }), label);
                     b.insert(act);
                 }
             });
@@ -508,8 +545,16 @@ fn manage_ui(mut commands: Commands, bridge: Res<RelicBridge>, assets: Option<Re
         };
         ui.screen = e.map(|e| (e, bridge.screen, bridge.snap_gen, ui.sel));
     }
-    match (ui.summary, bridge.summary) {
-        (None, Some(s)) => ui.summary = Some(spawn_summary(&mut commands, &a, &area, &s)),
+    match (ui.intro, &bridge.intro) {
+        (None, Some(v)) => ui.intro = Some(spawn_intro(&mut commands, &a, &area, v)),
+        (Some(e), None) => {
+            commands.entity(e).despawn();
+            ui.intro = None;
+        }
+        _ => {}
+    }
+    match (ui.summary, &bridge.summary) {
+        (None, Some(s)) => ui.summary = Some(spawn_summary(&mut commands, &a, &area, s, touch.visible)),
         (Some(e), None) => {
             commands.entity(e).despawn();
             ui.summary = None;

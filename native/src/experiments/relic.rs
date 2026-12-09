@@ -94,6 +94,8 @@ const SUMMARY_LOCKOUT: f64 = 1.1;
 const FLAME: &str = "actors/flame/red_flame_geo.glb";
 /// Drops and labels beyond this distance from the player are not drawn.
 const DRAW_RANGE: f32 = 3600.0;
+/// How long the run's opening card stays up (any attack, dodge or menu button clears it sooner).
+const INTRO_SECS: f64 = 4.0;
 
 // ---------------------------------------------------------------------------------------------
 // Persistent meta progression
@@ -105,11 +107,13 @@ pub struct Meta {
     pub best_floor: u32,
     pub victories: u32,
     pub filter_commons: bool,
+    /// The piece of gear the last run handed down (it waits in the pack of the next run).
+    pub heirloom: Option<Item>,
 }
 
 impl Default for Meta {
     fn default() -> Self {
-        Self { stash: 0, best_floor: 0, victories: 0, filter_commons: true }
+        Self { stash: 0, best_floor: 0, victories: 0, filter_commons: true, heirloom: None }
     }
 }
 
@@ -119,7 +123,7 @@ fn meta_path() -> std::path::PathBuf {
 
 pub fn load_meta() -> Meta {
     let Some(v) = std::fs::read_to_string(meta_path()).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()) else { return Meta::default() };
-    Meta { stash: v["stash"].as_u64().unwrap_or(0) as u32, best_floor: v["best_floor"].as_u64().unwrap_or(0) as u32, victories: v["victories"].as_u64().unwrap_or(0) as u32, filter_commons: v["filter_commons"].as_bool().unwrap_or(true) }
+    Meta { stash: v["stash"].as_u64().unwrap_or(0) as u32, best_floor: v["best_floor"].as_u64().unwrap_or(0) as u32, victories: v["victories"].as_u64().unwrap_or(0) as u32, filter_commons: v["filter_commons"].as_bool().unwrap_or(true), heirloom: heirloom_from_json(&v["heirloom"]) }
 }
 
 pub fn save_meta(m: &Meta) {
@@ -127,7 +131,7 @@ pub fn save_meta(m: &Meta) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let _ = std::fs::write(path, serde_json::json!({ "stash": m.stash, "best_floor": m.best_floor, "victories": m.victories, "filter_commons": m.filter_commons }).to_string());
+    let _ = std::fs::write(path, serde_json::json!({ "stash": m.stash, "best_floor": m.best_floor, "victories": m.victories, "filter_commons": m.filter_commons, "heirloom": m.heirloom.as_ref().map(heirloom_to_json) }).to_string());
 }
 
 /// What the first run teaches, one lesson at a time, when the situation first calls for it (a contextual
@@ -161,6 +165,11 @@ pub fn banked_gold(run_gold: u32, victory: bool) -> u32 {
 
 fn run_seed() -> u64 {
     std::env::var("JUMPMAN_RELIC_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64))
+}
+
+/// Runs started with a cheat or capture hook never touch the saved meta.
+fn hooked_run() -> bool {
+    ["JUMPMAN_RELIC_GOD", "JUMPMAN_RELIC_LEVEL", "JUMPMAN_RELIC_GIVE", "JUMPMAN_RELIC_END", "JUMPMAN_RELIC_FLOOR", "JUMPMAN_RELIC_TELEPORT"].iter().any(|k| env_flag(k))
 }
 
 fn env_flag(name: &str) -> bool {
@@ -274,6 +283,10 @@ pub struct RelicDescentExperiment {
     lesson_at: f64,
     /// Why this run fell back to generated floors (shown once at the start).
     no_real: Option<String>,
+    /// The heirloom this run started with (named on the intro card and in the arrival lines).
+    inherited: Option<Item>,
+    /// When the opening card goes away (run clock).
+    intro_until: f64,
     /// Last spot Mario stood on the floor plan (a fall off a real floor puts him back there).
     safe: [f64; 3],
     /// Arrival messages shown one after another (a toast replaces the one before it).
@@ -351,6 +364,8 @@ impl RelicDescentExperiment {
             taught: 0,
             lesson_at: -10.0,
             no_real: None,
+            inherited: None,
+            intro_until: 0.0,
             safe: [0.0; 3],
             queued: Default::default(),
             queue_at: 0.0,
@@ -671,6 +686,17 @@ impl RelicDescentExperiment {
         let plan = self.real_plan(host, seed);
         self.core = Relic::with_plan(seed, hero, start_floor, self.meta.stash, plan);
         self.core.filter_commons = self.meta.filter_commons;
+        // Last run's heirloom waits in the pack (worn if its slot is empty); it is used up, the next run's end keeps a new one.
+        self.inherited = None;
+        if let Some(mut h) = self.meta.heirloom.take() {
+            h.id = self.core.new_item_id();
+            if self.core.give_item(h) {
+                self.inherited = Some(h);
+            }
+            if !hooked_run() {
+                save_meta(&self.meta);
+            }
+        }
         self.enter_world(host);
         self.mood(host);
         self.last_action = 0;
@@ -709,13 +735,26 @@ impl RelicDescentExperiment {
             }
             _ => {}
         }
+        // The opening card names the place and the goal (the arrival lines wait until it has gone).
+        let place = match &self.core.dungeon.real {
+            Some(src) => src.title.clone(),
+            None => format!("FLOOR {}", self.core.floor),
+        };
+        let goal = if self.core.dungeon.boss_floor { "THE BOMB KING HOLDS THE RELIC" } else if self.first_run { "DESCEND, FIND THE GOLDEN LIGHT" } else { "ONCE MORE INTO THE DEEP" };
+        host.relic.intro = Some(IntroView {
+            place,
+            goal: goal.into(),
+            hero: self.core.hero.label().to_uppercase(),
+            stash_pct: (legacy_bonus(self.meta.stash) * 100.0).round() as u32,
+            best_floor: self.meta.best_floor,
+            heirloom: self.inherited.map(|h| (h.name(), h.rarity as u8)),
+        });
+        self.intro_until = self.t + INTRO_SECS;
         self.queued.clear();
-        self.queue_at = self.t;
-        self.queue(if self.first_run { "DESCEND, FIND THE RELIC" } else { "ONCE MORE INTO THE DEEP" }, 1.8);
+        self.queue_at = self.t + INTRO_SECS;
         if let Some(why) = self.no_real.take() {
             self.queue(&why, 3.0);
         }
-        self.announce();
         self.first_run = false;
     }
 
@@ -937,9 +976,12 @@ impl RelicDescentExperiment {
     fn finish(&mut self, host: &mut Host) {
         let s = self.core.summary();
         let banked = banked_gold(s.gold, s.victory);
-        let cheated = ["JUMPMAN_RELIC_GOD", "JUMPMAN_RELIC_LEVEL", "JUMPMAN_RELIC_GIVE", "JUMPMAN_RELIC_END", "JUMPMAN_RELIC_FLOOR", "JUMPMAN_RELIC_TELEPORT"].iter().any(|k| env_flag(k));
+        let cheated = hooked_run();
         let new_best = !cheated && s.floor > self.meta.best_floor;
+        // The rarest piece worn or carried is handed down to the next run (death keeps part of the loot).
+        let kept = pick_heirloom(self.core.equipment.slots.iter().flatten().chain(self.core.bag.iter()));
         if !cheated {
+            self.meta.heirloom = kept;
             self.meta.stash += banked;
             if new_best {
                 self.meta.best_floor = s.floor;
@@ -950,7 +992,7 @@ impl RelicDescentExperiment {
             save_meta(&self.meta);
         }
         self.over_at = self.t;
-        host.relic.summary = Some(SummaryView { victory: s.victory, floor: s.floor, level: s.level, kills: s.kills, gold: s.gold, items: s.items, best_rarity: s.best_rarity, secs: s.secs, banked, stash: self.meta.stash, best_floor: self.meta.best_floor.max(s.floor), new_best_floor: new_best, legacy_pct: (legacy_bonus(self.meta.stash) * 100.0).round() as u32 });
+        host.relic.summary = Some(SummaryView { victory: s.victory, floor: s.floor, level: s.level, kills: s.kills, gold: s.gold, items: s.items, best_rarity: s.best_rarity, secs: s.secs, banked, stash: self.meta.stash, best_floor: self.meta.best_floor.max(s.floor), new_best_floor: new_best, legacy_pct: (legacy_bonus(self.meta.stash) * 100.0).round() as u32, kept: kept.map(|k| (k.name(), k.rarity as u8)), bank_pct: if s.victory { 100 } else { 60 } });
         host.relic.summary_ready = false;
         host.relic.screen = Screen::None;
         self.summary_sent = true;
@@ -961,21 +1003,38 @@ impl RelicDescentExperiment {
     /// ceilings it drops lower and closer until it sees the hero (rays against the scene's collision), easing back out.
     fn camera(&mut self, host: &mut Host, dt: f64) {
         let focus = DVec3::from(host.render_pos()) + DVec3::new(0.0, 80.0, 0.0);
-        let yaw = host.rig.yaw;
+        let mut yaw = host.rig.yaw;
         let (mut pitch, mut dist) = (0.95f64, 1500.0f64);
         if self.core.dungeon.real.is_some() {
             let world = host.sim.mario.world.clone();
-            let mut best = (0.95f64, 0.0f64);
+            let old = env_flag("JUMPMAN_RELIC_CAM_OLD");
             // Higher first (looking down past the side walls of a corridor), then lower under a low ceiling.
-            let pitches: &[f64] = if env_flag("JUMPMAN_RELIC_CAM_OLD") { &[0.95, 0.8, 0.66, 0.52, 0.4] } else { &[0.95, 1.12, 1.28, 0.8, 0.66, 0.52, 0.4, 1.45] };
-            for &p in pitches {
-                let dir = DVec3::new(yaw.sin() * p.cos(), p.sin(), yaw.cos() * p.cos());
-                let t = crate::camera::rig::camera_ray(&world, focus, dir, 1500.0).map_or(1500.0, |t| (t - 60.0).max(if env_flag("JUMPMAN_RELIC_CAM_OLD") { 220.0 } else { 90.0 }));
-                if t > best.1 + 1.0 {
-                    best = (p, t);
+            let pitches: &[f64] = if old { &[0.95, 0.8, 0.66, 0.52, 0.4] } else { &[0.95, 1.12, 1.28, 0.8, 0.66, 0.52, 0.4, 1.45] };
+            let best_at = |yaw: f64| {
+                let mut best = (0.95f64, 0.0f64);
+                for &p in pitches {
+                    let dir = DVec3::new(yaw.sin() * p.cos(), p.sin(), yaw.cos() * p.cos());
+                    let t = crate::camera::rig::camera_ray(&world, focus, dir, 1500.0).map_or(1500.0, |t| (t - 60.0).max(if old { 220.0 } else { 90.0 }));
+                    if t > best.1 + 1.0 {
+                        best = (p, t);
+                    }
+                    if t >= 1150.0 {
+                        break;
+                    }
                 }
-                if t >= 1150.0 {
-                    break;
+                best
+            };
+            let mut best = best_at(yaw);
+            // Pinned against a slope or a wall behind the hero (a close-up from straight above): swing round to the side
+            // with room, easing the camera's yaw over (the stick follows the camera, so it turns gently).
+            // A view from nearly straight above (pitch past 1.3) reads as badly as a close-up.
+            let score = |b: (f64, f64)| if b.0 > 1.3 { b.1 * 0.4 } else { b.1 };
+            if !old && (best.1 < 650.0 || best.0 > 1.3) {
+                if let Some((dy, b)) = [0.6f64, -0.6, 1.2, -1.2, 1.9, -1.9, 3.1].iter().map(|dy| (*dy, best_at(yaw + dy))).filter(|(_, b)| score(*b) > score(best) + 250.0).max_by(|a, b| score(a.1).total_cmp(&score(b.1))) {
+                    let k = 1.0 - (-1.8 * dt).exp();
+                    host.rig.yaw += dy * k;
+                    yaw = host.rig.yaw;
+                    best = if k > 0.5 { b } else { best_at(yaw) };
                 }
             }
             // Pull in at once (never look through a wall), ease back out.
@@ -1285,8 +1344,13 @@ impl RelicDescentExperiment {
                     DropKind::Potion => (1, 0, 0),
                     DropKind::Item => (2, d.item.id, d.item.rarity as u8),
                 };
-                if kind == 2 && !b.names.contains_key(&id) {
-                    b.names.insert(id, d.item.name());
+                if kind == 2 {
+                    // In-world compare: a drop that beats what is worn in its slot says so on its label.
+                    let worn = core.equipment.slots[core.equipment.target(d.item.slot)].map_or(-1.0, |e| e.power());
+                    let name = if d.item.power() > worn + 0.5 { format!("{} - UPGRADE", d.item.name()) } else { d.item.name() };
+                    if b.names.get(&id) != Some(&name) {
+                        b.names.insert(id, name);
+                    }
                 }
                 b.labels[nlabels] = LabelView { on: true, pos: at_floor(w, dg, d.pos, bob + pop), id, kind, rarity };
                 nlabels += 1;
@@ -1643,6 +1707,10 @@ impl Experiment for RelicDescentExperiment {
     fn frame(&mut self, host: &mut Host, dt: f64) {
         self.t += dt;
         self.hitstop = (self.hitstop - dt).max(0.0);
+        if host.relic.intro.is_some() && (self.t >= self.intro_until || self.core.over || host.relic.atk_held || host.relic.screen != Screen::None) {
+            host.relic.intro = None;
+            self.queue_at = self.queue_at.min(self.t);
+        }
         self.pump_toasts(host);
         self.shake.update(dt as f32);
         self.hurt_pop.update(dt as f32, 3.2);

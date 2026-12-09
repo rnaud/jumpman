@@ -479,6 +479,47 @@ pub fn compare(new: &Item, old: Option<&Item>) -> Compare {
     Compare { base_delta: new.base - old.map_or(0.0, |o| o.base), rows, power_delta: new.power() - old.map_or(0.0, |o| o.power()) }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Heirloom: the one piece of gear a run leaves behind for the next (death keeps part of the loot)
+// ---------------------------------------------------------------------------------------------
+
+/// The piece a finished run hands down: the rarest item worn or carried (the most powerful among equals). Common gear
+/// is not worth keeping.
+pub fn pick_heirloom<'a>(items: impl IntoIterator<Item = &'a Item>) -> Option<Item> {
+    items.into_iter().filter(|i| i.rarity >= Rarity::Uncommon).max_by(|a, b| a.rarity.cmp(&b.rarity).then(a.power().total_cmp(&b.power()))).copied()
+}
+
+/// The heirloom as saved in the meta file: `[slot, rarity, ilvl, base_idx, base, legendary or -1, stat, value, ...]`.
+pub fn heirloom_to_json(i: &Item) -> serde_json::Value {
+    let mut v = vec![serde_json::json!(i.slot as u8), serde_json::json!(i.rarity as u8), serde_json::json!(i.ilvl), serde_json::json!(i.base_idx), serde_json::json!(i.base), serde_json::json!(i.legendary.map_or(-1, |l| l as i32))];
+    for a in i.affixes() {
+        v.push(serde_json::json!(a.stat as u8));
+        v.push(serde_json::json!(a.value));
+    }
+    serde_json::Value::Array(v)
+}
+
+/// The saved heirloom back (with id 0: the run gives it a fresh one); `None` for anything malformed.
+pub fn heirloom_from_json(v: &serde_json::Value) -> Option<Item> {
+    let a = v.as_array()?;
+    let num = |k: usize| a.get(k).and_then(|x| x.as_f64());
+    let slot = [Slot::Weapon, Slot::Armor, Slot::Boots, Slot::Charm].get(num(0)? as usize).copied()?;
+    let rarity = RARITIES.get(num(1)? as usize).copied()?;
+    let legendary = match num(5)? as i32 {
+        -1 => None,
+        k => Some(LEGENDARIES.get(k as usize).copied()?),
+    };
+    let mut affixes = [Affix { stat: Stat::Damage, value: 0.0 }; MAX_AFFIX];
+    let mut n = 0;
+    let mut k = 6;
+    while k + 1 < a.len() && n < MAX_AFFIX {
+        affixes[n] = Affix { stat: ALL_STATS.get(num(k)? as usize).copied()?, value: num(k + 1)? as f32 };
+        n += 1;
+        k += 2;
+    }
+    Some(Item { id: 0, slot, rarity, ilvl: num(2)? as u16, base_idx: num(3)? as u8, base: num(4)? as f32, n: n as u8, affixes, legendary })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -632,5 +673,20 @@ mod tests {
         assert!(c.power_delta > 0.0);
         let fresh = compare(&new, None);
         assert!(fresh.rows.iter().all(|r| r.delta == r.value) && fresh.base_delta == 12.0);
+    }
+
+    #[test]
+    fn the_heirloom_is_the_rarest_piece_and_survives_the_save_file() {
+        let mut rng = super::super::swarm_core::Rng::new(9);
+        let items: Vec<Item> = (0..40).map(|k| roll_drop(&mut rng, k, DropSource::Chest, 1 + k % 3, 3)).collect();
+        let h = pick_heirloom(&items).expect("forty rolls hold something above common");
+        assert!(items.iter().all(|i| i.rarity <= h.rarity));
+        let back = heirloom_from_json(&heirloom_to_json(&h)).unwrap();
+        assert_eq!((back.slot, back.rarity, back.ilvl, back.base_idx, back.legendary, back.n), (h.slot, h.rarity, h.ilvl, h.base_idx, h.legendary, h.n));
+        assert!((back.power() - h.power()).abs() < 1e-3);
+        assert_eq!(back.name(), h.name());
+        let commons: Vec<Item> = items.iter().filter(|i| i.rarity == Rarity::Common).copied().collect();
+        assert!(pick_heirloom(&commons).is_none(), "common gear is not kept");
+        assert!(heirloom_from_json(&serde_json::json!([9, 1])).is_none());
     }
 }
