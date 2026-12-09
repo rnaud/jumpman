@@ -1079,7 +1079,10 @@ impl StarSwarmExperiment {
     }
 
     fn publish(&mut self, host: &mut Host) {
-        let a = host.alpha.clamp(0.0, 1.0) as f32;
+        // Frozen (an upgrade pick, the briefing, a pause): draw the last tick as it is. Blending between the last two ticks
+        // by the fixed clock's overstep, which keeps cycling while nothing steps, shook every foe left and right.
+        let frozen = self.core.choices.is_some() || self.briefing || self.core.paused();
+        let a = if frozen { 1.0 } else { host.alpha.clamp(0.0, 1.0) as f32 };
         let t = self.t as f32;
         let me = self.core.player.pos;
         let lerp = |p: [f32; 2], q: [f32; 2]| [p[0] + (q[0] - p[0]) * a, p[1] + (q[1] - p[1]) * a];

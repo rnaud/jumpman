@@ -336,6 +336,7 @@ pub struct GateViewPlugin;
 
 impl Plugin for GateViewPlugin {
     fn build(&self, app: &mut App) {
+        app.init_resource::<super::gate_icons::GateIcons>().add_systems(Startup, super::gate_icons::make_icons);
         app.init_resource::<GateBridge>().init_resource::<Pools>().init_resource::<UiState>().add_systems(
             Update,
             (sync_render, manage_ui, update_ui, gather_input, world_taps, overlay_display).chain().after(super::run_frame).run_if(|b: Res<GateBridge>| b.active),
@@ -1131,7 +1132,7 @@ pub fn branch_color(b: u8) -> Color {
     if b == 1 { hex(0xe8603a) } else { hex(0x3a8fe8) }
 }
 
-fn spawn_menu(commands: &mut Commands, a: &UiAssets, area: &SafeArea, menu: &MenuView) -> Option<Entity> {
+fn spawn_menu(commands: &mut Commands, a: &UiAssets, area: &SafeArea, menu: &MenuView, icons: &super::gate_icons::GateIcons, coins: u32) -> Option<Entity> {
     match menu {
         MenuView::None => None,
         MenuView::Build(b) => {
@@ -1156,14 +1157,34 @@ fn spawn_menu(commands: &mut Commands, a: &UiAssets, area: &SafeArea, menu: &Men
                 .with_children(|i| {
                     i.spawn((Label::BuildInfo, text(a, "Pick a tower", 12.0, CREAM)));
                 });
+                // What you can spend, right above what it buys.
+                p.spawn((
+                    Node { padding: UiRect::axes(Val::Px(10.0), Val::Px(2.0)), column_gap: Val::Px(5.0), align_items: AlignItems::Center, border: UiRect::all(Val::Px(2.0)), ..default() },
+                    BackgroundColor(Color::srgba(0.04, 0.09, 0.28, 0.92)),
+                    BorderColor::all(GOLD),
+                    BorderRadius::all(Val::Px(10.0)),
+                    UiBlock,
+                ))
+                .with_children(|r| {
+                    r.spawn(text(a, "YOU HAVE", 11.0, CREAM));
+                    icon(r, &a.coin, 15.0);
+                    r.spawn((Label::Coins, disp(a, &coins.to_string(), 16.0, GOLD_HI)));
+                });
                 p.spawn((Node { column_gap: Val::Px(5.0), padding: UiRect::all(Val::Px(5.0)), border: UiRect::all(Val::Px(3.0)), ..default() }, BackgroundColor(Color::srgba(0.04, 0.09, 0.28, 0.9)), BorderColor::all(GOLD), BorderRadius::all(Val::Px(14.0)), UiBlock)).with_children(|row| {
                     for k in 0..6u8 {
                         let tint = TOWER_TINTS[k as usize];
-                        let mut btn = button(row, a, ButtonSpec::new(ButtonKind::Chip, Val::Px(62.0), Val::Px(58.0), 11.0), "");
-                        btn.insert((GateBtn::Type(k), UiBlock, Node { width: Val::Px(62.0), height: Val::Px(58.0), flex_direction: FlexDirection::Column, justify_content: JustifyContent::Center, align_items: AlignItems::Center, border: UiRect::all(Val::Px(3.0)), row_gap: Val::Px(1.0), flex_shrink: 0.0, ..default() }));
+                        let mut btn = button(row, a, ButtonSpec::new(ButtonKind::Chip, Val::Px(64.0), Val::Px(68.0), 11.0), "");
+                        btn.insert((GateBtn::Type(k), UiBlock, Node { width: Val::Px(64.0), height: Val::Px(68.0), flex_direction: FlexDirection::Column, justify_content: JustifyContent::Center, align_items: AlignItems::Center, border: UiRect::all(Val::Px(3.0)), row_gap: Val::Px(1.0), flex_shrink: 0.0, ..default() }));
                         btn.with_children(|c| {
-                            // A swatch of the tower's colour.
-                            c.spawn((Node { width: Val::Px(16.0), height: Val::Px(16.0), border: UiRect::all(Val::Px(2.0)), ..default() }, BackgroundColor(Color::srgb(tint[0], tint[1], tint[2])), BorderColor::all(NAVY), BorderRadius::all(Val::Px(8.0))));
+                            // A picture of the tower (its colour frames it).
+                            match icons.get(k as usize) {
+                                Some(img) => {
+                                    c.spawn((Node { width: Val::Px(26.0), height: Val::Px(26.0), ..default() }, ImageNode::new(img)));
+                                }
+                                None => {
+                                    c.spawn((Node { width: Val::Px(16.0), height: Val::Px(16.0), border: UiRect::all(Val::Px(2.0)), ..default() }, BackgroundColor(Color::srgb(tint[0], tint[1], tint[2])), BorderColor::all(NAVY), BorderRadius::all(Val::Px(8.0))));
+                                }
+                            }
                             c.spawn(text(a, SHORT_NAMES[k as usize], 10.0, Color::srgb(tint[0] * 0.4 + 0.6, tint[1] * 0.4 + 0.6, tint[2] * 0.4 + 0.6)));
                             c.spawn(Node { column_gap: Val::Px(2.0), align_items: AlignItems::Center, ..default() }).with_children(|r| {
                                 icon(r, &a.coin, 11.0);
@@ -1171,7 +1192,7 @@ fn spawn_menu(commands: &mut Commands, a: &UiAssets, area: &SafeArea, menu: &Men
                             });
                         });
                     }
-                    small_button(row, a, ButtonKind::Red, 34.0, 58.0, 14.0, "X", GateBtn::Close, None);
+                    small_button(row, a, ButtonKind::Red, 34.0, 68.0, 14.0, "X", GateBtn::Close, None);
                 });
             });
             Some(root)
@@ -1195,8 +1216,11 @@ fn spawn_menu(commands: &mut Commands, a: &UiAssets, area: &SafeArea, menu: &Men
                 .id();
             let tk = TKind::from_u8(c.kind - 1).unwrap_or(TKind::Bombard);
             commands.entity(root).with_children(|p| {
-                p.spawn(Node { justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::Center, ..default() }).with_children(|r| {
-                    r.spawn(Node { flex_direction: FlexDirection::Column, ..default() }).with_children(|t| {
+                p.spawn(Node { justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::Center, column_gap: Val::Px(6.0), ..default() }).with_children(|r| {
+                    if let Some(img) = icons.get(tk as usize) {
+                        r.spawn((Node { width: Val::Px(34.0), height: Val::Px(34.0), flex_shrink: 0.0, ..default() }, ImageNode::new(img)));
+                    }
+                    r.spawn(Node { flex_direction: FlexDirection::Column, flex_grow: 1.0, ..default() }).with_children(|t| {
                         t.spawn((Label::CardTitle, Text::new("TOWER"), font(&a.display, 15.0), TextColor(GOLD), TextShadow { offset: Vec2::new(0.0, 2.0), color: NAVY }));
                         // Level pips: three, plus a fourth in the branch colour once specialised.
                         t.spawn(Node { column_gap: Val::Px(3.0), margin: UiRect::top(Val::Px(1.0)), ..default() }).with_children(|pp| {
@@ -1208,6 +1232,11 @@ fn spawn_menu(commands: &mut Commands, a: &UiAssets, area: &SafeArea, menu: &Men
                         });
                     });
                     small_button(r, a, ButtonKind::Red, 28.0, 24.0, 12.0, "X", GateBtn::Close, None);
+                });
+                p.spawn(Node { column_gap: Val::Px(4.0), align_items: AlignItems::Center, ..default() }).with_children(|r| {
+                    r.spawn(text(a, "YOU HAVE", 10.0, CREAM));
+                    icon(r, &a.coin, 12.0);
+                    r.spawn((Label::Coins, disp(a, &coins.to_string(), 13.0, GOLD_HI)));
                 });
                 for i in 0..3u8 {
                     p.spawn((Label::CardLine(i), text(a, "", 11.0, if i == 2 { CREAM.with_alpha(0.85) } else { Color::WHITE })));
@@ -1393,7 +1422,7 @@ fn set_text(t: &mut Text, s: &str) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn manage_ui(mut commands: Commands, bridge: Res<GateBridge>, assets: Option<Res<UiAssets>>, area: Res<SafeArea>, mut ui: ResMut<UiState>, windows: Query<&Window>) {
+fn manage_ui(mut commands: Commands, bridge: Res<GateBridge>, assets: Option<Res<UiAssets>>, icons: Res<super::gate_icons::GateIcons>, area: Res<SafeArea>, mut ui: ResMut<UiState>, windows: Query<&Window>) {
     // Phone landscape (under ~520 px tall): the map picker drops its tagline and blurbs.
     let short = windows.iter().next().is_some_and(|w| w.height() < 520.0);
     let Some(a) = assets else { return };
@@ -1401,10 +1430,16 @@ fn manage_ui(mut commands: Commands, bridge: Res<GateBridge>, assets: Option<Res
     if ui.hud.is_none() && playing {
         ui.hud = Some(spawn_hud(&mut commands, &a, &area));
         ui.banner = Some(spawn_banner(&mut commands, &a, &area));
+        // Fresh widgets: fill them on the next update even if the numbers did not change since the map picker.
+        ui.last_hud = None;
     }
     // The wave preview gives way to the summary card.
     match (ui.preview, bridge.stage == Stage::Playing) {
-        (None, true) => ui.preview = Some(spawn_preview(&mut commands, &a, &area)),
+        (None, true) => {
+            ui.preview = Some(spawn_preview(&mut commands, &a, &area));
+            // The preview was computed on the map picker, before these rows existed: show it again.
+            ui.last_preview = None;
+        }
         (Some(e), false) => {
             commands.entity(e).despawn();
             ui.preview = None;
@@ -1452,7 +1487,7 @@ fn manage_ui(mut commands: Commands, bridge: Res<GateBridge>, assets: Option<Res
             commands.entity(e).despawn();
         }
         ui.last_menu = None;
-        if let Some(e) = spawn_menu(&mut commands, &a, &area, &bridge.menu) {
+        if let Some(e) = spawn_menu(&mut commands, &a, &area, &bridge.menu, &icons, bridge.hud.coins) {
             ui.menu = Some((e, bridge.ui_gen, kind_tag));
         }
     }

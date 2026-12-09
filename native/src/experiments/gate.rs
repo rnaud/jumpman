@@ -242,6 +242,10 @@ pub struct HoldTheGateExperiment {
     sfx_tick: u32,
     /// Camera shake for leaks, slams and bosses.
     shake: super::feel::Shake,
+    /// The board camera's fixed yaw (set per map) and its smoothed focus and distance: the overhead view must not turn
+    /// or wobble with the hero, and Mario's stick is read against this yaw so aiming stays steady.
+    cam_yaw: f64,
+    cam_smooth: Option<(DVec3, f64)>,
     /// Last tick each tower kind made its shot sound (so a row of cannons is not a machine gun).
     shot_tick: [u32; 6],
     bot: bool,
@@ -276,6 +280,8 @@ impl HoldTheGateExperiment {
             ground: Arc::new(BoardGround::flat(BoardFrame { origin: ORIGIN, turn: 0 })),
             sfx_tick: 0,
             shake: Default::default(),
+            cam_yaw: 0.0,
+            cam_smooth: None,
             shot_tick: [0; 6],
             bot: false,
             first_run: true,
@@ -513,7 +519,9 @@ impl HoldTheGateExperiment {
         host.place_mario(self.ground.world(start, 0.0), Some(self.face_yaw()));
         // Look at the board from its near (+z) side, the way the old meadow was framed.
         let d = self.ground.frame.dir_to_world([0.0, 1.0]);
-        host.rig.yaw = d[0].atan2(d[1]);
+        self.cam_yaw = d[0].atan2(d[1]);
+        self.cam_smooth = None;
+        host.rig.yaw = self.cam_yaw;
     }
 
     /// Mario's face yaw for looking up the board (toward board-local -z, the far side, as on the old meadow).
@@ -1176,7 +1184,7 @@ impl HoldTheGateExperiment {
         b.hint = core.wave == 0 && self.stage == Stage::Playing;
     }
 
-    fn camera(&mut self, host: &mut Host) {
+    fn camera(&mut self, host: &mut Host, dt: f64) {
         let hero = DVec3::from(host.render_pos());
         let g = self.ground.clone();
         let w = |p: [f32; 2], h: f64| DVec3::from(g.world(p, h));
@@ -1196,7 +1204,8 @@ impl HoldTheGateExperiment {
                 focus = w(c, 40.0);
             }
         }
-        let (yaw, pitch, mut dist) = (host.rig.yaw, 0.98f64, (1.28 * fit + 300.0) * zoom);
+        host.rig.yaw = self.cam_yaw;
+        let (yaw, pitch, mut dist) = (self.cam_yaw, 0.98f64, (1.28 * fit + 300.0) * zoom);
         // Keep the gate and the road leading to it clear of the touch buttons, the preview panel and the safe-area insets.
         if zoom == 1.0 && host.gate.view[0] > 0.0 {
             let m = &self.core.map;
@@ -1216,6 +1225,15 @@ impl HoldTheGateExperiment {
             let corners = [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)].map(|(a, b)| w([a * hx, b * hz], 0.0));
             (focus, dist) = frame_gate(&pts, &corners, focus, yaw, pitch, dist, 55.0, host.gate.view, host.gate.touch);
         }
+        // Ease toward the framed spot instead of snapping: the hero drift and the framing fit change every frame.
+        let (focus, dist) = match self.cam_smooth {
+            Some((f, d)) => {
+                let k = 1.0 - (-dt.clamp(0.0, 0.1) * 3.0).exp();
+                (f + (focus - f) * k, d + (dist - d) * k)
+            }
+            None => (focus, dist),
+        };
+        self.cam_smooth = Some((focus, dist));
         let eye = focus + DVec3::new(yaw.sin() * pitch.cos() * dist, pitch.sin() * dist, yaw.cos() * pitch.cos() * dist);
         let mut pose = CamPose { eye, look: focus, up: DVec3::Y, fov: 55.0, near: 30.0, far: 40000.0 };
         self.shake.apply(&mut pose, dist * 0.012);
@@ -1283,7 +1301,7 @@ impl Experiment for HoldTheGateExperiment {
         if self.stage == Stage::MapSelect {
             return StepOverride { controller: Some(ControllerSnapshot::default()), camera_yaw: None };
         }
-        StepOverride::default()
+        StepOverride { controller: None, camera_yaw: Some(jumpman_sim::math::to_s16(((self.cam_yaw / std::f64::consts::TAU) * 65536.0).round())) }
     }
 
     fn after_step(&mut self, host: &mut Host) {
@@ -1316,6 +1334,22 @@ impl Experiment for HoldTheGateExperiment {
         let dive_started = started(ACT_DIVE);
         let pound_land = started(ACT_GROUND_POUND_LAND);
         self.last_action = action;
+        // Aim help: a punch or a dive turns Mario to the nearest foe in reach, so a swing lands where you meant it and
+        // not where his slow turn happened to leave him facing.
+        if (punch_started || dive_started) && !self.core.paused {
+            let me = self.ground.local(m.pos);
+            let reach = if dive_started { 420.0f32 } else { 340.0 };
+            let target = self.core.enemies.iter().filter(|e| e.alive && !e.air).map(|e| ([e.pos[0] - me[0], e.pos[1] - me[1]], e)).filter(|(r, e)| r[0].hypot(r[1]) <= reach + e.radius).min_by(|a, b| a.0[0].hypot(a.0[1]).total_cmp(&b.0[0].hypot(b.0[1])));
+            if let Some((r, _)) = target {
+                if r[0].hypot(r[1]) > 1.0 {
+                    let w = self.ground.frame.dir_to_world([r[0], r[1]]);
+                    let yaw = (w[0] as f64).atan2(w[1] as f64);
+                    let s16 = jumpman_sim::math::to_s16(((yaw / std::f64::consts::TAU) * 65536.0).round()) as f64;
+                    host.sim.mario.face_angle[1] = s16;
+                }
+            }
+        }
+        let m = &host.sim.mario;
         let face = angle_to_radians(m.face_angle[1]) as f32;
         let mario_pos = m.pos;
         let me = self.ground.local(m.pos);
@@ -1383,7 +1417,7 @@ impl Experiment for HoldTheGateExperiment {
         host.set_player_visible(true);
         self.shake.update(dt as f32);
         self.publish(host);
-        self.camera(host);
+        self.camera(host, dt);
     }
 
     fn debug(&self) -> String {

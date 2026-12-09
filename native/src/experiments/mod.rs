@@ -49,6 +49,7 @@ pub mod geometry;
 pub mod ground_fit;
 pub mod gate;
 pub mod gate_core;
+pub mod gate_icons;
 pub mod gate_view;
 pub mod smash_targets;
 pub mod god;
@@ -1133,7 +1134,14 @@ fn experiment_keys(mut slot: ResMut<ExperimentSlot>, mut p: XpParams, time: Res<
 
 fn run_frame(mut slot: ResMut<ExperimentSlot>, mut p: XpParams, time: Res<Time>, mut logged: Local<f64>) {
     if let Some(exp) = slot.active.as_mut() {
-        exp.frame(&mut p.host(), time.delta_secs_f64().min(0.1));
+        // A frozen mode (upgrade pick, briefing, its own pause) steps nothing, but the fixed clock's overstep keeps cycling:
+        // blending the last two ticks by it shook everything that moved on the last tick. Draw the last tick as it is.
+        let frozen = exp.time_scale() <= 0.0;
+        let mut host = p.host();
+        if frozen {
+            host.alpha = 1.0;
+        }
+        exp.frame(&mut host, time.delta_secs_f64().min(0.1));
         // Test hook: `JUMPMAN_XP_LOG=<secs>` prints the mode's status line and debug state that often (headless play checks).
         if let Some(every) = std::env::var("JUMPMAN_XP_LOG").ok().and_then(|v| v.parse::<f64>().ok()) {
             let now = time.elapsed_secs_f64();
