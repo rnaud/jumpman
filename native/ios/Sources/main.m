@@ -5,69 +5,73 @@
 
 extern void main_rs(void);
 
-static NSHashTable<UIWindow *> *sceneLessWindows;
+// winit owns the single game window. Keep a weak reference even when it was created with a
+// scene: UIKit can disconnect the scene while the process is still alive.
+static NSHashTable<UIWindow *> *gameWindows;
 
-// Attach a window created before any scene existed, then re-show it (a window that was shown
-// scene-less stays blank otherwise).
-static void JMAttach(UIWindow *window, UIWindowScene *scene) {
-    if (window.windowScene) return;
-    window.windowScene = scene;
-    window.hidden = NO;
-    [window makeKeyAndVisible];
+static UIWindowScene *JMGameScene(void) {
+    UIWindowScene *inactive = nil;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class] ||
+            ![scene.session.role isEqualToString:UIWindowSceneSessionRoleApplication]) continue;
+        if (scene.activationState == UISceneActivationStateForegroundActive) return (UIWindowScene *)scene;
+        if (scene.activationState == UISceneActivationStateForegroundInactive) inactive = (UIWindowScene *)scene;
+    }
+    return inactive;
+}
+
+// Run after UIKit and winit finish their activation callbacks. Either can run first. A non-nil
+// windowScene alone doesn't tell us the game is visible, attached to the current scene, or sized
+// for its display. winit needs a drawRect: callback to advance Bevy past its first update.
+static void JMRefreshGameWindow(void) {
+    UIWindow *window = gameWindows.anyObject;
+    UIWindowScene *scene = JMGameScene();
+    if (!window.rootViewController || !scene) return;
+
+    BOOL moved = window.windowScene != scene;
+    if (moved) window.windowScene = scene;
+    CGRect bounds = scene.coordinateSpace.bounds;
+    if (!CGRectIsEmpty(bounds) && !CGRectEqualToRect(window.frame, bounds)) window.frame = bounds;
+    if (moved || window.hidden || !scene.keyWindow) [window makeKeyAndVisible];
     [window setNeedsLayout];
     [window.rootViewController.view setNeedsLayout];
     [window.rootViewController.view setNeedsDisplay];
-} // windows created before any scene connected
+}
 
-// iOS 26+ requires the UIScene life cycle, but winit 0.30 still creates its UIWindow with
-// `initWithFrame:` — a window with no scene is never shown (black screen, no draw callbacks, so
-// Bevy gets stuck after its first update). Route those windows into the connected window scene.
+// winit 0.30 creates WinitUIWindow with initWithFrame:, even in a scene-based app. Leave
+// UIKit's own windows alone (in particular, never unhide them or make them key).
 @implementation UIWindow (JumpmanScene)
 - (instancetype)jm_initWithFrame:(CGRect)frame {
     static __thread BOOL inScene = NO;
-    if (!inScene) {
-        for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
-            if ([scene isKindOfClass:UIWindowScene.class]) {
-                inScene = YES;
-                self = [self initWithWindowScene:(UIWindowScene *)scene];
-                inScene = NO;
-                self.frame = frame;
-                return self;
-            }
-        }
+    if (inScene || object_getClass(self) != NSClassFromString(@"WinitUIWindow")) {
+        return [self jm_initWithFrame:frame]; // original implementation after the swap
     }
-    // No scene yet (the window can be created before UIKit connects it): make it, attach it later.
-    UIWindow *window = [self jm_initWithFrame:frame]; // the original, after the swap
-    if (window) [sceneLessWindows addObject:window];
-    return window;
+    UIWindowScene *scene = JMGameScene();
+    if (scene) {
+        inScene = YES;
+        self = [self initWithWindowScene:scene];
+        inScene = NO;
+    } else {
+        self = [self jm_initWithFrame:frame];
+    }
+    if (self) {
+        self.backgroundColor = [UIColor colorNamed:@"LaunchBlue"];
+        [gameWindows addObject:self];
+        dispatch_async(dispatch_get_main_queue(), ^{ JMRefreshGameWindow(); });
+    }
+    return self;
 }
 @end
 
 int main(int argc, char *argv[]) {
     @autoreleasepool {
-        sceneLessWindows = [NSHashTable weakObjectsHashTable];
-        [[NSNotificationCenter defaultCenter] addObserverForName:UISceneWillConnectNotification object:nil
-                                                           queue:NSOperationQueue.mainQueue
-                                                      usingBlock:^(NSNotification *note) {
-            if (![note.object isKindOfClass:UIWindowScene.class]) return;
-            for (UIWindow *window in sceneLessWindows.allObjects) {
-                JMAttach(window, (UIWindowScene *)note.object);
-            }
-        }];
-        // Belt and braces: the connect notification can be missed, so also poll for a few seconds.
-        __block int ticks = 0;
-        [NSTimer scheduledTimerWithTimeInterval:0.1 repeats:YES block:^(NSTimer *timer) {
-            UIWindowScene *scene = nil;
-            for (UIScene *candidate in UIApplication.sharedApplication.connectedScenes) {
-                if ([candidate isKindOfClass:UIWindowScene.class]) { scene = (UIWindowScene *)candidate; break; }
-            }
-            if (scene) {
-                for (UIWindow *window in sceneLessWindows.allObjects) {
-                    JMAttach(window, scene);
-                }
-            }
-            if (++ticks > 100) [timer invalidate];
-        }];
+        gameWindows = [NSHashTable weakObjectsHashTable];
+        for (NSString *name in @[UISceneWillConnectNotification, UISceneDidActivateNotification,
+                                 UIApplicationDidBecomeActiveNotification]) {
+            [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
+                dispatch_async(dispatch_get_main_queue(), ^{ JMRefreshGameWindow(); });
+            }];
+        }
         method_exchangeImplementations(class_getInstanceMethod(UIWindow.class, @selector(initWithFrame:)),
                                        class_getInstanceMethod(UIWindow.class, @selector(jm_initWithFrame:)));
         main_rs();
@@ -77,14 +81,8 @@ int main(int argc, char *argv[]) {
 
 // Safe-area insets of the game window, in points: left, right, bottom, top. Main thread only.
 void jm_safe_insets(float *out) {
-    UIWindow *found = nil;
-    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
-        if (![scene isKindOfClass:UIWindowScene.class]) continue;
-        for (UIWindow *window in ((UIWindowScene *)scene).windows) {
-            if (!found || window.isKeyWindow) found = window;
-        }
-    }
-    UIEdgeInsets i = found ? found.safeAreaInsets : UIEdgeInsetsZero;
+    UIWindow *window = gameWindows.anyObject;
+    UIEdgeInsets i = window ? window.safeAreaInsets : UIEdgeInsetsZero;
     out[0] = (float)i.left;
     out[1] = (float)i.right;
     out[2] = (float)i.bottom;
