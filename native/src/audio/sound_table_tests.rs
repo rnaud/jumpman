@@ -248,3 +248,31 @@ fn new_sounds_render_audio_headlessly() {
         assert!(silent.is_empty(), "silent through the engine: {silent:?}");
     });
 }
+
+/// Uses the same optional runtime root as the desktop game. No imported audio in the test binary.
+#[test]
+fn avalanche_ambience_renders_at_chase_distance() {
+    let Some(dir) = std::env::var_os("JUMPMAN_ASSETS") else { return };
+    let dir = PathBuf::from(dir).join("audio/music");
+    let Ok(bytes) = std::fs::read(dir.join("sm64-us.wasm")) else { return };
+    big_stack(move || {
+        let table: HashMap<String, u64> =
+            serde_json::from_slice(&std::fs::read(dir.join("sounds.json")).unwrap()).unwrap();
+        let mut p = Processor::new(Sm64Engine::new(&bytes).unwrap());
+        let level = course_music("bob", 1).level as f64;
+        p.render_offline(&[Cmd::Location([level, 1., 0., 0., 0., 0., 0.]), Cmd::Track { sequence: 0, preset: 0 }], 8000);
+        for name in [
+            "ENV_WIND1", "ENV_WIND2", "AIR_HOWLING_WIND", "ENV_WATERFALL2", "ENV_DRONING1",
+            "ENV_MOVING_SAND_SNOW", "ENV_MERRY_GO_ROUND_CREAKING", "ENV_SLIDING",
+        ] {
+            p.render_offline(&[], 32000);
+            let mut samples = Vec::new();
+            for _ in 0..24 {
+                samples.extend(p.render_offline(&[Cmd::Sound([table[name] as f64, 1., 15., 0., 0., -1800.])], 1067));
+            }
+            let peak = samples.iter().map(|(l,r)| l.abs().max(r.abs())).fold(0., f32::max);
+            println!("{name}: energy {:.2}, peak {peak:.3}", energy(&samples));
+            assert!(energy(&samples) > 1., "{name} was silent");
+        }
+    });
+}

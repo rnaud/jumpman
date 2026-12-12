@@ -403,7 +403,7 @@ impl ExperimentId {
             ExperimentId::Glide => "One finger flight: hold to climb, let go to dive. Thread coin rings past thwomps, bullet bills and cave roofs as far as the wing cap takes you.",
             ExperimentId::Starbreaker => "Drag to deflect a comet. Combine powers between waves and break the guardian armor.",
             ExperimentId::EchoHeist => "Swipe a step at a time. Leave echoes on pressure plates to unlock the vault and steal the star.",
-            ExperimentId::Avalanche => "Hold either side to steer. Tuck with both thumbs and release to jump through the mountain pass.",
+            ExperimentId::Avalanche => "Race five peaks, beat the clock or win a cup. Hold both sides to tuck, release to jump and steer in the air to spin.",
             ExperimentId::DungeonChain => "Trace a route through matching foes. Grab keys, trigger blasts and reach the exit before the dungeon closes.",
             ExperimentId::Halls => "A metroidvania in Mario's moves: find wall kicks, ground pound and the power caps, open the gates, free the Heart.",
         }

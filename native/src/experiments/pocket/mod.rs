@@ -55,6 +55,7 @@ struct Fx {
     hero: crate::characters::Character,
     end: Option<bool>,
     cue: Option<&'static str>,
+    ambience: Option<&'static str>,
     sparks: Vec<(i32, i32, Rgba, f32)>,
 }
 impl Fx {
@@ -78,6 +79,9 @@ trait Play: Send + Sync {
     fn tick(&mut self, dt: f32, input: Input, fx: &mut Fx);
     fn paint(&self, f: &mut Fb, fx: &Fx, scene: &mut Scene);
     fn cancel(&mut self) {}
+    fn restart(&mut self) -> bool {
+        false
+    }
 }
 #[derive(Resource)]
 struct Session {
@@ -114,6 +118,11 @@ impl Session {
         self.fx.time += dt;
         if self.fx.end.is_some() {
             if (i.press || i.accept) && self.fx.time - self.ended_at > 0.42 {
+                if self.game.restart() {
+                    self.fx = Fx { hero: self.fx.hero, ..Default::default() };
+                    self.pointer = None;
+                    return;
+                }
                 let mut next = Self::new(self.id);
                 next.fx.hero = self.fx.hero;
                 std::mem::swap(&mut next.scene, &mut self.scene);
@@ -215,6 +224,7 @@ fn play(
     time: Res<Time>,
     mut images: ResMut<Assets<Image>>,
     mut cues: MessageWriter<crate::audio::SfxCue>,
+    listener: Query<&GlobalTransform, With<crate::camera::MainCamera>>,
 ) {
     let (Some(mut s), Ok(win), Ok((mut image, mut node))) = (session, windows.single(), screens.single_mut()) else { return };
     if slot.id != Some(s.id) {
@@ -286,10 +296,15 @@ fn play(
         .find(|(k, _)| keys.just_pressed(*k))
         .map(|p| p.1);
     i.accept = keys.just_pressed(Space) || keys.just_pressed(Enter);
-    i.choice = [Digit1, Digit2, Digit3].iter().position(|k| keys.just_pressed(*k));
+    i.choice = [Digit1, Digit2, Digit3, Digit4, Digit5].iter().position(|k| keys.just_pressed(*k));
     s.advance(time.delta_secs().min(0.075), i);
     if let Some(kind) = s.fx.cue.take() {
         cues.write(crate::audio::SfxCue::Effect { kind, pos: None });
+    }
+    if let (Some(name), Ok(cam)) = (s.fx.ambience.take(), listener.single()) {
+        // Pocket games render offscreen. Place the loop relative to the audio listener.
+        let pos = cam.transform_point(Vec3::NEG_Z * (crate::render::SCALE * 1800.)) / crate::render::SCALE;
+        cues.write(crate::audio::SfxCue::SoundLoop { name, pos: pos.as_dvec3().to_array(), key: 0xA71 });
     }
     s.render();
     if images.get(&image.image).is_some_and(|img| img.width() == 640 && img.height() == 320) {

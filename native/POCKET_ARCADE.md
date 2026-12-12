@@ -11,11 +11,37 @@ Choose a game, pick a character from your imported roster and tap Ready. All fou
 
 ## Avalanche
 
-Race three rivals down Sunrise Pass (1,200 m), Glacier Bowl (1,500 m) or Nightfall (1,800 m). Watch the snow gap at the bottom. A crash costs speed and ten metres of breathing room. Steer around trees, jump over logs and hold a turn in the air to land a spin or double spin.
+Choose an event and use the arrows below it to switch mountains or cups. Tap the board name to cycle through unlocked boards. Hold a side below the selectors to start. On desktop, 1–5 select an event and the left and right keys control the board. A retry keeps your last setup.
 
-Commit to a side before each fork. The rail offers a safe speed boost. On the express side, clear the log and pass through the second gold arch without crashing to skip 18 metres. The purple board replays your fastest finish on that peak.
+### Riding
 
-Carver turns quickly. Finish one peak to unlock Jet for faster tucks and a second distinct peak to unlock Cloud for longer jumps. Tap the board name to cycle through your collection. On desktop, 1–3 select a peak and the arrow keys steer and tuck.
+- Hold a side to carve. Release to coast, or press the opposite edge to reverse a slide. Ice carries you farther into a turn. The board accelerates on steep ground and slows in deep snow.
+- Tuck with both thumbs for speed. Release to jump as the cue turns blue. A ramp launches you automatically. On the ground, line up the board with a rail to grind.
+- In the air, hold a side to spin. Let go when the indicator reaches a blue zone and stay balanced through touchdown. One rotation takes half a second. Two take a second and usually need a ramp or extra hang time. A rough landing breaks your streak. Landing sideways causes a wipeout.
+- Choose a side before the split. To open a secret pass, enter the gold star arch, jump the log and aim through the second arch without crashing. This skips 17 metres and grants a boost. The other trail offers a grind and a flag.
+- The snow gap measures how much room you have left. Crashes cost speed and seven metres of that gap. Keep moving or the avalanche ends your run.
+
+### Events
+
+Race three rivals for first, chase a best-run ghost in Trial, or score with grinds and clean spins in Tricks. Survival removes the last rider when the leader reaches 32%, 61% and 86% of the mountain. The survivor must reach the finish.
+
+The Alpine Cup visits Frost Peak, Fern Falls and Ember Run. The Eclipse Cup visits Ember Run, Ghost Ridge and Sky Isles. Places earn 9, 6, 3 or 0 points. Standings use riders' positions when you finish, with a caught player placed last. Tap between legs to continue. Final-leg order breaks ties. A new cup starts at leg one.
+
+| Mountain | What to watch | Trial | Tricks | Challenge |
+| --- | --- | --- | --- | --- |
+| Frost Peak | Ice cave, storms and collapsing bridge. Stay centered above 22 m/s or jump. | 41 s | 900 | Grind 3 rails |
+| Ember Run | Glowing vents and lava rivers | 55 s | 1,200 | Clear 4 rivers |
+| Fern Falls | Waterfalls, trees and grindable roots | 54 s | 1,500 | Ride 4 roots |
+| Ghost Ridge | Roaming ghosts and moving platforms that turn red before vanishing | 64 s | 1,700 | Find 2 secret passes |
+| Sky Isles | Floating islands and long jumps | 60 s | 2,200 | Land 3 spins |
+
+### Riders and unlocks
+
+Mario has balanced handling, Bowser has greater speed and slower turns, Link grips better, Young Link turns faster, Banjo stays airborne longer and Smash fighters get a wider landing window.
+
+Carver turns quickly. Finish one peak to unlock Jet for faster tucks with less grip. Finish two different peaks to unlock Cloud for higher jumps at a lower cruising speed. After two peaks, win a cup or complete three different mountain challenges to unlock Raptor for strong grip and forgiving landings.
+
+Finish a run to save its mountain challenge and records. Previously earned board unlocks carry over. The new courses keep their own ghost times. Cup standings last for the current cup.
 
 ## Dungeon Chain
 

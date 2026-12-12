@@ -113,7 +113,7 @@ impl Scene {
         };
         use ExperimentId::*;
         let skies: &[&'static str] = match id {
-            Avalanche => &["ccm", "clouds", "bits"],
+            Avalanche => &["ccm", "bitfs", "water", "bbh", "clouds"],
             EchoHeist => &["bbh", "wdw", "bits"],
             Starbreaker => &["bits", "clouds", "bitfs", "wdw"],
             _ => &["bitfs", "bbh", "bidw"],
@@ -124,6 +124,13 @@ impl Scene {
         if id == Avalanche {
             add("crate", "extracted/actors/breakable_box/cork_box_surface.rgba16.png".into());
             add("pine", "extracted/actors/tree/snowy_pine_tree.rgba16.png".into());
+            add("spruce", "extracted/actors/tree/pine_tree.rgba16.png".into());
+            add("stone", "extracted/actors/thwomp/thwomp_surface.rgba16.png".into());
+            add("grass", "../public/mk64/gLRTextureGrass11.png".into());
+            add("checks", "../public/mk64/gLRTextureCheckerboardBlueGray.png".into());
+            for (i, key) in ["flame0", "flame1", "flame2", "flame3"].into_iter().enumerate() {
+                add(key, format!("extracted/actors/flame/flame_{}.ia16.png", i * 2));
+            }
             // Frappe Snowland's billboard is two adjacent half-width textures.
             if content.has(Game::Mk64) {
                 let half = |i| png(&root.0.join(format!("../public/mk64/prop-frappe-snowland-{i}.png")));
