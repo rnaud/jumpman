@@ -1,8 +1,13 @@
-use super::{art::*, Fx, Input, Play};
+use super::{
+    art::*,
+    scene::{Prop, Scene},
+    Fx, Input, Play,
+};
+use crate::experiments::foes::Species;
 
 type Pos = (i32, i32);
 // Capitals are record plates, lowercase is the linked gate. A guard alternates
-// between ! and the square to its right. The diamond is always the goal.
+// between ! and the square to its right. The star is always the goal.
 const ROOMS: [[&str; 5]; 6] = [
     ["#########", "#.A######", "#.#######", "#S..a..$#", "#########"],
     ["#....A###", "#.#######", "#S.a...$#", "#########", "#########"],
@@ -166,10 +171,13 @@ impl Play for Vault {
             }
         }
     }
-    fn paint(&self, f: &mut Fb, fx: &Fx) {
+    fn paint(&self, f: &mut Fb, fx: &Fx, scene: &mut Scene) {
         let t = self.route.len() - 1;
         let glow = COLORS[self.level % 3];
         gradient(f, 0, 320, INK, mix(INK, glow, 0.45));
+        if scene.sky(f, ["bbh", "wdw", "bits"][self.level % 3], 0, 320, 160 * self.level as i32) {
+            rect(f, 0, 32, 640, 288, with_alpha(INK, 86));
+        }
         for x in [56, 584] {
             for j in 0..7 {
                 let r = 8. + (j as f32 * 12. + fx.time * 9.) % 84.;
@@ -193,9 +201,22 @@ impl Play for Vault {
             let (x, y) = xy(p);
             let c = cell(self.level, p);
             rect(f, x - 22, y - 22, 44, 44, if i % 2 == 0 { rgb(0x43486c) } else { rgb(0x3a4064) });
-            f.hline(x - 21, y - 21, 42, rgb(0x596387));
+            let r = R::new(x - 22, y - 22, 44, 44);
+            if scene.draw(f, "tile", r) {
+                f.rect(r, with_alpha(rgb(0x706e99), 216));
+            }
+            f.hline(x - 21, y - 21, 42, rgb(0x8996be));
             match c {
                 b'#' => {
+                    if scene.draw(f, "stone", r) {
+                        f.rect(r, with_alpha(INK, 168));
+                        f.hline(x - 21, y - 21, 42, rgb(0x6a658a));
+                        rect(f, x - 22, y + 15, 44, 7, with_alpha(INK, 160));
+                        if i % 8 == 0 {
+                            scene.draw(f, "crate", r.inflate(-3));
+                        }
+                        continue;
+                    }
                     rect(f, x - 22, y - 22, 44, 44, rgb(0x191936));
                     for j in 0..3 {
                         let w = if j == 1 { 12 } else { 27 };
@@ -225,7 +246,10 @@ impl Play for Vault {
                     label(f, x, y - 7, &(c.to_ascii_uppercase() as char).to_string(), 2, tint);
                 }
                 b'$' => {
-                    jewel(f, x, y, 17, GOLD);
+                    f.disc(x as f32, y as f32, 20., with_alpha(GOLD, 68));
+                    if !scene.prop(Prop::Star, x as f32, y as f32, 36., 0.65 * (fx.time * 2.).sin()) {
+                        star(f, x, y, 17, GOLD);
+                    }
                     star(f, x + 12, y - 10, 4, PAPER)
                 }
                 _ => (),
@@ -237,7 +261,18 @@ impl Play for Vault {
         }
         if let Some(p) = self.guard(t) {
             let (x, y) = xy(p);
-            imp(f, x, y, 3, ROSE)
+            f.ring(x as f32, y as f32, 20., 2., ROSE);
+            if !scene.foe(
+                1,
+                if self.level % 2 == 0 { Species::Grublin } else { Species::Octorok },
+                x as f32,
+                y as f32 + 15.,
+                11.,
+                fx.time,
+            ) && !scene.prop(Prop::Goomba, x as f32, y as f32, 34., 0.)
+            {
+                imp(f, x, y, 3, ROSE);
+            }
         }
         for (j, path) in self.echoes.iter().enumerate() {
             if path.is_empty() {
@@ -249,7 +284,10 @@ impl Play for Vault {
             }
             let p = path[t.min(path.len() - 1)];
             let (x, y) = xy(p);
-            hero(f, x - 4, y, 2, COLORS[j]);
+            f.disc(x as f32, y as f32, 17., with_alpha(COLORS[j], 118));
+            if !scene.draw(f, "boo", R::new(x - 15, y - 15, 30, 30)) && !scene.prop(Prop::Boo, x as f32, y as f32, 25., 0.) {
+                hero(f, x - 4, y, 2, COLORS[j]);
+            }
             if !self.open(j, t) {
                 let (a, b) = xy(*path.last().unwrap());
                 label(f, a + 12, b + 8, &(path.len() - 1 - t).to_string(), 1, PAPER)
@@ -258,7 +296,15 @@ impl Play for Vault {
         let (x, y) = xy(self.here());
         let u = ((fx.time - self.last_step) * 9.).min(1.);
         let (a, b) = xy(self.route[t.saturating_sub(1)]);
-        hero(f, x + ((a - x) as f32 * (1. - u)) as i32, y + ((b - y) as f32 * (1. - u) - 12. * u * (1. - u)) as i32, 3, ROSE);
+        let px = x as f32 + (a - x) as f32 * (1. - u);
+        let py = y as f32 + (b - y) as f32 * (1. - u) - 12. * u * (1. - u);
+        if !scene.player(px, py + 17., 38., 0.42 * (x - a).signum() as f32, 0., if u < 1. { u } else { 0. }) {
+            hero(f, px as i32, py as i32, 3, ROSE);
+        }
+        if !self.clear {
+            scene.foe(2, Species::Grublin, 58., 254., 15., fx.time);
+            scene.foe(3, Species::Octorok, 581., 88., 14., fx.time);
+        }
         let plate = cell(self.level, self.here());
         let on = (b'A'..=b'C').contains(&plate) && self.echoes[(plate - b'A') as usize].is_empty();
         button(f, RESET, "RESET", PAPER);
@@ -267,7 +313,7 @@ impl Play for Vault {
         hint(
             f,
             if self.clear {
-                "JEWEL TAKEN!   /   TAP FOR NEXT VAULT"
+                "STAR TAKEN!   /   TAP FOR NEXT VAULT"
             } else if on {
                 "TAP RECORD TO LEAVE AN ECHO"
             } else if fx.time < self.until {
@@ -275,7 +321,7 @@ impl Play for Vault {
             } else if self.echoes[0].is_empty() {
                 "SWIPE TO A PLATE   /   RECORD YOUR ROUTE"
             } else {
-                "OPEN MATCHING GATES   /   REACH THE JEWEL"
+                "OPEN MATCHING GATES   /   REACH THE STAR"
             },
         );
     }

@@ -1,4 +1,9 @@
-use super::{art::*, Fx, Input, Play};
+use super::{
+    art::*,
+    scene::{Prop, Scene},
+    Fx, Input, Play,
+};
+use crate::experiments::foes::Species;
 
 const POWERS: [(&str, &str, Rgba); 5] = [
     ("EMBER", "BLAST NEIGHBORS", rgb(0xff9243)),
@@ -7,6 +12,7 @@ const POWERS: [(&str, &str, Rgba); 5] = [
     ("FROST", "SLOW FALL + WIDE", rgb(0x8fcaff)),
     ("REPAIR", "RESTORE 2 LIVES", ROSE),
 ];
+const ICONS: [&str; 5] = ["red-shell", "triple-green-shell", "thunder-bolt", "blue-shell", "mushroom"];
 const LEFT: f32 = 96.;
 const RIGHT: f32 = 544.;
 const PAD: f32 = 258.;
@@ -311,9 +317,13 @@ impl Play for Breaker {
             }
         }
     }
-    fn paint(&self, f: &mut Fb, fx: &Fx) {
+    fn paint(&self, f: &mut Fb, fx: &Fx, scene: &mut Scene) {
         let c = if self.bonus { GOLD } else { [VIOLET, VIOLET, ROSE, ICE, ICE, ROSE][self.wave - 1] };
-        keep(f, c, fx.time);
+        let sky = if self.bonus { "wdw" } else { ["bits", "clouds", "bitfs"][(self.wave - 1) % 3] };
+        if !scene.sky(f, sky, 0, 320, (fx.time * 7.) as i32) {
+            keep(f, c, fx.time);
+        }
+        rect(f, 0, 273, 640, 47, with_alpha(INK, 180));
         rect(f, 96, 33, 448, 240, with_alpha(INK, 175));
         for x in [90, 544] {
             rect(f, x, 33, 6, 240, mix(INK, c, 0.5));
@@ -322,7 +332,7 @@ impl Play for Breaker {
                 jewel(f, x + 3, y, 7, c);
             }
         }
-        for b in &self.blocks {
+        for (index, b) in self.blocks.iter().enumerate() {
             let (x, y) = (b.x as i32, b.y as i32);
             let tint = if b.flash > 0. {
                 PAPER
@@ -339,8 +349,19 @@ impl Play for Breaker {
             panel(f, r, tint);
             f.rect(r.inflate(-3), mix(tint, INK, 0.48));
             match b.kind {
-                0 => imp(f, x, y, 2, tint),
+                0 => {
+                    let model = match (x / 48 + y / 28 + self.wave as i32) % 3 {
+                        0 => scene.foe(index as u32, Species::Grublin, b.x, b.y + 9., 5.6, fx.time),
+                        1 => scene.foe(index as u32, Species::Octorok, b.x, b.y + 9., 6.4, fx.time),
+                        _ => false,
+                    };
+                    if !model && !scene.prop(Prop::Goomba, b.x, b.y, 21., 0.2 * (fx.time * 3. + b.x).sin()) {
+                        imp(f, x, y, 2, tint);
+                    }
+                }
                 1 => {
+                    scene.draw(f, "stone", r.inflate(-3));
+                    scene.prop(Prop::Thwomp, b.x, b.y, 19., 0.);
                     for i in [-14, 14] {
                         f.disc((x + i) as f32, y as f32, 2., tint)
                     }
@@ -348,9 +369,19 @@ impl Play for Breaker {
                         f.line(((x - 5) as f32, (y + 8) as f32), ((x + 5) as f32, (y - 8) as f32), INK)
                     }
                 }
-                2 => jewel(f, x, y, 10, GOLD),
+                2 => {
+                    if !scene.prop(Prop::Star, b.x, b.y, 22., 0.6 * (fx.time * 3.).sin()) {
+                        star(f, x, y, 10, GOLD)
+                    }
+                }
                 _ => {
-                    imp(f, x - 20, y, 4, ROSE);
+                    let species = if self.wave == 3 { Species::Bigbutt } else { Species::Wolfos };
+                    if !scene.foe(index as u32, species, b.x - 20., b.y + 18., 13., fx.time)
+                        && !scene.prop(Prop::Boo, b.x - 20., b.y, 43., 0.)
+                    {
+                        imp(f, x - 20, y, 4, ROSE);
+                    }
+
                     label(f, x + 26, y - 7, &b.hp.to_string(), 2, PAPER)
                 }
             }
@@ -366,9 +397,14 @@ impl Play for Breaker {
         let w = self.width() as i32;
         panel(f, R::new(x - w, 258, 2 * w, 10), ICE);
         rect(f, x - w + 3, 259, w * 2 - 6, 3, PAPER);
-        hero(f, x, 274, 2, GOLD);
+        if !scene.player(self.paddle - 24., 258., 39., 0.48, 0., 0.) {
+            hero(f, x, 274, 2, GOLD);
+        }
+        scene.draw(f, "tile", R::new(x - w + 3, 262, 2 * w - 6, 5));
         if self.ready {
-            star(f, x, 249, 7, GOLD);
+            if !scene.draw(f, "star", R::new(x - 9, 240, 18, 18)) {
+                star(f, x, 249, 7, GOLD);
+            }
             label(
                 f,
                 320,
@@ -388,7 +424,7 @@ impl Play for Breaker {
                 if self.bonus {
                     "ONE SERVE   /   CLEAR FOR A HEART"
                 } else if matches!(self.wave, 2 | 5) {
-                    "HIT THE JEWEL AT 3X TO OPEN A VAULT"
+                    "HIT THE STAR AT 3X TO OPEN A VAULT"
                 } else {
                     "SLIDE ANYWHERE   /   RETURN THE COMET"
                 },
@@ -402,11 +438,12 @@ impl Play for Breaker {
         }
         bar(f, &format!("STARBREAKER  {}/6", self.wave), fx.score, self.lives);
         for (j, &n) in self.powers[..4].iter().enumerate() {
-            if n > 0 {
+            if n > 0 && !scene.draw(f, ICONS[j], R::new(38, 138 + j as i32 * 24, 24, 24)) {
                 jewel(f, 50, 150 + j as i32 * 24, 9, POWERS[j].2)
             }
         }
         if self.choosing {
+            scene.clear();
             rect(f, 0, 33, 640, 287, with_alpha(INK, 207));
             label(f, 320, 69, "PICK A POWER", 3, GOLD);
             for (j, id) in self.choices().into_iter().enumerate() {
@@ -414,7 +451,9 @@ impl Play for Breaker {
                 let r = card(j);
                 let x = r.center().0;
                 panel(f, r, color);
-                jewel(f, x, 144, 17, color);
+                if !scene.draw(f, ICONS[id], R::new(x - 22, 120, 44, 44)) {
+                    jewel(f, x, 144, 17, color);
+                }
                 label(f, x, 173, name, 2, color);
                 label(f, x, 201, info, 1, PAPER);
             }

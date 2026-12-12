@@ -1,4 +1,9 @@
-use super::{art::*, store, Fx, Input, Play};
+use super::{
+    art::*,
+    scene::{Prop, Scene},
+    store, Fx, Input, Play,
+};
+use crate::experiments::foes::Species;
 const FINISH: f32 = 1200.;
 const GHOST: &str = "avalanche.best-line";
 #[derive(Clone, Copy, PartialEq)]
@@ -212,12 +217,20 @@ impl Play for Run {
             store::set(GHOST, serde_json::json!(&self.line));
         }
     }
-    fn paint(&self, f: &mut Fb, fx: &Fx) {
-        self.scene(f, fx)
+    fn paint(&self, f: &mut Fb, fx: &Fx, scene: &mut Scene) {
+        self.scene(f, fx, scene)
     }
 }
 
-fn pine(f: &mut Fb, x: f32, y: f32, k: f32) {
+fn pine(f: &mut Fb, x: f32, y: f32, k: f32, scene: &Scene, key: &str) {
+    let r = R::new((x - 30. * k) as i32, (y - 112. * k) as i32, (60. * k) as i32, (112. * k) as i32);
+    if key == "fir" && scene.draw(f, key, R::new((x - 43. * k) as i32, (y - 86. * k) as i32, (86. * k) as i32, (86. * k) as i32))
+    {
+        return;
+    }
+    if scene.draw(f, "pine", r) {
+        return;
+    }
     let w = 32. * k;
     rect(f, (x - 4. * k) as i32, (y - 28. * k) as i32, (8. * k) as i32, (28. * k) as i32, rgb(0x333658));
     for i in 0..3 {
@@ -228,9 +241,9 @@ fn pine(f: &mut Fb, x: f32, y: f32, k: f32) {
         f.poly(&[(x, h - w * 1.5), (x + a, h), (x, h - w * 0.32)], with_alpha(rgb(0x1e6392), 112))
     }
 }
-fn rider(f: &mut Fb, x: f32, y: f32, k: f32, air: f32, lean: f32, color: Rgba) {
+fn rider(scene: &mut Scene, spin: f32, f: &mut Fb, x: f32, y: f32, k: f32, air: f32, lean: f32, color: Rgba) {
     let lift = air * (1. - air) * 264. * k;
-    let a = lean * (if air > 0. { 5.5 } else { 0.24 });
+    let a = lean * 0.24;
     let px = x as i32;
     let py = (y - lift) as i32;
     f.disc(x, y, k * 13., with_alpha(rgb(0x4362a0), 88));
@@ -238,13 +251,23 @@ fn rider(f: &mut Fb, x: f32, y: f32, k: f32, air: f32, lean: f32, color: Rgba) {
         f.disc(x + j as f32 * k * a.cos(), y - lift + j as f32 * k * a.sin(), 4. * k, INK);
         f.disc(x + j as f32 * k * a.cos(), y - lift + j as f32 * k * a.sin() - 2., 2.5 * k, color);
     }
+    if color == VIOLET {
+        if scene.prop(Prop::Penguin, x, y - lift - 21. * k, k * 56., std::f32::consts::PI) {
+            return;
+        }
+    } else {
+        let yaw = 2.64 - lean * 0.4 + if air > 0. { spin * std::f32::consts::TAU } else { 0. };
+        if scene.player(x, y - lift - 3., 64. * k, yaw, -lean * 0.3, if air > 0. { 1. - air } else { 0. }) {
+            return;
+        }
+    }
     let size = (k * 3.).round().clamp(1., 4.) as i32;
     hero(f, px + (lean * 6.) as i32, py - size * 7 - 3, size, color);
     rect(f, px + (lean * 6.) as i32 - 5 * size, py - 10 * size - 3, size * 10, size * 2, INK);
     rect(f, px + (lean * 6.) as i32 - 4 * size, py - 10 * size - 3, size * 8, size, ICE);
 }
 impl Run {
-    fn scene(&self, f: &mut Fb, fx: &Fx) {
+    fn scene(&self, f: &mut Fb, fx: &Fx, scene: &mut Scene) {
         let zone = (self.z / 400.).min(2.) as usize;
         let sun = [rgb(0xffadaa), rgb(0x94e5fa), rgb(0xf99668)][zone];
         gradient(f, 0, 114, rgb(0x473994), sun);
@@ -266,6 +289,9 @@ impl Run {
                 PAPER,
             );
         }
+        if scene.sky(f, "ccm", 0, 113, 300 + (self.x * 90. + self.z * 0.18) as i32) {
+            rect(f, 0, 0, 640, 113, with_alpha(sun, 38));
+        }
         gradient(f, 113, 207, rgb(0xb1cef4), rgb(0xf6ffff));
         for y in 113..320 {
             let k = (y - 86) as f32 / 164.;
@@ -285,7 +311,22 @@ impl Run {
             let d = n as f32 * 7. - self.z % 7.;
             for side in [-1., 1.] {
                 let (x, y, k) = self.project(side * 1.25, d);
-                pine(f, x, y, k);
+                let index = (self.z / 7.) as u32 + n;
+                if index % 8 == 3 && side < 0. && scene.foe(index, Species::SirSlush, x, y, 16. * k, fx.time) {
+                    continue;
+                }
+                pine(
+                    f,
+                    x,
+                    y,
+                    k,
+                    scene,
+                    match index % 5 {
+                        1 => "fir",
+                        3 => "fir",
+                        _ => "pine",
+                    },
+                );
             }
         }
         for feat in self.course.iter().rev() {
@@ -296,7 +337,7 @@ impl Run {
             let (x, y, k) = self.project(feat.x, d);
             let (a, b) = (x as i32, y as i32);
             match feat.kind {
-                Pine => pine(f, x, y, k),
+                Pine => pine(f, x, y, k, scene, "pine"),
                 Flag => {
                     for dir in [-1., 1.] {
                         let u = (x + dir * k * 55.) as i32;
@@ -340,7 +381,7 @@ impl Run {
             self.ghost.get((self.time * 10.) as usize).filter(|g| g[1] >= self.z - 4. && g[1] < self.z + 70.)
         {
             let (a, b, k) = self.project(x, z - self.z);
-            rider(f, a, b, k, air, 0., VIOLET)
+            rider(scene, 0., f, a, b, k, air, 0., VIOLET)
         }
         let (x, y, k) = self.project(self.x, 0.);
         if self.air <= 0. {
@@ -350,6 +391,8 @@ impl Run {
             }
         }
         rider(
+            scene,
+            self.spin,
             f,
             x,
             y,

@@ -1,8 +1,9 @@
-//! Pocket Arcade. One image at the same scale for drawing and hit testing.
+//! Pocket Arcade. The board, 3D actors and touch input share a single coordinate system.
 //! The experiment owns its session, including any held gesture, through pause and exit.
 mod art;
 mod chain;
 mod echo;
+mod scene;
 mod snow;
 mod star;
 use super::{store, Experiment, ExperimentId, ExperimentSlot, Host};
@@ -19,6 +20,7 @@ use bevy::{
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
     window::PrimaryWindow,
 };
+use scene::Scene;
 
 #[derive(Default, Clone, Copy)]
 struct Input {
@@ -64,7 +66,7 @@ impl Fx {
 }
 trait Play: Send + Sync {
     fn tick(&mut self, dt: f32, input: Input, fx: &mut Fx);
-    fn paint(&self, f: &mut Fb, fx: &Fx);
+    fn paint(&self, f: &mut Fb, fx: &Fx, scene: &mut Scene);
     fn cancel(&mut self) {}
 }
 #[derive(Resource)]
@@ -76,6 +78,7 @@ struct Session {
     ended_at: f32,
     pointer: Option<u64>,
     canvas: Fb,
+    scene: Scene,
 }
 impl Session {
     fn new(id: ExperimentId) -> Self {
@@ -94,13 +97,16 @@ impl Session {
             ended_at: 0.,
             pointer: None,
             canvas: Fb::new(640, 320),
+            scene: Scene::default(),
         }
     }
     fn advance(&mut self, dt: f32, i: Input) {
         self.fx.time += dt;
         if self.fx.end.is_some() {
             if (i.press || i.accept) && self.fx.time - self.ended_at > 0.42 {
-                *self = Self::new(self.id);
+                let mut next = Self::new(self.id);
+                std::mem::swap(&mut next.scene, &mut self.scene);
+                *self = next;
             }
             return;
         }
@@ -116,9 +122,11 @@ impl Session {
     }
     fn render(&mut self) {
         let f = &mut self.canvas;
-        self.game.paint(f, &self.fx);
+        self.scene.clear();
+        self.game.paint(f, &self.fx, &mut self.scene);
         self.fx.draw(f);
         if let Some(won) = self.fx.end {
+            self.scene.clear();
             rect(f, 0, 0, 640, 320, with_alpha(INK, 148));
             panel(f, R::new(130, 72, 380, 176), if won { GOLD } else { ROSE });
             label(f, 320, 91, &self.id.title().to_uppercase(), 2, ICE);
@@ -144,7 +152,9 @@ impl Experiment for Arcade {
     fn enter(&mut self, host: &mut Host) {
         host.set_player_visible(false);
         host.hud.clear();
-        host.commands.insert_resource(Session::new(self.0));
+        let mut session = Session::new(self.0);
+        session.scene.select(host.character);
+        host.commands.insert_resource(session);
         host.spawn((
             GlobalZIndex(34),
             Node { position_type: PositionType::Absolute, width: percent(100), height: percent(100), ..default() },
@@ -163,7 +173,8 @@ impl Experiment for Arcade {
 pub(super) struct ArcadePlugin;
 impl Plugin for ArcadePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(PreUpdate, overlay.after(bevy::input::InputSystems)).add_systems(Update, play.after(super::run_frame));
+        app.add_systems(PreUpdate, overlay.after(bevy::input::InputSystems))
+            .add_systems(Update, (play, scene::sync).chain().after(super::run_frame).before(super::foes_view::sync_foes));
     }
 }
 fn overlay(session: Option<Res<Session>>, mut tc: ResMut<TouchControls>, mut owned: Local<bool>) {

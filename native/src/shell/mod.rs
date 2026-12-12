@@ -402,7 +402,7 @@ impl ExperimentId {
             ExperimentId::Cannon => "One finger: drag back and fire yourself from a cannon at little forts of wood, stone and ice. Knock out every Goomba and Bob-omb with a few shots and earn up to three stars on twelve forts.",
             ExperimentId::Glide => "One finger flight: hold to climb, let go to dive. Thread coin rings past thwomps, bullet bills and cave roofs as far as the wing cap takes you.",
             ExperimentId::Starbreaker => "Drag to deflect a comet. Combine powers between waves and break the guardian armor.",
-            ExperimentId::EchoHeist => "Swipe a step at a time. Leave echoes on pressure plates to unlock the vault and steal the jewel.",
+            ExperimentId::EchoHeist => "Swipe a step at a time. Leave echoes on pressure plates to unlock the vault and steal the star.",
             ExperimentId::Avalanche => "Hold either side to steer. Tuck with both thumbs and release to jump through the mountain pass.",
             ExperimentId::DungeonChain => "Trace a route through matching foes. Grab keys, trigger blasts and reach the exit before the dungeon closes.",
             ExperimentId::Halls => "A metroidvania in Mario's moves: find wall kicks, ground pound and the power caps, open the gates, free the Heart.",

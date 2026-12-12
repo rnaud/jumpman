@@ -1,4 +1,4 @@
-//! Original sprites and scenery on the menu's pixel canvas.
+//! Board markings, labels and fallback art for missing exports.
 pub(super) use crate::shell::retro::fb::{mix, rgb, with_alpha, Fb, IRect as R, Rgba};
 pub const INK: Rgba = rgb(0x100f29);
 pub const PAPER: Rgba = rgb(0xfff7de);

@@ -1,6 +1,6 @@
 # Pocket Arcade
 
-The native Games menu hosts the first four games. They use the landscape viewport, direct gestures, the shared retro pixel font and the local score store. A mouse substitutes for a finger on desktop.
+Choose a game, pick a character from your imported roster and tap Ready. All four games support landscape play and save your best score locally. A mouse substitutes for a finger on desktop.
 
 | Game | Launch key | Controls |
 | --- | --- | --- |
@@ -11,19 +11,21 @@ The native Games menu hosts the first four games. They use the landscape viewpor
 
 ## How to play
 
-**Starbreaker.** Aim with the edge of the paddle. A streak lasts until you return a ball. In waves two and five, hit the gold keystone on the third hit or later in a streak to uncover a timed bonus room. Clear the room in one serve for a heart. The third and sixth waves have moving guardians. On desktop, you can also steer with the arrow keys and choose powers with 1, 2 or 3.
+**Starbreaker.** Aim with the edge of the paddle. A streak lasts until you return a ball. In waves two and five, hit the gold star on the third hit or later in a streak to uncover a timed bonus room. Clear the room in one serve for a heart. The third and sixth waves have moving guardians. On desktop, you can also steer with the arrow keys and choose powers with 1, 2 or 3.
 
-**Echo Heist.** Reach the jewel in each of six vaults. Leave a recording on a lettered plate to unlock its gate on the same turn of your next trip. An echo stays on its plate after replaying the last step. A guard's next position is marked with an exclamation point. Wait to let it pass. Getting caught sends you back to the entrance with your echoes intact. Reset clears the current room's recordings.
+**Echo Heist.** Reach the star in each of six vaults. Leave a recording on a lettered plate to unlock its gate on the same turn of your next trip. An echo stays on its plate after replaying the last step. A guard's next position is marked with an exclamation point. Wait to let it pass. Getting caught sends you back to the entrance with your echoes intact. Reset clears the current room's recordings.
 
-**Avalanche.** Finish the 1,200 metre run before the snow catches you. Flags, rail grinds, ramps and ice tunnels add points and increase the gap. Steer in the air for a spin. Logs can be jumped, trees must be avoided and deep snow on the edges slows the board. The purple rider on later runs replays your fastest finish.
+**Avalanche.** Finish the 1,200 metre run before the snow catches you. Flags, rail grinds, ramps and ice tunnels add points and increase the gap. Steer in the air for a spin. Logs can be jumped, trees must be avoided and deep snow on the edges slows the board. The ghost on the purple board replays your fastest finish.
 
 **Dungeon Chain.** Collect every key and reach the door within ten moves per floor. Trace horizontally, vertically or diagonally through one color of foe. Blasts clear neighboring foes. A dash ending beside any surviving foe costs a heart. Longer chains score more. Between floors, choose healing or an upgrade. Prism allows one color change per dash. Ward protects a dash that clears at least three foes.
 
 ## Native checks
 
-From `native/`, launch a mode with `JUMPMAN_EXPERIMENT=echoheist cargo run --release -- bob` after importing your own game data. Substitute any launch key above. On a desktop, set `JUMPMAN_WINDOW=874x402 JUMPMAN_TOUCH=1` to check the landscape layout. Tap the results screen to restart. Each mode uses its own original pixel characters.
+From `native/`, launch a mode with `JUMPMAN_EXPERIMENT=echoheist cargo run --release -- bob` after importing your own game data. Substitute any launch key above. On a desktop, set `JUMPMAN_WINDOW=874x402 JUMPMAN_TOUCH=1` to check the landscape layout. Tap the results screen to restart. The boards use the same animated models as the character picker and share the enemy renderer with Relic Descent and Gem Clash.
 
-Run `cargo test --release --lib -- pocket:: mode_icons:: shell::retro::grid::` for gameplay, touch and menu checks. The tests include complete routes, steering, two-finger input, pause, and cancellation.
+The game reads the player’s imports at runtime. Super Mario 64 supplies the skyboxes, props and base cast. Mario Kart 64 adds item graphics and Frappe Snowland scenery. Banjo-Kazooie and Ocarina of Time add enemies and playable characters. Installed Smash fighters use the same roster and animation clips as the character picker. Missing optional imports leave the base game playable.
+
+Run `cargo test --release --lib -- pocket:: mode_icons:: shell::retro:: shell::screens::tests::` for gameplay, touch and menu checks. The tests include complete routes, steering, two-finger input, pause, and cancellation.
 
 ## Saved for later
 

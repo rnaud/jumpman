@@ -1,4 +1,9 @@
-use super::{art::*, Fx, Input, Play};
+use super::{
+    art::*,
+    scene::{Prop, Scene},
+    Fx, Input, Play,
+};
+use crate::experiments::foes::Species;
 
 const MAPS: [[&str; 5]; 5] = [
     ["..bbrr.k", "r.rrbb..", "srr.b.rr", "bb.vvv.r", "..v....D"],
@@ -234,7 +239,7 @@ impl Play for Dungeon {
             }
         }
     }
-    fn paint(&self, f: &mut Fb, fx: &Fx) {
+    fn paint(&self, f: &mut Fb, fx: &Fx, scene: &mut Scene) {
         // Stalactites, hanging lamps and a glowing underground river.
         let lava = [ROSE, VIOLET, ICE, GOLD, ROSE][self.floor];
         gradient(f, 0, 270, INK, mix(INK, lava, 0.52));
@@ -247,12 +252,17 @@ impl Play for Dungeon {
             let y = 266 - (j * 47 + (fx.time * 18.) as i32) % 148;
             star(f, x, y, 1, GOLD);
         }
+        if scene.sky(f, ["bitfs", "bbh", "bidw"][self.floor % 3], 0, 320, 170 * self.floor as i32) {
+            rect(f, 0, 32, 640, 288, with_alpha(INK, 80));
+        }
         for x in [68, 572] {
             for j in 0..9 {
                 f.ring(x as f32, (33 + j * 7) as f32, 4., 1.5, rgb(0x797498));
             }
             f.disc(x as f32, 95., 23. + (fx.time * 6.).sin() * 3., with_alpha(GOLD, 46));
-            jewel(f, x, 95, 14, GOLD);
+            if !scene.prop(Prop::Star, x as f32, 95., 34., (fx.time * 1.8).sin()) {
+                jewel(f, x, 95, 14, GOLD);
+            }
         }
         bar(f, &format!("DUNGEON CHAIN  {}/5", self.floor + 1), fx.score, self.hp);
         panel(f, R::new(124, 35, 392, 248), GOLD);
@@ -268,18 +278,38 @@ impl Play for Dungeon {
             };
             let r = R::new(x - 23, y - 23, 46, 46);
             f.rect(r, mix(INK, tint, 0.64));
+            if scene.draw(f, "stone", r) {
+                f.rect(r, with_alpha(mix(INK, tint, 0.55), 206));
+            }
             f.hline(x - 22, y - 22, 44, tint);
             if selected {
                 f.frame(r, ICE)
             }
             if let Some(k) = TYPES.iter().position(|&t| t == c) {
-                imp(f, x, y + ((fx.time * 4. + j as f32).sin() * 2.) as i32, 3, HUES[k]);
+                let col = HUES[k];
+                f.rect(r.inflate(-2), with_alpha(col, if selected { 155 } else { 83 }));
+                f.hline(x - 18, y + 18, 36, col);
+                f.hline(x - 17, y + 19, 34, col);
+                let species = [Species::Grublin, Species::Octorok, Species::Snippet][k];
+                let xf = x as f32;
+                let yf = y as f32;
+                if !scene.foe(j as u32, species, xf, yf + 15., [10., 11., 11.][k], fx.time)
+                    && !scene.prop([Prop::Goomba, Prop::Penguin, Prop::Boo][k], xf, yf, 32., 0.28 * (fx.time * 2. + xf).sin())
+                {
+                    imp(f, x, y, 3, col);
+                }
                 if near(j, self.pos) && !selected {
                     label(f, x + 16, y - 18, "!", 2, GOLD)
                 }
             }
             match c {
                 b'k' => {
+                    f.disc(x as f32, y as f32, 20., with_alpha(GOLD, 104));
+                    if scene.draw(f, "boss_key", R::new(x - 18, y - 18, 36, 36))
+                        || scene.prop(Prop::Key, x as f32, y as f32 - 6., 38., 0.42)
+                    {
+                        continue;
+                    }
                     f.ring(x as f32 - 6., y as f32 - 6., 8., 4., GOLD);
                     for i in 0..15 {
                         rect(f, x + i - 2, y + i - 2, 5, 5, GOLD)
@@ -288,12 +318,21 @@ impl Play for Dungeon {
                     star(f, x - 10, y - 12, 4, PAPER);
                 }
                 b'#' => {
+                    if scene.draw(f, "crate", r) {
+                        continue;
+                    }
                     for k in 0..3 {
                         rect(f, x - 22, y - 22 + k * 15, 44, 14, INK);
                         rect(f, x - 20, y - 21 + k * 15, 40, 10, rgb(0x302c46));
                     }
                 }
                 b'!' => {
+                    if scene.draw(f, "bomb", R::new(x - 17, y - 17, 34, 34))
+                        || scene.prop(Prop::Bomb, x as f32, y as f32, 34., 0.)
+                    {
+                        star(f, x + 10, y - 14, 6, GOLD);
+                        continue;
+                    }
                     f.disc(x as f32, y as f32 + 3., 14., INK);
                     f.ring(x as f32, y as f32 + 3., 14., 2., ROSE);
                     star(f, x + 9, y - 14, 7, GOLD);
@@ -321,7 +360,10 @@ impl Play for Dungeon {
             prev = j;
         }
         let (x, y) = xy(self.pos);
-        hero(f, x, y, 3, GOLD);
+        f.ring(x as f32, y as f32, 21., 2.5, GOLD);
+        if !scene.player(x as f32, y as f32 + 18., 39., 0.36, 0., if self.dash { 0.4 } else { 0. }) {
+            hero(f, x, y, 3, GOLD);
+        }
         for (x, num, s) in [(70, self.turns, "MOVES"), (570, self.keys() as i32, "KEYS")] {
             panel(f, R::new(x - 45, 121, 90, 74), GOLD);
             label(f, x, 133, s, 2, PAPER);
@@ -331,9 +373,11 @@ impl Play for Dungeon {
             label(f, 570, 213, &format!("{}X", self.combo), 2, ICE)
         }
         if self.choice {
+            scene.clear();
             rect(f, 0, 33, 640, 287, with_alpha(INK, 219));
             label(f, 320, 75, "CHOOSE A REWARD", 3, GOLD);
             button(f, pick(0), "HEAL +3", ROSE);
+            scene.draw(f, "mushroom", R::new(126, 148, 34, 34));
             let (name, desc) = if !self.wild {
                 ("PRISM", "SWITCH FOE COLOR ONCE PER DASH")
             } else if !self.guard {
@@ -342,6 +386,17 @@ impl Play for Dungeon {
                 ("TREASURE", "BANK 1000 POINTS")
             };
             button(f, pick(1), name, ICE);
+            scene.draw(
+                f,
+                if !self.wild {
+                    "triple-green-shell"
+                } else if !self.guard {
+                    "blue-shell"
+                } else {
+                    "star"
+                },
+                R::new(338, 148, 34, 34),
+            );
             label(f, 320, 234, desc, 2, PAPER);
         } else if fx.time < self.until {
             hint(f, self.message)

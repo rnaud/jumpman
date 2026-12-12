@@ -13,7 +13,8 @@ use crate::bk_enemies::{empty_mesh, make_image, material, EnemyAssets, Pose as B
 use crate::render::object_view::{spawn_model, AnimRig};
 use crate::render::{AssetRoot, SCALE};
 use bevy::prelude::*;
-use bevy::camera::visibility::NoFrustumCulling;
+use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
+use bevy::world_serialization::WorldInstanceReady;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -39,6 +40,8 @@ pub struct FoeItem {
 #[derive(Resource, Default)]
 pub struct FoeBoard {
     pub items: Vec<FoeItem>,
+    /// Optional private camera for this batch. All pooled nodes belong to the current experiment.
+    pub layer: Option<usize>,
 }
 
 /// Marker on every pooled foe root.
@@ -107,6 +110,7 @@ pub fn sync_foes(
         list.retain(|n| roots.contains(n.root));
     }
     let items = std::mem::take(&mut board.items);
+    let layer = board.layer.take();
     let seen: std::collections::HashSet<u32> = items.iter().map(|i| i.id).collect();
     // Return what is no longer published to the pool.
     let gone: Vec<u32> = state.live.keys().copied().filter(|id| !seen.contains(id)).collect();
@@ -132,7 +136,7 @@ pub fn sync_foes(
         if !state.live.contains_key(&item.id) {
             let node = match state.pool.get_mut(&item.species).and_then(Vec::pop) {
                 Some(n) => n,
-                None => spawn_node(&mut commands, &assets, &root, &mut meshes, &mut materials, &mut images, &mut bk, item.species),
+                None => spawn_node(&mut commands, &assets, &root, &mut meshes, &mut materials, &mut images, &mut bk, item.species, layer),
             };
             state.live.insert(item.id, node);
         }
@@ -190,7 +194,7 @@ pub fn sync_foes(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn spawn_node(commands: &mut Commands, assets: &AssetServer, root: &AssetRoot, meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>, images: &mut Assets<Image>, bk: &mut EnemyAssets, species: Species) -> Node {
+fn spawn_node(commands: &mut Commands, assets: &AssetServer, root: &AssetRoot, meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>, images: &mut Assets<Image>, bk: &mut EnemyAssets, species: Species, layer: Option<usize>) -> Node {
     let rootent = commands.spawn((XpEntity, FoeRoot, Transform::default(), Visibility::Hidden)).id();
     let mut node = Node { root: rootent, species, glb: None, bk: None };
     match species.src() {
@@ -199,6 +203,9 @@ fn spawn_node(commands: &mut Commands, assets: &AssetServer, root: &AssetRoot, m
             if root.exists(&rel) {
                 let base = crate::zelda::glb::bevy_scale(&root.0.join(&rel)) * species.model_base();
                 let model = spawn_model(commands, assets, root, &rel, true).insert(Transform::from_scale(Vec3::splat(base))).id();
+                if let Some(layer) = layer {
+                    isolate(commands, model, layer);
+                }
                 commands.entity(rootent).add_child(model);
                 node.glb = Some(model);
             } else {
@@ -221,6 +228,9 @@ fn spawn_node(commands: &mut Commands, assets: &AssetServer, root: &AssetRoot, m
                     let mesh = meshes.add(empty_mesh(uvs, colors));
                     let mat = materials.add(material(tex));
                     let e = commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat), NoFrustumCulling, Transform::default(), Visibility::Inherited, crate::rt_scene::RtSolid)).id();
+                    if let Some(layer) = layer {
+                        commands.entity(e).insert(RenderLayers::layer(layer));
+                    }
                     commands.entity(rootent).add_child(e);
                     handles.push(mesh);
                 }
@@ -231,6 +241,17 @@ fn spawn_node(commands: &mut Commands, assets: &AssetServer, root: &AssetRoot, m
         },
     }
     node
+}
+
+/// A glTF scene populates its mesh children asynchronously. Layers do not propagate with transforms.
+pub(super) fn isolate(commands: &mut Commands, model: Entity, layer: usize) {
+    commands.entity(model).insert(RenderLayers::layer(layer)).observe(
+        move |trigger: On<WorldInstanceReady>, mut commands: Commands, children: Query<&Children>| {
+            for child in children.iter_descendants(trigger.event_target()) {
+                commands.entity(child).insert(RenderLayers::layer(layer));
+            }
+        },
+    );
 }
 
 /// Stand-in for a missing model: a coloured ball the size of a hurt-box (course units).

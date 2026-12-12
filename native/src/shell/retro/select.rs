@@ -282,11 +282,11 @@ enum Body {
     /// Bowser's glb on the object views' clip driver (`characters::bowser`).
     Bowser { body: Entity, clock: characters::bowser::ClipClock },
     /// A Smash fighter's glb on the same driver, its clips from the import's motion table.
-    Smash { body: Entity, fighter: Fighter, data: Arc<smash::FighterData>, clock: smash::ClipClock },
+    Smash { body: Entity, data: Arc<smash::FighterData>, clock: smash::ClipClock },
 }
 
-struct Slot {
-    root: Entity,
+pub(crate) struct Slot {
+    pub(crate) root: Entity,
     body: Body,
     /// Stands in for the model's game state: the animators read it as they read the sim's Mario.
     m: Box<MarioRuntime>,
@@ -411,11 +411,30 @@ fn spawn_slot(
     asset_root: &AssetRoot,
 ) {
     let (Some(stage_root), Some(who)) = (stage.root, Character::ALL.get(i).copied()) else { return };
-    let layer = RenderLayers::layer(LAYER);
+    match spawn_actor(who, &mut stage.smash, commands, meshes, mats, images, graphs, assets, asset_root, RenderLayers::layer(LAYER), PreviewAnimator) {
+        Ok(slot) => {
+            commands.entity(stage_root).add_child(slot.root);
+            commands.entity(slot.root).insert(Visibility::Hidden);
+            stage.slots[i] = Some(slot);
+        }
+        Err(e) => {
+            warn!("character select: no model for {who:?}: {e}");
+            stage.missing[i] = true;
+        }
+    }
+}
+
+/// An isolated, animated copy of an imported player, shared with the arcade boards.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn spawn_actor<M: Component + Clone>(
+    who: Character, index: &mut smash::IndexCache, commands: &mut Commands, meshes: &mut Assets<Mesh>,
+    mats: &mut Assets<StandardMaterial>, images: &mut Assets<Image>, graphs: &mut Assets<AnimationGraph>,
+    assets: &AssetServer, asset_root: &AssetRoot, layer: RenderLayers, marker: M,
+) -> Result<Slot, String> {
     let built = match who {
-        Character::Mario => spawn_mario(commands, assets, asset_root, graphs, &layer, PreviewAnimator),
+        Character::Mario => spawn_mario(commands, assets, asset_root, graphs, &layer, marker),
         Character::Bowser => spawn_bowser(commands, assets, asset_root, &layer),
-        Character::Smash(f) => spawn_smash(stage, commands, assets, asset_root, &layer, f),
+        Character::Smash(f) => spawn_smash(index, commands, assets, asset_root, &layer, f),
         other => {
             let which = match other {
                 Character::AdultLink => characters::Character::Link,
@@ -432,23 +451,14 @@ fn spawn_slot(
             })
         }
     };
-    match built {
-        Ok((root_e, body)) => {
-            let mut m = dummy_mario();
-            if matches!(who, Character::AdultLink | Character::YoungLink) {
-                // Sword out: the ready stance.
-                m.link.enabled = true;
-                m.link.sword_out = 1.0;
-            }
-            commands.entity(stage_root).add_child(root_e);
-            commands.entity(root_e).insert(Visibility::Hidden);
-            stage.slots[i] = Some(Slot { root: root_e, body, m, hop: None, ready_hop: false, grow: 0.0, dimmed: false, orig: Vec::new() });
-        }
-        Err(e) => {
-            warn!("character select: no model for {who:?}: {e}");
-            stage.missing[i] = true;
-        }
+    let (root, body) = built?;
+    let mut m = dummy_mario();
+    if matches!(who, Character::AdultLink | Character::YoungLink) {
+        // Sword out: the ready stance.
+        m.link.enabled = true;
+        m.link.sword_out = 1.0;
     }
+    Ok(Slot { root, body, m, hop: None, ready_hop: false, grow: 0.0, dimmed: false, orig: Vec::new() })
 }
 
 /// Bowser: his glb under a root that carries the stage transform (the body keeps the model's own scale).
@@ -471,14 +481,14 @@ fn spawn_bowser(commands: &mut Commands, assets: &AssetServer, root: &AssetRoot,
 }
 
 /// A Smash fighter: its glb (skinned, seek-driven) under a root that carries the stage transform.
-fn spawn_smash(stage: &mut Stage, commands: &mut Commands, assets: &AssetServer, root: &AssetRoot, layer: &RenderLayers, f: Fighter) -> Result<(Entity, Body), String> {
+fn spawn_smash(index: &mut smash::IndexCache, commands: &mut Commands, assets: &AssetServer, root: &AssetRoot, layer: &RenderLayers, f: Fighter) -> Result<(Entity, Body), String> {
     if !smash::installed(&root.0, f) {
         return Err(format!("{} missing", f.model()));
     }
-    let data = stage.smash.get(&root.0).and_then(|i| i.get(f.stem()).cloned()).ok_or_else(|| format!("{} not in {}", f.stem(), smash::INDEX))?;
+    let data = index.get(&root.0).and_then(|i| i.get(f.stem()).cloned()).ok_or_else(|| format!("{} not in {}", f.stem(), smash::INDEX))?;
     let body = smash::spawn_body(commands, assets, root, f, Some(layer.clone()));
     let e = commands.spawn((Transform::default(), Visibility::Inherited, layer.clone())).add_child(body).id();
-    Ok((e, Body::Smash { body, fighter: f, data: Arc::new(data), clock: Default::default() }))
+    Ok((e, Body::Smash { body, data: Arc::new(data), clock: Default::default() }))
 }
 
 /// Spawn the real Mario model (the player's imported `mario_geo.glb`, never bundled) on the menu's render layer, its
@@ -689,28 +699,35 @@ pub fn pose_stage(
                 *tf = Transform::from_translation(at).with_rotation(Quat::from_rotation_y(yaw)).with_scale(Vec3::splat(scale * k));
             }
         };
-        slot.m.action = if airborne { ACT_JUMP } else { ACT_IDLE };
-        slot.m.vel[1] = if airborne { 12.0 } else { 0.0 };
         let hop_t = slot.hop.map_or(0.0, |h| h.0 / h.1);
-        let root_e = slot.root;
-        match &mut slot.body {
+        place(&mut tfs, slot.root, model_scale(who, world_h));
+        slot.pose(dt, airborne, hop_t, taunts, &mut players, &mut anim_rigs, &mut meshes, &mut vis);
+    }
+}
+
+impl Slot {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn pose<M: Component>(&mut self, dt: f32, airborne: bool, hop_t: f32, taunts: bool,
+        players: &mut Query<&mut AnimationPlayer, With<M>>, anim_rigs: &mut Query<&mut crate::render::object_view::AnimRig>,
+        meshes: &mut Assets<Mesh>, vis: &mut Query<&mut Visibility>) {
+        self.m.action = if airborne { ACT_JUMP } else { ACT_IDLE };
+        self.m.vel[1] = if airborne { 12.0 } else { 0.0 };
+        match &mut self.body {
             Body::Mario(anim) => {
-                let input = crate::game::sm64_animation::AnimInput { action: slot.m.action, vel_y: slot.m.vel[1], action_timer: (hop_t * 30.0) as f64, ..Default::default() };
-                anim.pose(&input, dt as f64, &mut players);
-                place(&mut tfs, root_e, model_scale(who, world_h));
+                let input = crate::game::sm64_animation::AnimInput { action: self.m.action, vel_y: self.m.vel[1], action_timer: (hop_t * 30.0) as f64, ..Default::default() };
+                anim.pose(&input, dt as f64, players);
             }
             Body::Bowser { body, clock } => {
                 use characters::bowser;
                 // Idle on the pedestal, the jump pose in the hop.
-                let clip = bowser::clip_for(slot.m.action, 0.0, 0.0);
-                let sample = clock.step(&clip, slot.m.action, dt);
+                let clip = bowser::clip_for(self.m.action, 0.0, 0.0);
+                let sample = clock.step(&clip, self.m.action, dt);
                 if let Ok(mut rig) = anim_rigs.get_mut(*body) {
                     rig.want = bowser::glb_clip(clip.anim);
                     rig.seek = Some(sample);
                 }
-                place(&mut tfs, root_e, model_scale(who, world_h));
             }
-            Body::Smash { body, fighter, data, clock } => {
+            Body::Smash { body, data, clock, .. } => {
                 // Wait on the pedestal; READY plays the taunt; the hop shows the jump.
                 let (mv, play) = if taunts {
                     (smash::Move::Taunt, smash::Play::Once)
@@ -729,11 +746,9 @@ pub fn pose_stage(
                         rig.seek = Some(sample);
                     }
                 }
-                place(&mut tfs, root_e, model_scale(Character::Smash(*fighter), world_h));
             }
             Body::Rig(rig) => {
-                place(&mut tfs, rig.root, model_scale(who, world_h));
-                pose_rig(rig, &slot.m, dt as f64, &mut meshes, &mut vis);
+                pose_rig(rig, &self.m, dt as f64, meshes, vis);
             }
         }
     }

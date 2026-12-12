@@ -740,8 +740,7 @@ fn game_over(p: &mut ChildSpawnerCommands, a: &UiAssets, m: &Metrics) {
 
 /// Modes with a dedicated cast start directly. Other modes use the player's chosen character.
 pub fn select_before(e: ExperimentId) -> bool {
-    use ExperimentId::*;
-    !matches!(e, Kart | Starbreaker | EchoHeist | Avalanche | DungeonChain)
+    e != ExperimentId::Kart
 }
 
 /// Whether the mode has start choices, shown on the MODE SETUP page before the character select.
@@ -1394,12 +1393,15 @@ mod tests {
     }
 
     #[test]
-    fn pocket_games_go_straight_from_play_to_the_game() {
+    fn pocket_games_start_with_the_shared_character_picker() {
         for id in [ExperimentId::Starbreaker, ExperimentId::EchoHeist, ExperimentId::Avalanche, ExperimentId::DungeonChain] {
             let mut app = flow_app(Screen::Title, "bob");
             send_to(&mut app, UiAction::Experiment(id));
+            let ui = app.world().resource::<ShellUi>();
+            assert_eq!((ui.screen, ui.pick), (Screen::CharSelect, Some(Pick::Mode(id))));
+            assert_eq!(count::<OpenExperiment>(&mut app), 0);
+            send_to(&mut app, UiAction::Ready);
             assert_eq!(opened(&app), vec![(id, false)]);
-            assert_eq!(app.world().resource::<ShellUi>().pick, None);
         }
     }
 
