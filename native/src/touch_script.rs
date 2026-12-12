@@ -92,6 +92,7 @@ pub fn target(name: &str, size: Vec2, inset: Vec3) -> Option<Vec2> {
 
 #[derive(Resource)]
 struct Script {
+    app_clock: bool,
     steps: Vec<(f32, What)>,
     next: usize,
     /// (release time, finger id, position) of taps in flight.
@@ -106,15 +107,17 @@ pub struct TouchScriptPlugin;
 impl Plugin for TouchScriptPlugin {
     fn build(&self, app: &mut App) {
         let Ok(spec) = std::env::var("JUMPMAN_TOUCH_SCRIPT") else { return };
-        app.insert_resource(Script { steps: parse(&spec), next: 0, held: vec![], stick: None, ids: 500, keys: vec![] }).add_systems(PreUpdate, (run.before(InputSystems), press_keys.after(InputSystems)));
+        // Frozen intro and results screens have no simulation ticks for scripted taps.
+        let app_clock = std::env::var("JUMPMAN_TOUCH_SCRIPT_CLOCK").as_deref() == Ok("app");
+        app.insert_resource(Script { app_clock, steps: parse(&spec), next: 0, held: vec![], stick: None, ids: 500, keys: vec![] }).add_systems(PreUpdate, (run.before(InputSystems), press_keys.after(InputSystems)));
     }
 }
 
-fn run(mut s: ResMut<Script>, sim: Res<crate::game::runner::GameSim>, windows: Query<(Entity, &Window), With<PrimaryWindow>>, area: Res<SafeArea>, mut out: MessageWriter<TouchInput>) {
+fn run(mut s: ResMut<Script>, time: Res<Time>, sim: Res<crate::game::runner::GameSim>, windows: Query<(Entity, &Window), With<PrimaryWindow>>, area: Res<SafeArea>, mut out: MessageWriter<TouchInput>) {
     let Ok((window, w)) = windows.single() else { return };
     let (size, inset) = (w.size(), Vec3::new(area.left, area.right, area.bottom));
     // Script time is sim time (30 ticks a second since the course started), so it does not depend on how long loading took.
-    let now = sim.ticks as f32 / 30.0;
+    let now = if s.app_clock { time.elapsed_secs() } else { sim.ticks as f32 / 30.0 };
     let ev = |phase, position, id| TouchInput { phase, position, window, force: None, id };
     let held = std::mem::take(&mut s.held);
     for (at, id, pos) in held {

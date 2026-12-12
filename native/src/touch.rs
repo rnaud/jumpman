@@ -155,6 +155,8 @@ pub fn mode_layout(size: Vec2, inset: Vec3) -> Vec<(Control, Rect)> {
 pub struct ModeButtons {
     pub active: bool,
     pub labels: [String; 3],
+    /// Optional inventory portraits above the button labels.
+    pub icons: [Option<Handle<Image>>; 3],
     pub tint: [Option<Color>; 3],
     /// Cooldown / charge shade rising from the bottom of each button, 0 (none) to 1 (covers it).
     pub fill: [f32; 3],
@@ -570,6 +572,8 @@ struct Knob;
 #[derive(Component)]
 struct ModeLabel(u8);
 #[derive(Component)]
+struct ModeIcon(u8);
+#[derive(Component)]
 struct PausePart;
 #[derive(Component)]
 struct ExtraPart(u8);
@@ -592,8 +596,9 @@ fn spawn_ui(mut commands: Commands) {
         p.spawn((PausePart, Node { position_type: PositionType::Absolute, width: Val::Px(PAUSE_SIZE), height: Val::Px(PAUSE_SIZE), right: Val::Px(MARGIN_X), top: Val::Px(MARGIN_Y + PAUSE_TOP), border: UiRect::all(Val::Px(2.0)), justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() }, BackgroundColor(fill), BorderColor::all(rim), BorderRadius::MAX))
             .with_child((Text::new("II"), TextFont { font_size: FontSize::Px(18.0), ..default() }, TextColor(Color::WHITE)));
         for i in 0..3u8 {
-            p.spawn((TouchPart(Control::Mode(i)), Node { display: Display::None, position_type: PositionType::Absolute, width: Val::Px(MODE_SIZE), height: Val::Px(MODE_SIZE), border: UiRect::all(Val::Px(2.0)), justify_content: JustifyContent::Center, align_items: AlignItems::Center, overflow: Overflow::clip(), ..default() }, BackgroundColor(fill), BorderColor::all(rim), BorderRadius::MAX))
+            p.spawn((TouchPart(Control::Mode(i)), Node { flex_direction: FlexDirection::Column, display: Display::None, position_type: PositionType::Absolute, width: Val::Px(MODE_SIZE), height: Val::Px(MODE_SIZE), border: UiRect::all(Val::Px(2.0)), justify_content: JustifyContent::Center, align_items: AlignItems::Center, overflow: Overflow::clip(), ..default() }, BackgroundColor(fill), BorderColor::all(rim), BorderRadius::MAX))
                 .with_children(|b| {
+                    b.spawn((ModeIcon(i), ImageNode::default(), Node { display: Display::None, width: Val::Px(27.0), height: Val::Px(27.0), flex_shrink: 0.0, ..default() }));
                     b.spawn((ModeFill(i), Node { position_type: PositionType::Absolute, left: Val::Px(0.0), right: Val::Px(0.0), bottom: Val::Px(0.0), height: Val::Percent(0.0), ..default() }, BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.6))));
                     b.spawn((ModeLabel(i), Text::new(""), TextFont { font_size: FontSize::Px(10.0), ..default() }, TextColor(Color::WHITE), TextLayout::justify(Justify::Center)));
                 });
@@ -653,7 +658,8 @@ fn update_button_labels(labels: Res<ButtonLabels>, mut texts: Query<(&ButtonLabe
 }
 
 /// Colour and text of an experiment's extra buttons.
-fn update_mode_ui(mode: Res<ModeButtons>, mut parts: Query<(&TouchPart, &mut BackgroundColor)>, mut labels: Query<(&ModeLabel, &mut Text)>, mut fills: Query<(&ModeFill, &mut Node)>) {
+fn update_mode_ui(mode: Res<ModeButtons>, mut parts: Query<(&TouchPart, &mut BackgroundColor)>, mut labels: Query<(&ModeLabel, &mut Text)>, mut fills: Query<(&ModeFill, &mut Node)>,
+    mut icons: Query<(&ModeIcon, &mut Node, &mut ImageNode), Without<ModeFill>>) {
     if !mode.active {
         return;
     }
@@ -664,6 +670,16 @@ fn update_mode_ui(mode: Res<ModeButtons>, mut parts: Query<(&TouchPart, &mut Bac
                     bg.0 = c;
                 }
             }
+        }
+    }
+    for (slot, mut node, mut image) in &mut icons {
+        let icon = mode.icons[slot.0 as usize].as_ref();
+        let display = if icon.is_some() { Display::Flex } else { Display::None };
+        if node.display != display { node.display = display; }
+        if let Some(handle) = icon {
+            if image.image != *handle { image.image = handle.clone(); }
+        } else if image.image != Handle::default() {
+            image.image = Handle::default();
         }
     }
     for (f, mut node) in &mut fills {

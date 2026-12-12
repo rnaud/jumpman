@@ -1,9 +1,31 @@
 // iOS entry point. The game is a Rust static library (`jumpman_game`); `main_rs` (exported from
 // lib.rs) starts Bevy/winit, and winit then runs UIApplicationMain itself.
 #import <UIKit/UIKit.h>
+#import <AVFoundation/AVFoundation.h>
 #import <objc/runtime.h>
 
 extern void main_rs(void);
+
+// Courier directions use a local system voice. Keep the game's audio session, and
+// discard stale directions instead of queuing speech across turns or pauses.
+void jm_courier_direction(const char *text, float pitch) {
+    NSString *line = text ? [NSString stringWithUTF8String:text] : nil;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        static AVSpeechSynthesizer *speaker;
+        if (!line || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) {
+            [speaker stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
+            return;
+        }
+        if (!speaker) speaker = [AVSpeechSynthesizer new];
+        if (speaker.isSpeaking) return;
+        AVSpeechUtterance *cue = [AVSpeechUtterance speechUtteranceWithString:line];
+        cue.voice = [AVSpeechSynthesisVoice voiceWithLanguage:@"en-US"];
+        cue.pitchMultiplier = pitch;
+        cue.rate = 0.54;
+        cue.volume = 0.68;
+        [speaker speakUtterance:cue];
+    });
+}
 
 // winit owns the single game window. Keep a weak reference even when it was created with a
 // scene: UIKit can disconnect the scene while the process is still alive.

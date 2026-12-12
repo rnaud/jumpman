@@ -40,11 +40,12 @@ struct Picks {
     swarm: Option<(usize, usize)>,
     /// Hold the Gate: map.
     gate: usize,
+    laststar: usize,
     /// Sunstone Shindig: board, rounds (index into `TURN_CHOICES`), CPU level, people (1..=4), start with the mini-games.
     party: [usize; 5],
 }
 
-static PICKS: Mutex<Picks> = Mutex::new(Picks { brawl: None, swarm: None, gate: 0, party: [0, 1, 1, 1, 0] });
+static PICKS: Mutex<Picks> = Mutex::new(Picks { brawl: None, swarm: None, gate: 0, laststar: 0, party: [0, 1, 1, 1, 0] });
 
 fn picks() -> std::sync::MutexGuard<'static, Picks> {
     PICKS.lock().unwrap_or_else(|e| e.into_inner())
@@ -52,7 +53,7 @@ fn picks() -> std::sync::MutexGuard<'static, Picks> {
 
 /// Whether the mode has start choices (and so a MODE SETUP page before the character select).
 pub fn has_setup(id: ExperimentId) -> bool {
-    matches!(id, ExperimentId::Brawl | ExperimentId::Swarm | ExperimentId::Gate | ExperimentId::Party)
+    matches!(id, ExperimentId::Brawl | ExperimentId::Swarm | ExperimentId::Gate | ExperimentId::LastStar | ExperimentId::Party)
 }
 
 fn brawl_picks(p: &mut Picks) -> [u8; 5] {
@@ -90,6 +91,12 @@ pub fn rows(id: ExperimentId, course_ok: &dyn Fn(&str) -> bool) -> Vec<Row> {
             let mut diff = Row::new("DIFFICULTY", (0..super::swarm_meta::TIERS).map(|i| super::swarm_meta::tier(i).name.to_string()).collect(), tier);
             diff.locked = (0..super::swarm_meta::TIERS).map(|i| !meta.tier_unlocked(i)).collect();
             vec![field, diff]
+        }
+        ExperimentId::LastStar => {
+            let maps = super::lss_core::MAPS;
+            let mut map = Row::new("ARENA", maps.iter().map(|m| format!("{} - {}", m.1, m.2)).collect(), p.laststar);
+            map.locked = maps.iter().map(|m| !course_ok(m.0)).collect();
+            vec![map]
         }
         ExperimentId::Gate => vec![Row::new("MAP", super::gate_core::MAPS.iter().map(|m| m.name.to_ascii_uppercase()).collect(), p.gate)],
         ExperimentId::Party => {
@@ -137,6 +144,7 @@ pub fn set(id: ExperimentId, row: usize, value: usize) {
             // The battlefield decides the course Star Swarm loads (`StarSwarmExperiment::course` reads the pick).
             super::swarm::set_pick(level, tier);
         }
+        ExperimentId::LastStar if row == 0 && value < super::lss_core::MAPS.len() => p.laststar = value,
         ExperimentId::Gate if row == 0 && value < super::gate_core::MAPS.len() => p.gate = value,
         ExperimentId::Party => {
             let max = [super::party::board::BOARD_COUNT, super::party::app::TURN_CHOICES.len(), 3, 4, 2];
@@ -151,6 +159,11 @@ pub fn set(id: ExperimentId, row: usize, value: usize) {
 /// Gem Clash's choices: mode, arena, opponents, bot level, monsters.
 pub fn brawl() -> [u8; 5] {
     brawl_picks(&mut picks())
+}
+
+pub fn lss_map() -> usize {
+    std::env::var("JUMPMAN_LSS_MAP").ok().and_then(|v| v.parse::<usize>().ok())
+        .filter(|&i| i < super::lss_core::MAPS.len()).unwrap_or_else(|| picks().laststar)
 }
 
 /// Hold the Gate's map.
@@ -170,7 +183,7 @@ mod tests {
 
     #[test]
     fn only_the_modes_with_a_start_menu_have_a_setup() {
-        for id in [ExperimentId::Brawl, ExperimentId::Swarm, ExperimentId::Gate, ExperimentId::Party] {
+        for id in [ExperimentId::Brawl, ExperimentId::Swarm, ExperimentId::Gate, ExperimentId::LastStar, ExperimentId::Party] {
             assert!(has_setup(id));
             let rows = rows(id, &|_| true);
             assert!(!rows.is_empty(), "{id:?}");
@@ -184,6 +197,13 @@ mod tests {
         for id in [ExperimentId::Race, ExperimentId::Kart, ExperimentId::God] {
             assert!(!has_setup(id) && rows(id, &|_| true).is_empty());
         }
+    }
+
+    #[test]
+    fn last_star_only_offers_imported_arenas() {
+        let maps = rows(ExperimentId::LastStar, &|id| id != "castle_grounds");
+        assert_eq!(maps[0].locked, vec![false, true, false]);
+        assert_eq!(maps[0].values[2], "SNOWFIELD - FROST");
     }
 
     #[test]

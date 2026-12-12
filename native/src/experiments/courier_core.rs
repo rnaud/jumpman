@@ -364,6 +364,7 @@ pub struct Job {
     pub left: f64,
     pub carrying: bool,
     pub style: u32,
+    pub delighted: bool,
     /// The landmark asked for (index into [`Run::dests`]).
     pub dest: Option<usize>,
 }
@@ -400,13 +401,66 @@ pub struct Stats {
     pub best_air: f64,
     pub airs: u32,
     pub boosts: u32,
+    pub best_combo: u32,
     /// Quickest delivery, seconds from pick-up.
     pub fastest: Option<f64>,
     pub seconds: f64,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct Fare {
+    pub passenger: usize,
+    pub pickup: u32,
+    pub drop: u32,
+    pub dest: Option<usize>,
+    pub dist: f64,
+    pub limit: f64,
+}
+
+impl Fare {
+    pub fn base_pay(&self, chain: u32) -> u32 {
+        tip(self.dist, 0., self.limit, chain, 0)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trick { Air, Drift, Pass, Cut }
+
+/// Same order as the five riders. The last rider prefers a fast arrival.
+pub fn favorite(passenger: usize) -> Option<Trick> {
+    [Some(Trick::Drift), Some(Trick::Pass), Some(Trick::Cut), Some(Trick::Air), None][passenger % 5]
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Combo {
+    pub count: u32,
+    pub left: u32,
+    pub last: Option<Trick>,
+    pub earned: u32,
+}
+
+impl Combo {
+    pub fn tick(&mut self) {
+        self.left = self.left.saturating_sub(1);
+        if self.left == 0 { self.count = 0; self.last = None; }
+    }
+
+    // Different tricks within four seconds build the multiplier. Repeating the
+    // same trick still pays its base, but cannot extend or farm a chain.
+    fn add(&mut self, trick: Trick, base: u32) -> u32 {
+        if self.last == Some(trick) { return base; }
+        self.left = 120;
+        self.count = (self.count + 1).min(5);
+        self.last = Some(trick);
+        self.earned = base * self.count;
+        self.earned
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Run {
+    /// While empty, the kart can collect any of these. The job guides the automated driver.
+    pub waiting: Vec<Fare>,
     pub clock: f64,
     pub score: u32,
     /// Deliveries in a row without losing a passenger.
@@ -414,6 +468,7 @@ pub struct Run {
     pub job: Option<Job>,
     pub over: bool,
     pub stats: Stats,
+    pub combo: Combo,
     /// Distance field toward the current target (pick-up or drop-off) over the map.
     pub field: Vec<f32>,
     /// Named destinations (road points of the route's landmarks): when there are any, passengers ask for one of them.
@@ -428,7 +483,7 @@ pub struct Run {
 
 impl Run {
     pub fn new(seed: u64, passengers: usize) -> Run {
-        Run { clock: START_CLOCK, score: 0, chain: 0, job: None, over: false, stats: Stats::default(), field: vec![], dests: vec![], scale: 1.0, passengers: passengers.max(1), rng: Rng::new(seed), air: 0, was_turbo: false }
+        Run { waiting: vec![], clock: START_CLOCK, score: 0, chain: 0, job: None, over: false, stats: Stats::default(), combo: Combo::default(), field: vec![], dests: vec![], scale: 1.0, passengers: passengers.max(1), rng: Rng::new(seed), air: 0, was_turbo: false }
     }
 
     pub fn level(&self) -> u32 {
@@ -466,15 +521,66 @@ impl Run {
         ok.into_iter().min_by(|a, b| (from[self.dests[*a] as usize] as f64 - mid).abs().total_cmp(&(from[self.dests[*b] as usize] as f64 - mid).abs()))
     }
 
-    /// A new passenger waits somewhere near the kart.
+    /// Keep a reachable suggestion for navigation, with other fares spread around the kart.
+    /// Use a separate shuffle so the number of offers doesn't change the trip RNG.
     pub fn new_passenger(&mut self, map: &RoadMap, kart: V3) -> Option<Event> {
         let at = map.nearest(kart)?;
         let field = map.distances(at);
         let pickup = self.pick_stop(map, &field, self.scaled(pickup_band(self.level())), Some(at))?;
         let passenger = self.rng.below(self.passengers);
-        self.job = Some(Job { passenger, pickup, drop: pickup, dist: 0.0, limit: 0.0, left: 0.0, carrying: false, style: 0, dest: None });
-        self.field = map.distances(pickup);
+        self.waiting.clear();
+        self.combo = Combo::default();
+        let mut stops = vec![(passenger, pickup)];
+        let range = self.scaled(pickup_band(self.level())).1;
+        let mut candidates: Vec<_> = map.nodes.iter().enumerate()
+            .filter(|(i, node)| node.stop && (700.0..=range).contains(&(field[*i] as f64)))
+            .map(|(i, _)| i as u32).collect();
+        let mut shuffle = self.rng.clone();
+        // Try nearby stops first, then spread the remaining choices across the route.
+        let mut local: Vec<_> = candidates.iter().copied().filter(|&i| field[i as usize] <= 2000.0).collect();
+        while stops.len() < self.passengers && !candidates.is_empty() {
+            let pool = if stops.len() == 1 && !local.is_empty() { &mut local } else { &mut candidates };
+            let i = pool.swap_remove(shuffle.below(pool.len()));
+            let p = map.pos(i);
+            if (p[0] - kart[0]).hypot(p[2] - kart[2]) < 600.0 || stops.iter().any(|&(_, stop)| {
+                let q = map.pos(stop);
+                (p[0] - q[0]).hypot(p[2] - q[2]) < 1000.0
+            }) {
+                continue;
+            }
+            let id = (passenger + stops.len()) % self.passengers;
+            stops.push((id, i));
+        }
+        // Resolve the offers once. The trip shown on the card is the trip that boards.
+        let band = self.scaled(drop_band(self.level()));
+        for (passenger, pickup) in stops {
+            let from = map.distances(pickup);
+            let dest = self.pick_dest(&from, band);
+            let Some(drop) = dest.map(|k| self.dests[k]).or_else(|| self.pick_stop(map, &from, band, Some(pickup))) else { continue };
+            let dist = from[drop as usize] as f64;
+            if self.waiting.is_empty() {
+                self.field = from;
+                // Additional offers use the independent shuffle stream.
+                std::mem::swap(&mut self.rng, &mut shuffle);
+            }
+            self.waiting.push(Fare { passenger, pickup, drop, dest, dist, limit: passenger_time(dist, self.level()) });
+        }
+        let &Fare { passenger, pickup, .. } = self.waiting.first()?;
+        self.rng = shuffle;
+        self.job = Some(Job { passenger, pickup, drop: pickup, dist: 0.0, limit: 0.0, left: 0.0, carrying: false, style: 0, delighted:false, dest: None });
         Some(Event::Waiting { passenger })
+    }
+
+    pub fn style(&mut self, trick: Trick, base: u32) -> u32 {
+        let Some(job) = self.job.as_mut().filter(|j| j.carrying) else { return 0 };
+        let coins = self.combo.add(trick, base);
+        self.stats.best_combo = self.stats.best_combo.max(self.combo.count);
+        if !job.delighted && favorite(job.passenger) == Some(trick) {
+            job.delighted = true;
+            job.style += 15;
+        }
+        job.style += coins;
+        coins
     }
 
     /// One 30 Hz tick of the run with the kart at `kart`. `grounded` / `turbo` drive the style bonuses.
@@ -491,15 +597,12 @@ impl Run {
             out.push(Event::Tick { left: self.clock.ceil() as u32 });
         }
         // Style: big airs and boosts count while a passenger rides.
-        let carrying = self.job.as_ref().is_some_and(|j| j.carrying);
+        self.combo.tick();
         if grounded {
             if self.air >= BIG_AIR {
                 self.stats.airs += 1;
                 self.stats.best_air = self.stats.best_air.max(self.air as f64 / HZ);
-                let coins = if carrying { air_style(self.air) } else { 0 };
-                if let Some(j) = self.job.as_mut().filter(|j| j.carrying) {
-                    j.style += coins;
-                }
+                let coins = self.style(Trick::Air, air_style(self.air));
                 out.push(Event::Air { ticks: self.air, coins });
             }
             self.air = 0;
@@ -508,10 +611,7 @@ impl Run {
         }
         if turbo && !self.was_turbo {
             self.stats.boosts += 1;
-            let coins = if carrying { 5 } else { 0 };
-            if let Some(j) = self.job.as_mut().filter(|j| j.carrying) {
-                j.style += coins;
-            }
+            let coins = self.style(Trick::Drift, 5);
             out.push(Event::Boost { coins });
         }
         self.was_turbo = turbo;
@@ -528,29 +628,19 @@ impl Run {
             (p[0] - kart[0]).hypot(p[2] - kart[2]) < r && (p[1] - kart[1]).abs() < 260.0
         };
         if !job.carrying {
-            if near(job.pickup, PICK_RADIUS) {
-                let from = map.distances(job.pickup);
-                let pickup = job.pickup;
-                let passenger = job.passenger;
-                let band = self.scaled(drop_band(level));
-                let dest = if self.dests.is_empty() { None } else { self.pick_dest(&from, band) };
-                let drop = match dest {
-                    Some(k) => Some(self.dests[k]),
-                    None => self.pick_stop(map, &from, band, Some(pickup)),
-                };
-                if let Some(drop) = drop {
-                    let dist = from[drop as usize] as f64;
-                    let limit = passenger_time(dist, level);
-                    self.job = Some(Job { passenger, pickup, drop, dist, limit, left: limit, carrying: true, style: 0, dest });
-                    self.field = map.distances(drop);
-                    out.push(Event::PickedUp { passenger, limit, dest });
-                }
+            if let Some(&Fare { passenger, pickup, drop, dist, limit, dest }) = self.waiting.iter().find(|f| near(f.pickup, PICK_RADIUS)) {
+                self.job = Some(Job { passenger, pickup, drop, dist, limit, left: limit, carrying: true, style: 0, delighted:false, dest });
+                self.combo = Combo::default();
+                self.waiting.clear();
+                self.field = map.distances(drop);
+                out.push(Event::PickedUp { passenger, limit, dest });
             }
         } else {
             job.left -= dt;
             if near(job.drop, DROP_RADIUS) {
                 let (passenger, left, limit) = (job.passenger, job.left.max(0.0), job.limit);
-                let pay = tip(job.dist, left, limit, self.chain, job.style);
+                let fast = favorite(passenger).is_none() && left >= limit * 0.5;
+                let pay = tip(job.dist, left, limit, self.chain, job.style + if fast {15} else {0});
                 // A long route's trips take longer: the clock gives back more, though not in full proportion.
                 let bonus = clock_bonus(level, left) * (1.0 + self.scale) / 2.0;
                 self.chain += 1;
@@ -755,6 +845,54 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn any_marked_passenger_can_board_and_only_one_at_a_time() {
+        let (map, mut run) = setup();
+        run.new_passenger(&map, [0.0; 3]);
+        assert_eq!(run.waiting.len(), 4);
+        for (k, fare) in run.waiting.iter().enumerate() {
+            let p = map.pos(fare.pickup);
+            for other in &run.waiting[..k] {
+                let q = map.pos(other.pickup);
+                assert_ne!(other.passenger, fare.passenger);
+                assert!((p[0] - q[0]).hypot(p[2] - q[2]) > 2.0 * PICK_RADIUS);
+            }
+            let mut trip = run.clone();
+            assert!(trip.tick(&map, [p[0], p[1] + 400.0, p[2]], true, false).is_empty());
+            let ev = trip.tick(&map, p, true, false);
+            assert!(matches!(ev[..], [Event::PickedUp { passenger, .. }] if passenger == fare.passenger));
+            assert!(trip.waiting.is_empty());
+            let job = trip.job.clone().unwrap();
+            assert_eq!((job.pickup, job.drop, job.dest, job.limit), (fare.pickup, fare.drop, fare.dest, fare.limit));
+            assert_eq!(fare.base_pay(0), tip(job.dist, 0., job.limit, 0, 0));
+            assert_eq!(job.dist, map.distances(fare.pickup)[job.drop as usize] as f64);
+            trip.tick(&map, map.pos(job.drop), true, false);
+            assert_eq!(trip.waiting.len(), 4);
+        }
+    }
+
+    #[test]
+    fn mixed_style_expires_and_only_banks_on_delivery() {
+        let (map, mut run) = setup();
+        run.new_passenger(&map, [0.; 3]);
+        let f = run.waiting[1];
+        assert_eq!(run.style(Trick::Pass, 5), 0);
+        run.tick(&map, map.pos(f.pickup), true, false);
+        for (trick, expected) in [(Trick::Drift,5),(Trick::Drift,5),(Trick::Air,10),(Trick::Pass,15),(Trick::Cut,20),(Trick::Air,25),(Trick::Pass,25)] {
+            assert_eq!(run.style(trick, 5), expected);
+        }
+        assert_eq!(run.score, 0);
+        assert_eq!(run.job.as_ref().unwrap().style,120);
+        assert!(run.job.as_ref().unwrap().delighted);
+        for _ in 0..120 { run.combo.tick(); }
+        assert_eq!(run.style(Trick::Pass, 5), 5);
+        assert_eq!(run.combo.count, 1);
+        run.tick(&map, map.pos(f.drop), true, false);
+        assert!(run.score >= f.base_pay(0) + 110);
+        assert_eq!(run.combo.count, 0);
+        assert_eq!(run.stats.best_combo, 5);
     }
 
     #[test]

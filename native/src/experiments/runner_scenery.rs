@@ -157,6 +157,16 @@ pub fn plan_segment(seg: &Segment, seed: f64) -> Vec<Prop> {
         let cx = (b.x0 + b.x1) / 2.0;
         match b.kind {
             BlockKind::Floor => {
+                // Broken lane lines stay flat and end exactly at a gap.
+                if b.width >= 900. {
+                    let n = (len / 250.).ceil();
+                    for i in 0..n as usize {
+                        let x = b.x0 + len * (i as f64 + 0.5) / n;
+                        for z in [-150., 150.] {
+                            props.push(Prop::solid(Shape::Box, Paint::Flat(0xfff5b6), [x, b.top + 2., z], [len / n * 0.57, 2., 13.]));
+                        }
+                    }
+                }
                 // Trim: a 60-wide strip along each edge, 3 units proud of the floor.
                 for s in [-1.0, 1.0] {
                     props.push(Prop::solid(Shape::Box, Paint::Tex(look.trim, 0xffffff), [cx, b.top - 9.0, b.z + s * (b.width / 2.0 - 30.0)], [len + 1.0, 24.0, 60.0]));
@@ -201,7 +211,7 @@ pub fn plan_segment(seg: &Segment, seed: f64) -> Vec<Prop> {
                 for s in [-1.0, 1.0] {
                     let z = b.z + s * (b.width / 2.0 - 12.0);
                     for i in 0..=posts {
-                        let x = b.x0 + 10.0 + (len - 20.0) * i as f64 / posts as f64;
+                        let x = b.x0 + 16.0 + (len - 32.0) * i as f64 / posts as f64;
                         props.push(Prop::solid(Shape::Box, Paint::Flat(look.pole), [x, b.top + 70.0, z], [22.0, 140.0, 22.0]));
                     }
                     for h in [62.0, 128.0] {
@@ -213,11 +223,7 @@ pub fn plan_segment(seg: &Segment, seed: f64) -> Vec<Prop> {
                     props.push(Prop::solid(Shape::Box, Paint::Flat(look.pole), [x, b.top - 70.0, b.z], [50.0, 60.0, b.width + 60.0]));
                 }
             }
-            BlockKind::Pillar => {
-                props.push(Prop::solid(Shape::Box, Paint::Tex(look.trim, 0xffffff), [cx, b.top + 18.0, b.z], [len + 40.0, 36.0, b.width + 40.0]));
-                props.push(Prop::solid(Shape::Box, Paint::Tex(look.trim, 0xffffff), [cx, b.top - b.height + 20.0, b.z], [len + 30.0, 40.0, b.width + 30.0]));
-            }
-            BlockKind::Hurdle => {}
+            BlockKind::Pillar | BlockKind::Gate | BlockKind::Hurdle => {}
         }
     }
     // Columns rising out of the ground on both sides: the rhythm that sells the speed.
@@ -426,6 +432,56 @@ impl Scenery {
         };
         self.paints.insert(p, m.clone());
         m
+    }
+
+    /// Obstacle colours and silhouettes stay the same across all three themes.
+    /// Local X points down the track, so the sign is drawn on the negative X face.
+    pub fn obstacle(&mut self, host: &mut Host, b: &super::runner_gen::Block) -> Entity {
+        let bottom = b.top - b.height;
+        let root = host.spawn((Transform::from_translation(to_bevy([(b.x0+b.x1)*0.5, bottom, b.z])), Visibility::Inherited));
+        let mesh = self.unit_mesh(host, Shape::Box);
+        let mut part = |pos: [f64; 3], size: [f64; 3], roll: f32, paint| {
+            let mat = self.paint(host, paint);
+            let tf = Transform::from_translation(to_bevy(pos)).with_scale(to_bevy(size)).with_rotation(Quat::from_rotation_x(roll));
+            host.commands.spawn((ChildOf(root), Mesh3d(mesh.clone()), MeshMaterial3d(mat), tf));
+        };
+        let edge = Paint::Flat(0x1c2347);
+        let white = Paint::Glow(0xfff3cf);
+        let face = match b.kind {
+            BlockKind::Gate => Paint::Flat(0x238aff),
+            BlockKind::Hurdle => Paint::Flat(0xff8824),
+            _ => Paint::Flat(0xfa334a),
+        };
+        let depth = b.x1 - b.x0;
+        let front = -depth * 0.5;
+        part([0., b.height/2., 0.], [depth, b.height, b.width], 0., edge);
+        part([front, b.height/2., 0.], [9., b.height - 22., b.width - 20.], 0., face);
+        if b.kind == BlockKind::Pillar {
+            for angle in [-0.78, 0.78] {
+                part([front - 8., b.height/2., 0.], [12., 38., 236.], angle, white);
+            }
+            for y in [40., b.height - 40.] {
+                part([front - 8., y, 0.], [12., 16., b.width-20.], 0., edge);
+            }
+        } else {
+            let gate = b.kind == BlockKind::Gate;
+            let scale = if gate { 1.65 } else { 1. };
+            for z in super::runner_gen::LANES {
+                for side in [-1., 1.] {
+                    let a = if gate { -0.64 } else { 0.64 };
+                    part([front-9., b.height*0.5, z + side * 32. * scale],
+                        [12., 21.*scale, 92.*scale], (a*side) as f32, white);
+                }
+            }
+            if gate {
+                for z in [-490., 490.] {
+                    let clearance = super::runner_gen::GATE_CLEARANCE;
+                    part([0., -clearance / 2., z], [depth, clearance, 60.], 0., edge);
+                }
+                part([front-6., 14., 0.], [10., 12., b.width], 0., Paint::Glow(0x56eeff));
+            }
+        }
+        root
     }
 
     fn unit_mesh(&mut self, host: &mut Host, s: Shape) -> Handle<Mesh> {
@@ -664,15 +720,8 @@ mod tests {
                 for b in seg.blocks.iter().filter(|b| matches!(b.kind, BlockKind::Floor | BlockKind::Bridge)) {
                     // The lane: the floor less 70 units at each edge, from just above the floor to the camera's height.
                     let lane = ([b.x0, b.top + 8.0, b.z - b.width / 2.0 + 70.0], [b.x1, b.top + 560.0, b.z + b.width / 2.0 - 70.0]);
-                    // The pillars' own caps and bases sit on the pillars (obstacles in the lane by design).
-                    let on_pillar = |lo: [f64; 3], hi: [f64; 3]| {
-                        seg.blocks.iter().any(|q| q.kind == BlockKind::Pillar && lo[0] >= q.x0 - 30.0 && hi[0] <= q.x1 + 30.0 && lo[2] >= q.z - q.width / 2.0 - 30.0 && hi[2] <= q.z + q.width / 2.0 + 30.0)
-                    };
                     for p in &props {
                         let (lo, hi) = p.bounds();
-                        if on_pillar(lo, hi) {
-                            continue;
-                        }
                         let overlaps = (0..3).all(|i| lo[i] < lane.1[i] && hi[i] > lane.0[i]);
                         assert!(!overlaps, "seed {seed} segment {} ({}): {p:?} stands in the lane {lane:?}", seg.index, seg.kind);
                     }

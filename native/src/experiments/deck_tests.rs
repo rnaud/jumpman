@@ -370,7 +370,7 @@ fn foes_stand_on_the_lawn_with_their_lowest_point() {
         let info = kind.info();
         for k in 0..=10 {
             let grow = k as f32 / 10.0;
-            let low = foe_rest_lift(kind, grow) - ground_fit::foot(info.model) * 1.7 * info.scale * grow * crate::render::SCALE;
+            let low = foe_rest_lift(kind, grow) - info.model.map_or(0.0, ground_fit::foot) * 1.7 * info.scale * grow * crate::render::SCALE;
             assert!(low.abs() < 1e-5, "{kind:?}: lowest point {low} off its mark at growth {grow}");
         }
     }

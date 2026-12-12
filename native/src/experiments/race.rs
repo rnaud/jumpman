@@ -1,5 +1,5 @@
-//! Summit Race (`race.ts`): you against seven full-physics rivals up Bob-omb Battlefield's race
-//! route (the real course, the route Koopa the Quick runs, re-planned so Mario can run it).
+//! Summit Race pits you against seven full-physics rivals across a four-stage cup or a single race.
+//! The climb and descent use the mountain route. The two elevated courses share fork and bridge rules.
 //!
 //! * **Rivals** are crowd Marios on the real physics, steered by [`RivalBrain`]: they chase a point a
 //!   little ahead on the route, long-jump the straights (the fast way up the mountain), shove past each
@@ -16,28 +16,32 @@
 //!   quarter of the route against your best, the leader's gap, and a podium card at the end.
 //!
 //! You can punch rivals too (they are knocked back like any Mario). Keys: `R` race again (instantly, from anywhere,
-//! no reload), `C` change class (on the grid or after the finish). Test hooks: `JUMPMAN_RACE_CLASS=0|1|2`,
+//! no reload), `C` change class and `T` cycle events on the opening grid. Test hooks: `JUMPMAN_RACE_CLASS=0|1|2`,
 //! `JUMPMAN_RACE_AUTO=1` (the player's stick is driven by a rival brain: soak tests and screenshots).
 //!
 //! Presentation: an intro card (goal, how to play, the medals per class), the arcade HUD (`arcade_hud`: position,
 //! clock, leaderboard, a progress strip with every rival and the ghost on it), a results card with the medal; a
 //! collision-aware chase camera (`chase_cam`) that keeps Bob-omb Battlefield's cliffs out of the picture; and the ghost
 //! of your best run in each class (`race_ghost`), drawn as a see-through Mario (`ghost_look`).
+mod circuit;
+mod track;
 use super::arcade_hud::{ordinal, BoardRow, CardButton, Goal, HelpRow, Icon, Intro, ResultRow, Results, Stat, Track};
 use super::chase_cam::{ChaseCam, ChaseParams};
 use super::crowd::{init_clips, spawn_body, CrowdLook, CrowdMario, DriveInput};
-use super::race_ghost::{frame_of, medal_for, RaceGhost};
-use crate::shell::theme::{hex, ButtonKind, GOLD, GOLD_HI, RED_HI};
-use bevy::math::DVec3;
 use super::mario_crowd::*;
+use super::race_ghost::{frame_of, medal_for, RaceGhost};
 use super::rail_path::{RailHit, RailPath};
 use super::{store, Experiment, ExperimentId, Host, StepOverride};
 use crate::render::SCALE;
+use crate::shell::theme::{hex, ButtonKind, GOLD, GOLD_HI, RED_HI};
+use bevy::math::DVec3;
 use bevy::prelude::*;
+use circuit::*;
 use jumpman_sim::behaviors::koopa_the_quick::KOOPA_RACE_ROUTE;
 use jumpman_sim::collision::CollisionWorld;
 use jumpman_sim::math::{atan2s, Vec3 as V3};
 use jumpman_sim::state::ControllerSnapshot;
+use track::{Feature, Pace, TrackView};
 
 const RIVALS: usize = 7;
 const COUNTDOWN: u32 = 3 * 30 + 15;
@@ -654,9 +658,18 @@ struct Runner {
     skill: RivalSkill,
     /// Lakitu carrying this racer over a lift (and flying off afterwards).
     ride: Option<LakituRide>,
+    pace: Pace,
 }
 
 pub struct SummitRaceExperiment {
+    clips: Option<std::sync::Arc<Vec<crate::game::sm64_animation::ClipMeta>>>,
+    stage: Stage,
+    sky: Option<Skyline>,
+    track: TrackView,
+    cup: Option<Cup>,
+    unlocked: usize,
+    classes: usize,
+    trophies: [u8; 3],
     crowd: Option<MarioCrowd>,
     rail: Option<RailPath>,
     runners: Vec<Runner>,
@@ -720,9 +733,9 @@ fn standings(finish: &[Option<u32>], progress: &[f64]) -> Vec<usize> {
     order
 }
 
-fn load_records() -> [ClassRecord; 3] {
+fn load_records(stage: Stage) -> [ClassRecord; 3] {
     let mut out = [ClassRecord::default(); 3];
-    if let Some(v) = store::get(CLASS_KEY).and_then(|v| v.as_array().cloned()) {
+    if let Some(v) = store::get(&stage.key(CLASS_KEY)).and_then(|v| v.as_array().cloned()) {
         for (i, r) in v.iter().take(3).enumerate() {
             out[i].place = r.get("place").and_then(|p| p.as_u64()).unwrap_or(0) as u8;
             out[i].time = r.get("time").and_then(|p| p.as_f64()).unwrap_or(0.0);
@@ -736,9 +749,9 @@ fn load_records() -> [ClassRecord; 3] {
     out
 }
 
-fn save_records(r: &[ClassRecord; 3]) {
+fn save_records(stage: Stage, r: &[ClassRecord; 3]) {
     let v: Vec<serde_json::Value> = r.iter().map(|c| serde_json::json!({ "place": c.place, "time": c.time, "splits": c.splits })).collect();
-    store::set(CLASS_KEY, serde_json::Value::Array(v));
+    store::set(&stage.key(CLASS_KEY), serde_json::Value::Array(v));
 }
 
 /// Fold a finished race into a class record; returns (new best place, new best time).
@@ -758,6 +771,14 @@ pub fn record_result(rec: &mut ClassRecord, place: u8, time: f64, splits: [f64; 
 impl SummitRaceExperiment {
     pub fn new() -> Self {
         Self {
+            clips: None,
+            stage: Stage::Climb,
+            sky: None,
+            track: TrackView::default(),
+            cup: Some(Cup::default()),
+            unlocked: 1,
+            classes: 1,
+            trophies: [0; 3],
             crowd: None,
             rail: None,
             runners: vec![],
@@ -793,7 +814,7 @@ impl SummitRaceExperiment {
     }
 
     fn ghost_key(&self) -> String {
-        format!("jumpman.race.ghost.{}", self.class.index())
+        self.stage.key(&format!("jumpman.race.ghost.{}", self.class.index()))
     }
 
     fn show_banner(&mut self, host: &Host, text: &str, secs: f64) {
@@ -810,7 +831,7 @@ impl SummitRaceExperiment {
             .iter()
             .map(|c| {
                 let r = self.records[c.index()];
-                let text = if !class_unlocked(&self.records, *c) {
+                let text = if c.index() >= self.classes {
                     format!("{} - win the class below to unlock", c.name())
                 } else if r.place == 0 {
                     format!("{} - no medal yet", c.name())
@@ -825,22 +846,35 @@ impl SummitRaceExperiment {
 
     fn intro_card(&self, host: &Host) -> Intro {
         let k = |keys: &'static str, touch: &'static str, pad: &'static str| host.prompt(keys, touch, pad).to_string();
+        let cup = self.cup.as_ref();
+        let trophy = medal_for(self.trophies[self.class.index()]).map_or("No trophy", |m| m.name());
+        let note = if let Some(c) = cup {
+            format!("SUMMIT CUP   •   Race {} / 4   •   {} pts   •   {} class   •   {}", c.rounds + 1, c.points[0], self.class.name(), trophy)
+        } else {
+            format!("SINGLE RACE   •   {} / 4 courses open   •   Finish each cup race to unlock its course", self.unlocked)
+        };
         Intro {
             kicker: "SUMMIT RACE".into(),
-            title: "SUMMIT RACE".into(),
-            goal: format!("Beat seven rivals to the top of Bob-omb Battlefield. {} class: win it to unlock the next.", self.class.name()),
+            title: self.stage.title().to_uppercase(),
+            goal: self.stage.tip().into(),
             rows: vec![
-                HelpRow::new(&k("WASD", "STICK", "STICK"), 0x3a4a8a, "RUN", "Follow the gold dots up the mountain."),
-                HelpRow::new(&k("CTRL + SPACE", "Z + A", "Z + A"), 0x2f8a4a, "LONG JUMP", "Run, crouch, jump: the fast way along the straights."),
-                HelpRow::new(&k("SHIFT", "B", "B"), 0x2f6fd0, "PUNCH", "Shove a rival out of your way. Champions shove back."),
-                HelpRow::new("LAKITU", 0x6a4ab0, "LAKITU LIFT", "He carries everyone over the slippery slope: the same time for all."),
-                HelpRow::new(&k("R", "RACE AGAIN", "Y"), 0xd23a2a, "RESTART", "Start over at once, any time: no loading."),
-                HelpRow::new("GHOST", 0x8fb0d0, "YOUR GHOST", "Your best run in this class races beside you."),
+                HelpRow::new(&k("WASD", "STICK", "STICK"), 0x3a4a8a, "RUN", "Gold dots lead to the checkered gate."),
+                HelpRow::new(&k("SPACE", "A", "A"), 0x118585, "BOOST", "Jump on cyan arrows for extra speed."),
+                HelpRow::new(&k("SHIFT", "B", "B"), 0x2f6fd0, "PUNCH", "Push past rivals. Watch for counterattacks."),
+                HelpRow::new(&k("CTRL + SPACE", "Z + A", "Z + A"), 0x7944b7, "LONG JUMP", "Crouch and jump at speed to clear gaps."),
             ],
-            goals_head: "MEDALS".into(),
+            goals_head: "COURSE MEDALS".into(),
             goals: self.medal_goals(),
-            note: if self.ghost.is_empty() { String::new() } else { format!("GHOST: YOUR BEST {} RUN, {}", self.class.name(), format_time(self.ghost.frames.len() as f64 / 30.0)) },
-            buttons: vec![CardButton::new("RACE!", KeyCode::Enter, ButtonKind::Gold), CardButton::new(&format!("CLASS: {}", self.class.name()), KeyCode::KeyC, ButtonKind::Blue)],
+            note,
+            buttons: if cup.is_some_and(|c| c.rounds > 0) {
+                vec![CardButton::new("RACE!", KeyCode::Enter, ButtonKind::Gold), CardButton::new("QUIT CUP", KeyCode::KeyT, ButtonKind::Blue)]
+            } else {
+                vec![
+                    CardButton::new(if cup.is_some() { "START CUP" } else { "RACE!" }, KeyCode::Enter, ButtonKind::Gold),
+                    CardButton::new(&k("T  EVENT", "EVENT", "Z  EVENT"), KeyCode::KeyT, ButtonKind::Green),
+                    CardButton::new(&format!("{} {}", k("C", "", "B"), self.class.name()), KeyCode::KeyC, ButtonKind::Blue),
+                ]
+            },
         }
     }
 
@@ -858,8 +892,10 @@ impl SummitRaceExperiment {
         let leader_s = order.first().and_then(|&i| self.runners[i].hit).map_or(0.0, |h| h.s);
         let hud = &mut *host.hud;
         hud.active = true;
+        hud.meter = self.runners[0].pace.meter();
         hud.corner = Some(Stat::new("POSITION", ordinal(place + 1), if place == 0 { GOLD } else { Color::WHITE }));
-        hud.center = Some(Stat::new(&format!("{} CLASS", self.class.name()), format_time(shown as f64 / 30.0), Color::WHITE));
+        let clock_label = if let Some(c) = &self.cup { format!("CUP {}/4   {} PTS", self.stage as usize + 1, c.points[0]) } else { format!("{} CLASS", self.class.name()) };
+        hud.center = Some(Stat::new(&clock_label, format_time(shown as f64 / 30.0), Color::WHITE));
         hud.right = vec![Stat::new("BEST", if rec.time > 0.0 { format_time(rec.time) } else { "-".into() }, GOLD_HI).icon(Icon::Star)];
         let mut rows: Vec<usize> = order.iter().copied().take(4).collect();
         if !rows.iter().any(|&i| self.runners[i].player) {
@@ -878,19 +914,28 @@ impl SummitRaceExperiment {
                 } else {
                     format!("+{:.1}s", ((leader_s - s) * pace).max(0.0))
                 };
-                let color = if r.player { Color::srgb(0.45, 0.95, 1.0) } else { r.agent.map_or(Color::WHITE, |id| hex(RIVAL_COLORS[(id as usize).wrapping_sub(self.first_agent()) % RIVAL_COLORS.len()])) };
+                let color = if r.player {
+                    Color::srgb(0.45, 0.95, 1.0)
+                } else {
+                    r.agent.map_or(Color::WHITE, |id| hex(RIVAL_COLORS[(id as usize).wrapping_sub(self.first_agent()) % RIVAL_COLORS.len()]))
+                };
                 BoardRow { place: ordinal(rank + 1), name: if r.player { "YOU".into() } else { r.name.to_uppercase() }, value, color, me: r.player }
             })
             .collect();
-        let mut marks: Vec<(f32, Color)> = self.runners.iter().enumerate().skip(1).map(|(i, r)| ((r.hit.map_or(0.0, |h| h.s) / total) as f32, hex(RIVAL_COLORS[(i - 1) % RIVAL_COLORS.len()]))).collect();
+        let mut marks: Vec<(f32, Color)> =
+            self.runners.iter().enumerate().skip(1).map(|(i, r)| ((r.hit.map_or(0.0, |h| h.s) / total) as f32, hex(RIVAL_COLORS[(i - 1) % RIVAL_COLORS.len()]))).collect();
         if let (false, Some(p)) = (self.ghost.is_empty(), self.ghost.pos_at(self.race_ticks as f64)) {
-            let s = rail.nearest(&p, None, 0).s;
+            let s = self.sky.as_ref().map_or_else(|| rail.nearest(&p, None, 0).s, |sky| sky.hit(rail, p).s);
             marks.push(((s / total) as f32, Color::srgba(0.85, 0.95, 1.0, 0.8)));
         }
-        hud.track = Some(Track { frac: (me_s / total) as f32, marks, left: "START".into(), right: "SUMMIT".into() });
+        hud.track = Some(Track { frac: (me_s / total) as f32, marks, left: "START".into(), right: "FINISH".into() });
         let (banner, color) = if self.state == RaceState::Grid && !self.intro {
             let left = COUNTDOWN as i64 - self.ticks as i64;
-            if left <= 90 { (((left + 29) / 30).max(1).to_string(), Some(Color::WHITE)) } else { (self.class.name().to_string(), Some(GOLD_HI)) }
+            if left <= 90 {
+                (((left + 29) / 30).max(1).to_string(), Some(Color::WHITE))
+            } else {
+                (self.class.name().to_string(), Some(GOLD_HI))
+            }
         } else if self.state == RaceState::Racing && self.race_ticks < 25 {
             ("GO!".to_string(), Some(GOLD))
         } else if now < self.banner.1 {
@@ -900,7 +945,13 @@ impl SummitRaceExperiment {
         };
         hud.banner = banner;
         hud.banner_color = color;
-        hud.sub = if now < self.sub.1 { self.sub.0.clone() } else { String::new() };
+        hud.sub = if now < self.sub.1 {
+            self.sub.0.clone()
+        } else if self.state == RaceState::Racing {
+            self.sky.as_ref().and_then(|sky| sky.hint(host.sim.mario.pos, self.race_ticks)).unwrap_or_default()
+        } else {
+            String::new()
+        };
         hud.intro = intro;
         hud.results = if self.state == RaceState::Finished && self.over_ticks > 24 { self.results.clone() } else { None };
     }
@@ -915,11 +966,12 @@ impl SummitRaceExperiment {
     fn camera(&mut self, host: &mut Host, dt: f64, hit: super::rail_path::RailHit) {
         let Some(rail) = self.rail.as_ref() else { return };
         let feet = host.render_pos();
-        let ahead = rail.at((hit.s + 520.0).min(rail.total)).point;
+        let ahead = if self.sky.as_ref().and_then(|s| s.cut(feet)).is_some() { [feet[0] + 650., Y, 0.] } else { rail.at((hit.s + 520.0).min(rail.total)).point };
         let (dx, dz) = (ahead[0] - feet[0], ahead[2] - feet[2]);
         let heading = if dx.hypot(dz) > 60.0 { dx.atan2(dz) } else { host.sim.mario.face_angle[1] as f64 / 65536.0 * std::f64::consts::TAU };
-        let world = host.course_world();
-        let p = ChaseParams { distance: 760.0, height: 340.0, look_ahead: 380.0, ..ChaseParams::default() };
+        let world = host.sim.mario.world.clone();
+        let boost = self.runners[0].pace.boosting();
+        let p = ChaseParams { distance: if boost { 870. } else { 760. }, height: if self.stage.sky() { 445. } else { 340. }, look_ahead: 380.0, ..ChaseParams::default() };
         let turn = if self.state == RaceState::Finished { 0.3 } else { 1.0 };
         let pose = self.chase.update(&world, DVec3::new(feet[0], feet[1], feet[2]), heading, dt, &p, turn);
         host.cam.pose = Some(pose);
@@ -956,11 +1008,12 @@ impl SummitRaceExperiment {
 
     /// Line everyone up on a starting grid at the foot of the route.
     fn restart(&mut self, host: &mut Host) {
+        let ghost_key = self.ghost_key();
         let (Some(crowd), Some(rail)) = (self.crowd.as_mut(), self.rail.as_ref()) else { return };
         let start = rail.at(250.0);
         let [tx, tz] = start.tangent;
         let yaw = atan2s(tz, tx) as f64;
-        let world = host.course_world();
+        let world = host.sim.mario.world.clone();
         let mut spots: Vec<V3> = vec![];
         for i in 0..RIVALS + 1 {
             let (row, col) = ((i / 4) as f64, (i % 4) as f64 - 1.5);
@@ -985,20 +1038,42 @@ impl SummitRaceExperiment {
         self.results = None;
         self.over_ticks = 0;
         self.recording = RaceGhost::default();
-        self.ghost = RaceGhost::from_json(store::get(&format!("jumpman.race.ghost.{}", self.class.index())).as_ref());
+        self.ghost = RaceGhost::from_json(store::get(&ghost_key).as_ref());
         self.chase.reset();
         self.banner.1 = 0.0;
         self.sub.1 = 0.0;
         crowd.populate_at(&spots, Personality::Racer, yaw, Some(&mut *host));
-        let mut runners = vec![Runner { name: "You".into(), player: true, agent: None, hit: None, finish_ticks: None, brain: RivalBrain::default(), skill: self.class.skill(0), ride: None }];
+        let mut runners = vec![Runner {
+            name: "You".into(),
+            player: true,
+            agent: None,
+            hit: None,
+            finish_ticks: None,
+            brain: RivalBrain::default(),
+            skill: self.class.skill(0),
+            ride: None,
+            pace: Pace::default(),
+        }];
         for (i, a) in crowd.agents.iter_mut().enumerate() {
             a.name = RIVAL_NAMES.get(i).copied().unwrap_or("Rival").into();
             a.manual = Some(DriveInput::default());
             // Cap colour per rival.
             if let Some(e) = a.body.entity {
-                host.commands.entity(e).insert((super::crowd::CrowdColors(super::crowd::CrowdLook { cap: RIVAL_COLORS[i % RIVAL_COLORS.len()], overalls: None }), super::crowd::NeedsTint));
+                host.commands
+                    .entity(e)
+                    .insert((super::crowd::CrowdColors(super::crowd::CrowdLook { cap: RIVAL_COLORS[i % RIVAL_COLORS.len()], overalls: None }), super::crowd::NeedsTint));
             }
-            runners.push(Runner { name: a.name.clone(), player: false, agent: Some(a.id), hit: None, finish_ticks: None, brain: RivalBrain::default(), skill: self.class.skill(i), ride: None });
+            runners.push(Runner {
+                name: a.name.clone(),
+                player: false,
+                agent: Some(a.id),
+                hit: None,
+                finish_ticks: None,
+                brain: RivalBrain::default(),
+                skill: rival_style(self.class, i),
+                ride: None,
+                pace: Pace::default(),
+            });
         }
         self.runners = runners;
         if self.auto.is_some() {
@@ -1029,9 +1104,30 @@ impl SummitRaceExperiment {
                 continue;
             }
             let m = &a.body.runtime;
-            let view = RacerView { pos: m.pos, grounded: m.action & jumpman_sim::state::ACT_FLAG_AIR == 0, forward_vel: m.forward_vel, against_wall: m.wall.is_some(), stunned: m.action & (jumpman_sim::state::ACT_FLAG_INTANGIBLE | jumpman_sim::state::ACT_FLAG_INVULNERABLE) != 0 };
+            let view = RacerView {
+                pos: m.pos,
+                grounded: m.action & jumpman_sim::state::ACT_FLAG_AIR == 0,
+                forward_vel: m.forward_vel,
+                against_wall: m.wall.is_some(),
+                stunned: m.action & (jumpman_sim::state::ACT_FLAG_INTANGIBLE | jumpman_sim::state::ACT_FLAG_INVULNERABLE) != 0,
+            };
             let others: Vec<V3> = positions.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, p)| *p).collect();
-            let steer = r.brain.steer(&view, rail, r.skill, &others, player_s, &mut self.rng);
+            if r.pace.recovery > 0 {
+                r.pace.recovery -= 1;
+                a.manual = Some(DriveInput::default());
+                continue;
+            }
+            let cut = self
+                .sky
+                .as_ref()
+                .filter(|_| matches!(i, 1 | 4) && (self.class != RaceClass::Rookie || i == 4))
+                .and_then(|sky| shortcut(sky, &view, &mut r.brain, &r.pace, r.skill.mag));
+            let mut steer = cut.unwrap_or_else(|| r.brain.steer(&view, rail, r.skill, &others, player_s, &mut self.rng));
+            if view.grounded && i % 3 == 0 && self.track.marks.iter().any(|m| matches!(m.kind, Feature::Boost) && (50.0..145.).contains(&(m.h.s - r.brain.s))) {
+                steer.input.jump = true;
+                steer.input.hold_a = true;
+                steer.input.crouch = false;
+            }
             if let Some((p, yaw)) = steer.respawn {
                 a.body.teleport(p, Some(yaw));
             }
@@ -1074,12 +1170,16 @@ impl SummitRaceExperiment {
         let mut lines = vec![];
         if !self.cheated {
             let ci = self.class.index();
-            let was_open = self.records.map(|_| ()).iter().enumerate().map(|(i, _)| class_unlocked(&self.records, RaceClass::from_index(i))).collect::<Vec<_>>();
             let (new_place, new_time) = record_result(&mut self.records[ci], place as u8 + 1, seconds, self.split_times);
-            save_records(&self.records);
+            save_records(self.stage, &self.records);
+            if self.cup.is_some() && self.unlocked <= self.stage as usize {
+                self.unlocked = self.stage as usize + 1;
+                store::set("jumpman.race.tracks", serde_json::json!(self.unlocked));
+                lines.push(format!("{} unlocked", self.stage.title()));
+            }
             if seconds < self.best {
                 self.best = seconds;
-                store::set(BEST_KEY, serde_json::json!(seconds));
+                store::set(&self.stage.key(BEST_KEY), serde_json::json!(seconds));
             }
             if new_time {
                 lines.push("NEW BEST TIME!".to_string());
@@ -1088,8 +1188,10 @@ impl SummitRaceExperiment {
             }
             if place == 0 {
                 if let Some(next) = RaceClass::ALL.get(ci + 1) {
-                    if !was_open[ci + 1] {
-                        lines.push(format!("{} CLASS UNLOCKED - press C", next.name()));
+                    if self.classes <= ci + 1 {
+                        self.classes = ci + 2;
+                        store::set("jumpman.race.classes.open", serde_json::json!(self.classes));
+                        lines.push(format!("{} class unlocked", next.name()));
                         host.fx("star_sound", host.sim.mario.pos);
                     }
                 } else {
@@ -1105,25 +1207,78 @@ impl SummitRaceExperiment {
         if new_best && !self.cheated && !self.recording.is_empty() {
             store::set(&self.ghost_key(), self.recording.to_json());
         }
-        let mut rows = vec![ResultRow::new(&format!("Best time ({})", self.class.name()), best, if new_best { GOLD } else { GOLD_HI }), ResultRow::new("Best finish", if rec.place > 0 { ordinal(rec.place as usize) } else { "-".into() }, Color::WHITE)];
+        let mut rows = vec![
+            ResultRow::new(&format!("Best time ({})", self.class.name()), best, if new_best { GOLD } else { GOLD_HI }),
+            ResultRow::new("Best finish", if rec.place > 0 { ordinal(rec.place as usize) } else { "-".into() }, Color::WHITE),
+        ];
         if let Some(d) = ghost_delta {
             rows.push(ResultRow::new("Against your ghost", format!("{}{:.1}s", if d <= 0.0 { "-" } else { "+" }, d.abs()), if d <= 0.0 { GOLD } else { RED_HI }));
         }
-        let unlocks: Vec<String> = lines.iter().filter_map(|l| l.split(" CLASS UNLOCKED").next().filter(|_| l.contains("UNLOCKED")).map(|c| format!("{c} CLASS - press CLASS to race it"))).collect();
-        let medal = medal_for(place as u8 + 1);
+        let mut unlocks: Vec<_> = lines.iter().filter(|l| l.ends_with("unlocked")).map(|l| l.trim_end_matches(" unlocked").to_owned()).collect();
+        let mut medal = medal_for(place as u8 + 1);
+        let mut big = format_time(seconds);
+        let mut label = format!("{} OF 8    /    {}", ordinal(place + 1).to_uppercase(), self.class.name());
+        let mut next = false;
+        if let Some(cup) = &mut self.cup {
+            let rank = cup.score(&standings(&finish, &progress));
+            let pos = rank.iter().position(|&i| i == 0).unwrap() + 1;
+            next = cup.rounds < Stage::ALL.len();
+            label = format!("{}   +{} PTS    /    CUP {}    /    {} PTS", ordinal(place + 1), POINTS[place], ordinal(pos), cup.points[0]);
+            rows = rank
+                .iter()
+                .enumerate()
+                .filter(|&(n, &i)| n < 2 || i == 0 || (n == 2 && pos <= 3))
+                .map(|(n, &i)| {
+                    ResultRow::new(&format!("{}   {}", ordinal(n + 1), self.runners[i].name), format!("{} pts", cup.points[i]), if i == 0 { GOLD } else { Color::WHITE })
+                })
+                .collect();
+            if next {
+                head = format!("{}   /   {}", ordinal(place + 1).to_uppercase(), self.stage.title().to_uppercase());
+            } else {
+                medal = medal_for(pos as u8);
+                head = medal.map_or_else(|| format!("{} IN THE CUP", ordinal(pos).to_uppercase()), |m| format!("{} TROPHY", m.name()));
+                big = format!("{} PTS", cup.points[0]);
+                label = format!("{} IN SUMMIT CUP   /   FINAL RACE {}   {}", ordinal(pos), ordinal(place + 1), format_time(seconds));
+                let best = &mut self.trophies[self.class.index()];
+                if !self.cheated && pos <= 3 && (*best == 0 || pos < *best as usize) {
+                    *best = pos as u8;
+                    store::set("jumpman.race.trophies", serde_json::json!(self.trophies));
+                    unlocks.push(format!("{} {} trophy", self.class.name(), medal.unwrap().name()));
+                }
+            }
+        }
         self.results = Some(Results {
-            kicker: "SUMMIT RACE".into(),
+            kicker: self.stage.title().to_uppercase(),
             title: head.clone(),
-            title_color: Some(if place == 0 { GOLD } else if place < 3 { GOLD_HI } else { RED_HI }),
-            big: format_time(seconds),
-            big_label: format!("{} OF {}  -  {} CLASS", ordinal(place + 1).to_uppercase(), self.runners.len(), self.class.name()),
-            record: new_best,
+            title_color: Some(if place == 0 {
+                GOLD
+            } else if place < 3 {
+                GOLD_HI
+            } else {
+                RED_HI
+            }),
+            big,
+            big_label: label,
+            record: new_best && self.cup.is_none(),
             medal: medal.map(|m| (m.name().to_string(), hex(m.color()))),
             rows,
             goals_head: String::new(),
             goals: vec![],
             unlocks,
-            buttons: vec![CardButton::new("RACE AGAIN", KeyCode::KeyR, ButtonKind::Gold), CardButton::new(&format!("CLASS: {}", self.class.name()), KeyCode::KeyC, ButtonKind::Blue)],
+            buttons: vec![
+                CardButton::new(
+                    if next {
+                        "NEXT RACE"
+                    } else if self.cup.is_some() {
+                        "NEW CUP"
+                    } else {
+                        "RACE AGAIN"
+                    },
+                    KeyCode::KeyR,
+                    ButtonKind::Gold,
+                ),
+                CardButton::new(if next { "QUIT CUP" } else { "EVENTS" }, KeyCode::KeyT, ButtonKind::Blue),
+            ],
         });
         self.result = head;
         self.over_ticks = 0;
@@ -1134,12 +1289,16 @@ impl SummitRaceExperiment {
 
     fn update_guide(&self, host: &mut Host, hit: RailHit) {
         let rail = self.rail.as_ref().unwrap();
-        let world = host.course_world();
+        let world = host.sim.mario.world.clone();
         let render_y = host.render_pos()[1];
         let t = host.time();
         let mut n = 0;
+        let exit = self.sky.as_ref().and_then(|sky| sky.cut(host.sim.mario.pos)).map_or(0., |f| f.end);
         for i in 1..=self.guide.len() {
-            let s = hit.s + i as f64 * 160.0;
+            let s = (hit.s / 160.).floor() * 160. + i as f64 * 160.0;
+            if s < exit {
+                continue;
+            }
             if s > rail.total {
                 break;
             }
@@ -1165,7 +1324,7 @@ impl SummitRaceExperiment {
         let mut next = self.class;
         for _ in 0..3 {
             next = RaceClass::from_index((next.index() + 1) % 3);
-            if class_unlocked(&self.records, next) {
+            if next.index() < self.classes {
                 break;
             }
         }
@@ -1174,6 +1333,7 @@ impl SummitRaceExperiment {
             return;
         }
         self.class = next;
+        self.intro = true;
         self.restart(host);
     }
 
@@ -1213,11 +1373,17 @@ impl Experiment for SummitRaceExperiment {
     }
 
     fn enter(&mut self, host: &mut Host) {
-        self.best = store::get_f64(BEST_KEY).filter(|b| *b > 0.0).unwrap_or(f64::INFINITY);
-        self.records = load_records();
-        self.cheated = std::env::var_os("JUMPMAN_RACE_CLASS").is_some() || std::env::var_os("JUMPMAN_RACE_AUTO").is_some();
-        // The highest class you have opened is where you start.
-        self.class = RaceClass::ALL.iter().rev().copied().find(|c| class_unlocked(&self.records, *c)).unwrap_or(RaceClass::Rookie);
+        let old = load_records(Stage::Climb);
+        let legacy = RaceClass::ALL.iter().rev().copied().find(|c| class_unlocked(&old, *c)).unwrap_or(RaceClass::Rookie).index() + 1;
+        self.classes = (store::get_f64("jumpman.race.classes.open").unwrap_or(1.) as usize).clamp(legacy, 3);
+        self.unlocked = (store::get_f64("jumpman.race.tracks").unwrap_or(1.) as usize).clamp(1, 4);
+        self.trophies = store::get("jumpman.race.trophies").and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+        self.class = RaceClass::from_index(self.classes - 1);
+        self.cheated = ["JUMPMAN_RACE_CLASS", "JUMPMAN_RACE_AUTO", "JUMPMAN_RACE_TRACK"].iter().any(|k| std::env::var_os(k).is_some());
+        if let Some(t) = std::env::var("JUMPMAN_RACE_TRACK").ok().and_then(|s| s.parse::<usize>().ok()) {
+            self.stage = Stage::ALL[t.min(3)];
+            self.cup = None;
+        }
         if let Some(c) = std::env::var("JUMPMAN_RACE_CLASS").ok().and_then(|v| v.parse::<usize>().ok()) {
             self.class = RaceClass::from_index(c);
         }
@@ -1226,7 +1392,11 @@ impl Experiment for SummitRaceExperiment {
         }
         host.hud.clear();
         self.intro = true;
-        host.set_dock(vec![super::dock::DockItem::new("Restart", KeyCode::KeyR, 0).primary(), super::dock::DockItem::new("Class", KeyCode::KeyC, 0)]);
+        host.set_dock(vec![
+            super::dock::DockItem::new("Restart", KeyCode::KeyR, 0).primary(),
+            super::dock::DockItem::new("Event", KeyCode::KeyT, 0),
+            super::dock::DockItem::new("Class", KeyCode::KeyC, 0),
+        ]);
         let mesh = host.meshes.add(Sphere::new(13.0 * SCALE));
         let mat = host.unlit(Color::srgb(1.0, 0.82, 0.29));
         for _ in 0..24 {
@@ -1236,21 +1406,42 @@ impl Experiment for SummitRaceExperiment {
         // Lakitu: a low-poly cloud of our own (the cameraman's cloud is a separate object in the original), with the imported
         // cameraman on it, animated, when the player's data has him; otherwise an original shell-and-head stand-in.
         let puff = host.meshes.add(Sphere::new(1.0).mesh().ico(1).unwrap());
-        let cloud = host.materials.add(StandardMaterial { base_color: Color::srgb(0.97, 0.98, 1.0), emissive: LinearRgba::rgb(0.25, 0.26, 0.3), perceptual_roughness: 1.0, ..default() });
+        let cloud =
+            host.materials.add(StandardMaterial { base_color: Color::srgb(0.97, 0.98, 1.0), emissive: LinearRgba::rgb(0.25, 0.26, 0.3), perceptual_roughness: 1.0, ..default() });
         let has_model = host.asset_root.exists(LAKITU_MODEL);
         let (shell, skin) = (host.unlit(Color::srgb(0.25, 0.7, 0.25)), host.unlit(Color::srgb(1.0, 0.85, 0.3)));
         for _ in 0..RIVALS + 1 {
             let e = host.spawn((Transform::default(), Visibility::Hidden));
-            for (dx, dy, dz, r) in [(-60.0, 0.0, 0.0, 62.0), (60.0, 0.0, 0.0, 62.0), (0.0, 12.0, 45.0, 58.0), (0.0, 12.0, -45.0, 58.0), (0.0, 26.0, 0.0, 70.0), (-28.0, -18.0, 0.0, 50.0), (28.0, -18.0, 0.0, 50.0)] {
-                let c = host.spawn((Mesh3d(puff.clone()), MeshMaterial3d(cloud.clone()), Transform::from_xyz(dx * SCALE, dy * SCALE, dz * SCALE).with_scale(Vec3::splat(r * SCALE)), Visibility::Inherited));
+            for (dx, dy, dz, r) in [
+                (-60.0, 0.0, 0.0, 62.0),
+                (60.0, 0.0, 0.0, 62.0),
+                (0.0, 12.0, 45.0, 58.0),
+                (0.0, 12.0, -45.0, 58.0),
+                (0.0, 26.0, 0.0, 70.0),
+                (-28.0, -18.0, 0.0, 50.0),
+                (28.0, -18.0, 0.0, 50.0),
+            ] {
+                let c = host.spawn((
+                    Mesh3d(puff.clone()),
+                    MeshMaterial3d(cloud.clone()),
+                    Transform::from_xyz(dx * SCALE, dy * SCALE, dz * SCALE).with_scale(Vec3::splat(r * SCALE)),
+                    Visibility::Inherited,
+                ));
                 host.commands.entity(e).add_child(c);
             }
             if has_model {
-                let m = crate::render::object_view::spawn_model(host.commands, host.assets, host.asset_root, LAKITU_MODEL, true).insert((super::XpEntity, Transform::from_xyz(0.0, LAKITU_RIDE_Y * SCALE, 0.0).with_scale(Vec3::splat(LAKITU_SCALE)))).id();
+                let m = crate::render::object_view::spawn_model(host.commands, host.assets, host.asset_root, LAKITU_MODEL, true)
+                    .insert((super::XpEntity, Transform::from_xyz(0.0, LAKITU_RIDE_Y * SCALE, 0.0).with_scale(Vec3::splat(LAKITU_SCALE))))
+                    .id();
                 host.commands.entity(e).add_child(m);
             } else {
                 for (dy, r, m) in [(70.0, 55.0, &shell), (135.0, 34.0, &skin)] {
-                    let c = host.spawn((Mesh3d(puff.clone()), MeshMaterial3d(m.clone()), Transform::from_xyz(0.0, dy * SCALE, 0.0).with_scale(Vec3::splat(r * SCALE)), Visibility::Inherited));
+                    let c = host.spawn((
+                        Mesh3d(puff.clone()),
+                        MeshMaterial3d(m.clone()),
+                        Transform::from_xyz(0.0, dy * SCALE, 0.0).with_scale(Vec3::splat(r * SCALE)),
+                        Visibility::Inherited,
+                    ));
                     host.commands.entity(e).add_child(c);
                 }
             }
@@ -1265,19 +1456,16 @@ impl Experiment for SummitRaceExperiment {
             body.entity = Some(e);
             self.ghost_body = Some(body);
         }
-        let world = host.course_world();
-        let course = race_course(&world);
-        let opts = MarioCrowdOptions { world, route: None, has_leader: true, coin_count: 0, center: [0.0; 3], radius: 6000.0, seed: 0x5eed, single_lap: true };
-        let mut crowd = MarioCrowd::new(opts, meta, Some(&mut *host));
-        let rail = RailPath::new(&course.route);
-        self.lifts = lift_spans(&rail, &course.lifts);
-        self.rail = Some(rail);
-        crowd.route = Some(course.route);
-        self.crowd = Some(crowd);
-        self.restart(host);
+        self.clips = meta;
+        self.load_stage(host);
+    }
+
+    fn keeps_course(&self) -> bool {
+        true
     }
 
     fn exit(&mut self, host: &mut Host) {
+        host.restore_mario_world();
         if let Some(mut c) = self.crowd.take() {
             c.dispose(host);
         }
@@ -1288,6 +1476,12 @@ impl Experiment for SummitRaceExperiment {
 
     fn keydown(&mut self, host: &mut Host, key: KeyCode) -> bool {
         match key {
+            KeyCode::KeyR | KeyCode::Enter | KeyCode::Space if self.state == RaceState::Finished => {
+                if self.over_ticks > 24 {
+                    self.advance(host);
+                }
+                true
+            }
             KeyCode::KeyR => {
                 self.intro = false;
                 self.restart(host);
@@ -1298,7 +1492,11 @@ impl Experiment for SummitRaceExperiment {
                 self.ticks = 0;
                 true
             }
-            KeyCode::KeyC => {
+            KeyCode::KeyT if self.intro || self.state == RaceState::Finished => {
+                self.select_event(host);
+                true
+            }
+            KeyCode::KeyC if self.intro && !self.cup.as_ref().is_some_and(|c| c.rounds > 0) => {
                 self.cycle_class(host);
                 true
             }
@@ -1311,6 +1509,12 @@ impl Experiment for SummitRaceExperiment {
         // The intro card: A (touch / pad) closes it; the test autopilot after a beat.
         if self.intro {
             self.intro_t += 1.0 / 30.0;
+            if controller.button_pressed & jumpman_sim::state::Z_TRIG != 0 {
+                self.select_event(host);
+            }
+            if controller.button_pressed & jumpman_sim::state::B_BUTTON != 0 && !self.cup.as_ref().is_some_and(|c| c.rounds > 0) {
+                self.cycle_class(host);
+            }
             if controller.button_pressed & jumpman_sim::state::A_BUTTON != 0 || (self.auto.is_some() && self.intro_t > 1.5) {
                 self.intro = false;
                 self.ticks = 0;
@@ -1320,10 +1524,30 @@ impl Experiment for SummitRaceExperiment {
         // The results card: A races again (after a beat, so the jump held over the line does not skip it).
         if self.state == RaceState::Finished {
             self.over_ticks += 1;
-            if self.over_ticks > 30 && controller.button_pressed & jumpman_sim::state::A_BUTTON != 0 {
-                self.restart(host);
-                return StepOverride { controller: Some(ControllerSnapshot::default()), camera_yaw: cam_yaw };
+            if self.over_ticks > 30 {
+                if controller.button_pressed & jumpman_sim::state::Z_TRIG != 0 {
+                    self.select_event(host);
+                } else if controller.button_pressed & jumpman_sim::state::A_BUTTON != 0
+                    || (self.auto.is_some() && self.over_ticks > 90 && self.cup.as_ref().is_some_and(|c| c.rounds < 4))
+                {
+                    self.advance(host);
+                }
             }
+            return StepOverride { controller: Some(ControllerSnapshot::default()), camera_yaw: cam_yaw };
+        }
+        if self.stage == Stage::Gauntlet && self.state == RaceState::Racing {
+            let sky = self.sky.as_ref().unwrap();
+            let world = sky.world(self.race_ticks);
+            sky.move_bridges(&mut host.sim.mario, self.race_ticks);
+            host.sim.mario.world = world.clone();
+            for a in &mut self.crowd.as_mut().unwrap().agents {
+                sky.move_bridges(&mut a.body.runtime, self.race_ticks);
+                a.body.runtime.world = world.clone();
+            }
+        }
+        if self.runners[0].pace.recovery > 0 {
+            self.runners[0].pace.recovery -= 1;
+            return StepOverride { controller: Some(ControllerSnapshot::default()), camera_yaw: cam_yaw };
         }
         if let Some(ride) = self.runners.first().and_then(|r| r.ride).filter(|r| r.carrying()) {
             // Held by Lakitu: the step starts on the arc (the physics only adds a tick of gravity).
@@ -1343,8 +1567,10 @@ impl Experiment for SummitRaceExperiment {
         // `JUMPMAN_RACE_AUTO`: the Champion's brain runs the player (stick from its yaw, camera-relative).
         if let (Some(mut brain), Some(rail), RaceState::Racing) = (self.auto, self.rail.as_ref(), self.state) {
             let m = &host.sim.mario;
-            let view = RacerView { pos: m.pos, grounded: m.action & jumpman_sim::state::ACT_FLAG_AIR == 0, forward_vel: m.forward_vel, against_wall: m.wall.is_some(), stunned: false };
-            let steer = brain.steer(&view, rail, RaceClass::Champion.skill(0), &[], brain.s, &mut self.rng);
+            let view =
+                RacerView { pos: m.pos, grounded: m.action & jumpman_sim::state::ACT_FLAG_AIR == 0, forward_vel: m.forward_vel, against_wall: m.wall.is_some(), stunned: false };
+            let cut = self.sky.as_ref().and_then(|sky| shortcut(sky, &view, &mut brain, &self.runners[0].pace, 64.));
+            let steer = cut.unwrap_or_else(|| brain.steer(&view, rail, RaceClass::Champion.skill(0), &[], brain.s, &mut self.rng));
             self.auto = Some(brain);
             if let Some((p, yaw)) = steer.respawn {
                 host.place_mario(p, Some(yaw));
@@ -1378,7 +1604,7 @@ impl Experiment for SummitRaceExperiment {
         if self.crowd.is_none() || self.rail.is_none() {
             return;
         }
-        if self.intro {
+        if self.intro || self.state == RaceState::Finished {
             return;
         }
         self.ticks += 1;
@@ -1394,14 +1620,13 @@ impl Experiment for SummitRaceExperiment {
             return;
         }
         self.race_ticks += 1;
-        if self.state == RaceState::Racing {
-            self.recording.record(frame_of(&host.sim.mario));
-        }
         let player_pos = host.sim.mario.pos;
         if self.state != RaceState::Grid {
             self.drive_rivals(player_pos);
         }
         self.crowd.as_mut().unwrap().update(Some(&mut host.sim.mario));
+        self.course_effects(host);
+        self.recording.record(frame_of(&host.sim.mario));
         keep_racers_apart(self.crowd.as_mut().unwrap(), Some(host.sim.mario.pos));
         let fx = self.crowd.as_mut().unwrap().take_fx();
         host.play_fx(fx);
@@ -1410,19 +1635,29 @@ impl Experiment for SummitRaceExperiment {
         for i in 0..self.runners.len() {
             let pos = self.position_of(host, &self.runners[i]);
             let rail = self.rail.as_ref().unwrap();
-            let hit = rail.nearest(&pos, self.runners[i].hit.map(|h| h.index), 60);
+            let hit = self.sky.as_ref().map_or_else(|| rail.nearest(&pos, self.runners[i].hit.map(|h| h.index), 60), |sky| sky.hit(rail, pos));
             self.runners[i].hit = Some(hit);
-            if self.runners[i].finish_ticks.is_none() && at_finish(total, &hit, &pos) && (self.state == RaceState::Racing || !self.runners[i].player) {
+            if self.runners[i].finish_ticks.is_none()
+                && at_finish(total, &hit, &pos)
+                && (pos[0] - hit.point[0]).hypot(pos[2] - hit.point[2]) < 750.
+                && (self.state == RaceState::Racing || !self.runners[i].player)
+            {
                 self.runners[i].finish_ticks = Some(self.race_ticks);
                 player_finished |= self.runners[i].player;
                 if !self.runners[i].player {
                     let n = self.runners.iter().filter(|r| r.finish_ticks.is_some()).count();
                     if n == 1 && self.state == RaceState::Racing {
-                        let text = format!("{} TAKES THE SUMMIT!", self.runners[i].name.to_uppercase());
+                        let text = format!("{} FINISHES FIRST!", self.runners[i].name.to_uppercase());
                         self.show_sub(host, &text, 2.0);
                     }
                 }
             }
+        }
+        let my_s = self.runners[0].hit.unwrap().s;
+        let place = self.runners[1..].iter().filter(|r| r.finish_ticks.is_some() || r.hit.is_some_and(|h| h.s > my_s)).count();
+        if self.runners[0].pace.pass(self.race_ticks, place) {
+            self.show_sub(host, "DOUBLE PASS   + BOOST", 1.15);
+            host.fx("coin", host.sim.mario.pos);
         }
         // The player's own Lakitu ride: the same lifts and the same time lost as the rivals.
         if self.state == RaceState::Racing {
@@ -1473,17 +1708,18 @@ impl Experiment for SummitRaceExperiment {
         let rail = self.rail.as_ref().unwrap();
         let player_hit = self.runners.first().and_then(|r| r.hit);
         let hit = player_hit.unwrap_or_else(|| rail.nearest(&host.sim.mario.pos, None, 40));
+        self.track.draw(host, (self.race_ticks as f64 - 1. + host.alpha).max(0.));
         self.update_guide(host, hit);
         self.draw_lakitus(host);
-        let rail_total = self.rail.as_ref().unwrap().total;
+
         let finish: Vec<_> = self.runners.iter().map(|r| r.finish_ticks).collect();
         let progress: Vec<_> = self.runners.iter().map(|r| r.hit.map_or(0.0, |h| h.s)).collect();
-        let order = standings(&finish, &progress);
+        let order = if self.state == RaceState::Grid { vec![1, 2, 3, 4, 5, 0, 6, 7] } else { standings(&finish, &progress) };
         let place = order.iter().position(|&i| self.runners[i].player).unwrap_or(0);
         if self.state == RaceState::Racing {
             self.race_feedback(host, place);
         }
-        let _ = rail_total;
+
         self.show_ghost(host, dt);
         self.camera(host, dt, hit);
         self.publish(host, place, &order);
@@ -1491,7 +1727,9 @@ impl Experiment for SummitRaceExperiment {
 
     fn debug(&self) -> String {
         format!(
-            "state={:?} class={:?} race_s={:.1} route={:.0} runners={:?}",
+            "stage={:?} cup={:?} state={:?} class={:?} race_s={:.1} route={:.0} runners={:?}",
+            self.stage,
+            self.cup,
             self.state,
             self.class,
             self.race_ticks as f64 / 30.0,
@@ -1724,7 +1962,7 @@ mod tests {
     #[ignore]
     fn find_race_shortcuts() {
         use crate::game::world::{CourseRequest, LoadedCourse};
-        let assets = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../assets");
+        let assets = crate::asset_root_path();
         let Ok(course) = LoadedCourse::load(&assets, CourseRequest::new("bob")) else { return };
         let world = &course.world;
         let rc = race_course(world);
@@ -1800,7 +2038,7 @@ mod tests {
     #[ignore]
     fn try_race_line() {
         use crate::game::world::{CourseRequest, LoadedCourse};
-        let assets = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../assets");
+        let assets = crate::asset_root_path();
         let Ok(course) = LoadedCourse::load(&assets, CourseRequest::new("bob")) else { return };
         let rc = race_course(&course.world);
         let rail = RailPath::new(&rc.route);
@@ -1850,7 +2088,7 @@ mod tests {
     #[ignore]
     fn probe_collision() {
         use crate::game::world::{CourseRequest, LoadedCourse};
-        let assets = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../assets");
+        let assets = crate::asset_root_path();
         let Ok(course) = LoadedCourse::load(&assets, CourseRequest::new("bob")) else { return };
         let p: Vec<f64> = std::env::var("RACE_PROBE").unwrap_or_default().split(',').filter_map(|v| v.parse().ok()).collect();
         let r: f64 = std::env::var("RACE_PROBE_R").ok().and_then(|v| v.parse().ok()).unwrap_or(250.0);
@@ -1891,7 +2129,7 @@ mod tests {
     /// with `player` habits; the rivals' rubber band then follows that racer, as in the game.
     pub(super) fn bob_race(class: RaceClass, ticks: u32, seed: u64, player: Option<RivalSkill>) -> Option<RaceRun> {
         use crate::game::world::{CourseRequest, LoadedCourse};
-        let assets = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../assets");
+        let assets = crate::asset_root_path();
         if !assets.join("courses/bob.json").exists() {
             eprintln!("no game data: skipped");
             return None;

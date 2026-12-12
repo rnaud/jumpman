@@ -904,7 +904,63 @@ fn zoning(d: District) -> Option<Zoning> {
     })
 }
 
+/// The same gates drive paint, the map and the once-per-shift discovery bonus.
+pub struct Shortcut {
+    pub name: &'static str,
+    pub start: [f64; 2],
+    pub end: [f64; 2],
+    pub half_width: f64,
+}
+pub const SHORTCUTS: [Shortcut; 6] = [
+    Shortcut { name: "Skyline Garage", start: [1200., -1100.], end: [1200., 1350.], half_width: 210. },
+    Shortcut { name: "Lantern Alley", start: [-10100., 900.], end: [-7950., 900.], half_width: 185. },
+    Shortcut { name: "Orchard Steps", start: [-2400., -4160.], end: [-2400., -2250.], half_width: 180. },
+    Shortcut { name: "Sunset Boardwalk", start: [-8000., 10380.], end: [-5400., 10380.], half_width: 230. },
+    Shortcut { name: "Freight Flight", start: [12500., 5100.], end: [12500., 8700.], half_width: 310. },
+    Shortcut { name: "Cliff Chute", start: [11320., -10300.], end: [11320., -5400.], half_width: 175. },
+];
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum StreetEvent { Works, Parade, Express }
+pub const SLALOM: [[f64;2];3] = [[-155.,4250.],[155.,5250.],[-155.,6250.]];
+pub const LINK:[f64;2]=[2100.,2600.];
+pub const LINK_EXIT:[f64;2]=[0.,-10800.];
+pub const CROSSINGS: [[f64; 2]; 4] = [[-3600., 3550.], [2800., 500.], [7700., 4300.], [-3600., 7400.]];
+pub const GARAGE: Rect = Rect::new(875., -850., 1480., 980.);
+pub const CEILING: f64 = 580.;
+pub fn pillars() -> impl Iterator<Item = Rect> {
+    [935., 1435.].into_iter().flat_map(|x| [-760., 0., 900.].into_iter().map(move |z| Rect::new(x - 38., z - 38., x + 38., z + 38.)))
+}
+
 impl City {
+    fn add_shortcuts(&mut self) {
+        // Retrofit two generated lots after zoning, preserving the RNG stream for every other block.
+        for b in &mut self.buildings {
+            if b.obb.contains(1200., -360., 0.) || b.obb.contains(1200., 550., 0.) {
+                b.base = CEILING + 60.;
+                b.awning = None;
+                b.sign = None;
+                b.balconies = false;
+            }
+            if b.roof == Roof::Deck && b.obb.contains(12500., 7500., 0.) {
+                b.obb.c[1] -= 125.;
+                b.obb.hu -= 125.;
+            }
+        }
+        self.solids.push(Solid { ring: GARAGE.ring(), y0: CEILING, y1: CEILING + 60. });
+        self.solids.extend(pillars().map(|r| Solid { ring: r.ring(), y0: -10., y1: CEILING }));
+        self.ramps.push(Ramp { at: [12500., 7420.], dir: [0., 1.], length: 490., width: 650., height: 135., base: 300. });
+        self.ramps.push(Ramp { at: [11320., -7960.], dir: [0., 1.], length: 440., width: 360., height: 125., base: 1200. });
+        // Short treads follow the actual fall line. Do not put a vertical wall across either street.
+        for i in 0..18 {
+            let z = -4100. + 100. * i as f64;
+            let top = self.terrain.at(-2400., z) + 10.;
+            let r = Rect::new(-2580., z, -2220., z + 100.);
+            self.terraces.push((r, top));
+            self.solids.push(Solid { ring: r.ring(), y0: top - 90., y1: top });
+        }
+    }
+
     pub fn build() -> City {
         let terrain = Terrain::build();
         let mut rng = Rng(0x00b2_ee2e_9012_7777);
@@ -948,6 +1004,10 @@ impl City {
         c.add_walls();
         c.add_traffic_routes();
         c.add_walks();
+        c.add_shortcuts();
+        for [x, z] in CROSSINGS {
+            c.walks.push(vec![[x - 650., z], [x + 650., z]]);
+        }
         for b in &c.buildings {
             c.solids.push(Solid { ring: b.obb.ring(), y0: b.base, y1: b.top });
         }
@@ -1005,7 +1065,7 @@ impl City {
     /// The height a road is laid at: the tunnel floor in the tunnel, a bridge deck over the water, else the ground.
     /// Whether `p` is inside a building (under its roof), where no road goes.
     pub fn shut_in(&self, p: V3) -> bool {
-        self.buildings.iter().any(|b| p[1] < b.top - 50.0 && b.obb.contains(p[0], p[2], -20.0))
+        self.buildings.iter().any(|b| p[1] + KART_ROOM > b.base && p[1] < b.top - 50.0 && b.obb.contains(p[0], p[2], -20.0))
     }
 
     pub fn road_y(&self, x: f64, z: f64) -> f64 {
@@ -1760,7 +1820,8 @@ impl City {
     }
 
     fn add_traffic_routes(&mut self) {
-        let shore: Vec<[f64; 2]> = self.road("Shore Drive").pts.iter().copied().filter(|p| p[0] > LIGHT_CIRCLE[0] + 1300.0).collect();
+        // Turn around before the two junctions, leaving the through traffic room to clear them.
+        let shore: Vec<_> = self.road("Shore Drive").pts.iter().copied().filter(|p| (-8200.0..6500.0).contains(&p[0])).collect();
         let high: Vec<[f64; 2]> = self.road("High Lane").pts.clone();
         let there_and_back = |pts: Vec<[f64; 2]>| {
             let mut v = pts.clone();
@@ -1779,11 +1840,11 @@ impl City {
             Loop { pts: vec![[0.0, FOOTHILL_Z], [0.0, TERRACE_Z[1]], [5000.0, TERRACE_Z[1]], [5000.0, FOOTHILL_Z]], lane: 360.0, both: true, cars: 2 },
             Loop { pts: there_and_back(vec![[7700.0, 9000.0], [7700.0, 3000.0], [7900.0, 2600.0], [11900.0, 2600.0], [11900.0, TERRACE_Z[0]]]), lane: 300.0, both: false, cars: 3 },
             Loop { pts: there_and_back(high), lane: 210.0, both: false, cars: 2 },
-            Loop { pts: there_and_back(vec![[-5000.0, TERRACE_Z[0]], [11900.0, TERRACE_Z[0]]]), lane: 220.0, both: false, cars: 2 },
+            Loop { pts: there_and_back(vec![[-4100.0, TERRACE_Z[0]], [11200.0, TERRACE_Z[0]]]), lane: 220.0, both: false, cars: 2 },
             Loop { pts: ring, lane: 0.0, both: false, cars: 2 },
             Loop { pts: there_and_back(vec![[-7300.0, -1600.0 + 400.0 * d[1] / d[0]], [c[0] - d[0] * 1600.0, c[1] - d[1] * 1600.0]]), lane: 330.0, both: false, cars: 1 },
             Loop { pts: there_and_back(vec![[c[0] + d[0] * 1600.0, c[1] + d[1] * 1600.0], [7100.0, c[1] + 7100.0 * d[1] / d[0]]]), lane: 330.0, both: false, cars: 1 },
-            Loop { pts: there_and_back(vec![[-3600.0, 6000.0], [-3600.0, coast_z(-3600.0) - 2000.0]]), lane: 260.0, both: false, cars: 1 },
+            Loop { pts: there_and_back(vec![[-3600.0, 6000.0], [-3600.0, 8470.0]]), lane: 260.0, both: false, cars: 1 },
         ];
     }
 
@@ -2117,6 +2178,8 @@ pub fn collision(city: &City) -> CollisionWorld {
             }
         }
     }
+    let ceiling: Vec<_> = GARAGE.ring().into_iter().map(|[x, z]| [x, CEILING, z]).collect();
+    add_face(&mut world, &ceiling, [0., -1., 0.], &mut into, &o);
     // The tunnel's ceiling (keeps the camera inside).
     let (tx0, tx1, tz0, tz1, cy) = (TUNNEL.p0, TUNNEL.p1, TUNNEL.z0, TUNNEL.z1, TUNNEL.ceil);
     add_face(&mut world, &[[tx0, cy, tz0], [tx1, cy, tz0], [tx1, cy, tz1], [tx0, cy, tz1]], [0.0, -1.0, 0.0], &mut into, &o);
@@ -2214,11 +2277,57 @@ impl Lane {
             let m = offset / k.max(0.6);
             pts.push([a[0] + (r1[0] + r2[0]) * m, a[1] + (r1[1] + r2[1]) * m]);
         }
+        Self::from_points(pts)
+    }
+
+    fn from_points(pts: Vec<[f64; 2]>) -> Self {
+        let n = pts.len();
         let len = (0..n).map(|k| {
             let (a, b) = (pts[k], pts[(k + 1) % n]);
             (b[0] - a[0]).hypot(b[1] - a[1])
         }).sum();
         Lane { pts, len }
+    }
+
+    /// Round the driving line itself so rendering and collisions follow the same path.
+    /// At a dead end the two offset lanes meet through a half circle, even on two-point roads.
+    fn for_cars(route: &Loop, reverse: bool) -> Self {
+        let mut center = route.pts.clone();
+        if reverse {
+            center.reverse();
+        }
+        let offset = Self::new(&center, false, route.lane);
+        let n = center.len();
+        let mut pts = Vec::new();
+        let unit = |a: [f64; 2], b: [f64; 2]| {
+            let (x, z) = (b[0] - a[0], b[1] - a[1]);
+            let len = x.hypot(z).max(1e-6);
+            ([x / len, z / len], len)
+        };
+        for i in 0..n {
+            let (prev, next) = ((i + n - 1) % n, (i + 1) % n);
+            let p = offset.pts[i];
+            if center[prev] == center[next] {
+                let ([dx, dz], len) = unit(center[prev], center[i]);
+                let r = route.lane;
+                for k in 0..=16 {
+                    let a = PI * k as f64 / 16.0;
+                    let forward = r * a.sin() - r.min(0.4 * len);
+                    let side = r * a.cos();
+                    pts.push([p[0] + dx * forward - dz * side, p[1] + dz * forward + dx * side]);
+                }
+            } else {
+                let (incoming, l1) = unit(offset.pts[prev], p);
+                let (outgoing, l2) = unit(p, offset.pts[next]);
+                let r = (0.4 * l1.min(l2)).min(420.0);
+                // Quadratic Bezier tangent to both straights.
+                for k in 0..=6 {
+                    let t = k as f64 / 6.0;
+                    pts.push(std::array::from_fn(|axis| p[axis] + r * (outgoing[axis] * t * t - incoming[axis] * (1.0 - t).powi(2))));
+                }
+            }
+        }
+        Self::from_points(pts)
     }
 
     /// The point `s` along the lane.
@@ -2238,25 +2347,101 @@ impl Lane {
     }
 }
 
+/// Distance from the vehicle's center to either axle, in world units.
+pub const HALF_WHEELBASE: f64 = 135.0;
+
+#[derive(Clone, Copy, Debug)]
+pub struct CarPose {
+    pub pos: V3,
+    pub yaw: f64,
+    pub pitch: f64,
+    pub steer: f64,
+    /// Unwrapped distance so interpolation across a lap never spins wheels backwards.
+    pub travel: f64,
+}
+
+fn angle_delta(from: f64, to: f64) -> f64 {
+    (to - from + PI).rem_euclid(TAU) - PI
+}
+
+impl CarPose {
+    fn on_lane(city: &City, lane: &Lane, s: f64) -> Self {
+        let [x, z] = lane.at(s);
+        let a = lane.at(s - HALF_WHEELBASE);
+        let b = lane.at(s + HALF_WHEELBASE);
+        let yaw = (b[0] - a[0]).atan2(b[1] - a[1]);
+        let incoming = (x - a[0]).atan2(z - a[1]);
+        let outgoing = (b[0] - x).atan2(b[1] - z);
+        let steer = (2.0 * angle_delta(incoming, outgoing)).atan().clamp(-0.60, 0.60);
+        let y = city.road_y(x, z);
+        let h = |p: [f64; 2]| city.road_y(p[0], p[1]).clamp(y - 80.0, y + 80.0);
+        let pitch = (h(b) - h(a)).atan2(2.0 * HALF_WHEELBASE);
+        Self { pos: [x, y, z], yaw, pitch, steer, travel: s }
+    }
+
+    fn interpolate(self, next: Self, alpha: f64) -> Self {
+        let mix = |a: f64, b: f64| a + alpha * (b - a);
+        Self {
+            pos: std::array::from_fn(|i| mix(self.pos[i], next.pos[i])),
+            yaw: self.yaw + alpha * angle_delta(self.yaw, next.yaw),
+            pitch: mix(self.pitch, next.pitch),
+            steer: mix(self.steer, next.steer),
+            travel: mix(self.travel, next.travel),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Car {
     pub lane: usize,
     pub s: f64,
     pub speed: f64,
-    pub pos: V3,
-    /// SM64 heading (radians; forward is (sin, cos)).
-    pub yaw: f64,
+    prev: CarPose,
+    pub pose: CarPose,
+    pub braking: bool,
     pub color: usize,
+    /// Distance along the unwrapped lane to the next scheduled stop, buses only.
+    pub stop: Option<f64>,
+    offset: f64,
+    near: bool,
+    missed: bool,
     /// Seconds stopped after a bump.
     pub pause: f64,
     /// Seconds before this car can bump the kart again.
     pub cool: f64,
 }
 
+impl Car {
+    pub fn bus(&self) -> bool {
+        self.stop.is_some()
+    }
+
+    fn clearance(&self, kart: V3) -> f64 {
+        let (dx, dz) = (kart[0] - self.pose.pos[0], kart[2] - self.pose.pos[2]);
+        if !self.bus() {
+            return dx.hypot(dz);
+        }
+        let (fx, fz) = self.pose.yaw.sin_cos();
+        let along = dx * fx + dz * fz;
+        (dx * fz - dz * fx).hypot((along.abs() - 110.).max(0.))
+    }
+
+    pub fn render_pose(&self, alpha: f64) -> CarPose {
+        self.prev.interpolate(self.pose, alpha)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Traffic {
     pub lanes: Vec<Lane>,
     pub cars: Vec<Car>,
+    horn_delay: f64,
+}
+
+#[derive(Default)]
+pub struct TrafficEvents {
+    pub honk: bool,
+    pub close_pass: bool,
 }
 
 impl Traffic {
@@ -2264,10 +2449,10 @@ impl Traffic {
         let mut lanes = vec![];
         let mut per = vec![];
         for l in &city.loops {
-            lanes.push(Lane::new(&l.pts, false, l.lane));
+            lanes.push(Lane::for_cars(l, false));
             per.push(l.cars);
             if l.both {
-                lanes.push(Lane::new(&l.pts, true, l.lane));
+                lanes.push(Lane::for_cars(l, true));
                 per.push(l.cars);
             }
         }
@@ -2277,51 +2462,180 @@ impl Traffic {
             let n = per[li];
             for k in 0..n {
                 let s = lane.len * (k as f64 + 0.3 * li as f64) / n as f64;
-                cars.push(Car { lane: li, s, speed: CAR_SPEED, pos: [0.0, f64::INFINITY, 0.0], yaw: 0.0, color: cars.len(), pause: 0.0, cool: 0.0 });
+                let pose = CarPose::on_lane(city, lane, s);
+                let stop = match cars.len() {
+                    0 => Some(s + 2100.),
+                    4 => Some(s + 2300.),
+                    7 => Some(s + 2700.),
+                    _ => None,
+                };
+                cars.push(Car {
+                    stop,
+                    offset: 0.,
+                    near: false,
+                    missed: false,
+                    lane: li,
+                    s,
+                    speed: CAR_SPEED,
+                    prev: pose,
+                    pose,
+                    braking: false,
+                    color: cars.len(),
+                    pause: 0.0,
+                    cool: 0.0,
+                });
             }
         }
-        let mut t = Traffic { lanes, cars };
-        t.place(city);
-        t
+        Traffic { lanes, cars, horn_delay: 0. }
     }
 
-    fn place(&mut self, city: &City) {
-        for car in &mut self.cars {
-            let lane = &self.lanes[car.lane];
-            let (p, a, b) = (lane.at(car.s), lane.at(car.s - 160.0), lane.at(car.s + 160.0));
-            // On the floor it is driving (the tunnel under the ridge, a bridge over the canal).
-            let y = if car.pos[1].is_finite() { city.floor_near(p[0], p[1], car.pos[1]) } else { city.road_y(p[0], p[1]) };
-            car.pos = [p[0], y, p[1]];
-            car.yaw = (b[0] - a[0]).atan2(b[1] - a[1]);
-        }
-    }
-
-    /// One step of `dt` seconds. Cars stop for a kart just ahead of them in their lane.
+    #[cfg(test)]
     pub fn step(&mut self, city: &City, kart: V3, dt: f64) {
-        for car in &mut self.cars {
+        self.drive(city, kart, 0., &[], dt);
+    }
+
+    pub fn drive(&mut self, city: &City, kart: V3, speed: f64, walkers: &[V3], dt: f64) -> TrafficEvents {
+        let mut events = TrafficEvents::default();
+        self.horn_delay = (self.horn_delay - dt).max(0.);
+        // Read a consistent snapshot, so a queue responds the same way in either iteration order.
+        let mut waiting_on = vec![Vec::new(); self.cars.len()];
+        let mut clear = vec![true; self.cars.len()];
+        // Compare the next few positions along the actual turning paths, including the
+        // extra length of a bus. Whichever vehicle reaches shared space first goes first.
+        // Resolve each pair only once, with fleet order breaking exact ties.
+        let paths: Vec<[[f64; 2]; 9]> = self.cars.iter().map(|c| std::array::from_fn(|i| self.lanes[c.lane].at(c.s + 95. * i as f64))).collect();
+        for (i, car) in self.cars.iter().enumerate() {
+            for (j, other) in self.cars[..i].iter().enumerate() {
+                let p = car.pose.pos;
+                let q = other.pose.pos;
+                if (p[1] - q[1]).abs() > 220. || (p[0] - q[0]).hypot(p[2] - q[2]) > 1600. {
+                    continue;
+                }
+                clear[i] = false;
+                clear[j] = false;
+                let reach = |c: &Car| if c.bus() { 3 } else { 2 };
+                let mut conflict = None;
+                for a in 0..9 {
+                    for b in 0..9 {
+                        let [x, z] = paths[i][a];
+                        let [u, v] = paths[j][b];
+                        if (x - u).powi(2) + (z - v).powi(2) < 305. * 305. {
+                            let (ta, tb) = (a.saturating_sub(reach(car)), b.saturating_sub(reach(other)));
+                            let key = (ta.max(tb), ta + tb, a + b, a, b);
+                            if conflict.is_none_or(|old| key < old) {
+                                conflict = Some(key);
+                            }
+                        }
+                    }
+                }
+                if let Some((time, _, _, a, b)) = conflict {
+                    if time <= 5 {
+                        let (wait, go) = if a >= b { (i, j) } else { (j, i) };
+                        waiting_on[wait].push(go);
+                    }
+                }
+            }
+        }
+        // At a fully occupied four-way junction each driver can be waiting for the
+        // next one. Break only cycles, giving the first vehicle in a cycle priority.
+        let mut seen = vec![usize::MAX; self.cars.len()];
+        let mut queue = Vec::new();
+        for i in 0..self.cars.len() {
+            queue.extend_from_slice(&waiting_on[i]);
+            while let Some(j) = queue.pop() {
+                if seen[j] == i {
+                    continue;
+                }
+                seen[j] = i;
+                if i == j {
+                    waiting_on[i].clear();
+                    queue.clear();
+                    break;
+                }
+                queue.extend_from_slice(&waiting_on[j]);
+            }
+        }
+        for (i, car) in self.cars.iter_mut().enumerate() {
+            let lane = &self.lanes[car.lane];
+            let bus = car.bus();
             car.pause = (car.pause - dt).max(0.0);
             car.cool = (car.cool - dt).max(0.0);
-            let (fx, fz) = (car.yaw.sin(), car.yaw.cos());
-            let (dx, dz) = (kart[0] - car.pos[0], kart[2] - car.pos[2]);
-            let ahead = dx * fx + dz * fz;
-            let side = (dx * fz - dz * fx).abs();
-            let blocked = ahead > 0.0 && ahead < 700.0 && side < 260.0 && (kart[1] - car.pos[1]).abs() < 300.0;
-            let want = if car.pause > 0.0 || blocked { 0.0 } else { CAR_SPEED };
-            car.speed += (want - car.speed).clamp(-2400.0 * dt, 900.0 * dt);
-            car.s += car.speed * dt;
+            let (fx, fz) = car.pose.yaw.sin_cos();
+            let relative = |p: V3| {
+                let (x, z) = (p[0] - car.pose.pos[0], p[2] - car.pose.pos[2]);
+                (x * fx + z * fz, x * fz - z * fx, (p[1] - car.pose.pos[1]).abs())
+            };
+            let (ahead, side, height) = relative(kart);
+            let blocked = height < 250. && ahead > 0. && ahead < if bus { 830. } else { 700. } && side.abs() < 265.;
+            if blocked && !car.braking && car.speed > 300. && self.horn_delay == 0. {
+                events.honk = true;
+                self.horn_delay = 2.5;
+            }
+            let yield_to = !waiting_on[i].is_empty()
+                || walkers.iter().any(|&p| {
+                    let (a, b, h) = relative(p);
+                    h < 180. && a > 0. && a < 820. && b.abs() < 245.
+                });
+            // Ease away from the kart on a clear straight. Keep the wheels on the road.
+            let mut target = 0.;
+            if !bus && clear[i] && !yield_to && height < 200. && (-100.0..850.).contains(&ahead) && (135.0..380.).contains(&side.abs()) && car.pose.steer.abs() < 0.12 {
+                let d = -side.signum() * 95.;
+                let [x, z] = lane.at(car.s + 230.);
+                if city.on_road(x + fz * d * 2., z - fx * d * 2.) {
+                    target = d;
+                }
+            }
+            let shift = (target - car.offset) * (1. - (-dt * 6.).exp());
+            let remaining = car.stop.map_or(f64::INFINITY, |s| s - car.s);
+            let cruise = if bus { 670. } else { CAR_SPEED };
+            let want = if car.pause > 0. || blocked || yield_to { 0. } else { (cruise * (1. - 0.5 * car.pose.steer.abs())).min((remaining.max(0.) * 2100.).sqrt()) };
+            car.braking = want < car.speed - 15. || want == 0.;
+            car.speed += (want - car.speed).clamp(-2400. * dt, 900. * dt);
+            car.prev = car.pose;
+            let travel = (car.speed * dt).min(remaining);
+            if travel >= remaining {
+                car.pause = 2.8;
+                car.speed = 0.;
+                car.braking = true;
+                car.stop = Some(car.s + remaining + lane.len);
+            }
+            car.s += travel;
+            car.pose = CarPose::on_lane(city, lane, car.s);
+            if car.offset != 0. || shift != 0. {
+                car.offset += shift.clamp(-travel * 0.24, travel * 0.24);
+                let (sin, cos) = car.pose.yaw.sin_cos();
+                car.pose.pos[0] += cos * car.offset;
+                car.pose.pos[2] -= sin * car.offset;
+                car.pose.pos[1] = city.road_y(car.pose.pos[0], car.pose.pos[2]);
+                car.pose.steer += (car.offset - target) * -0.002;
+            }
+            let dy = car.pose.pos[1] - car.prev.pos[1];
+            car.pose.travel = car.prev.travel + travel.hypot(dy);
+            // Pay only after a clean exit. Contact invalidates this entire encounter.
+            let distance = car.clearance(kart);
+            if height > 250. || distance < BUMP_RADIUS || car.cool > 0. {
+                car.near = false;
+                car.missed = true;
+            } else if distance > 510. {
+                events.close_pass |= car.near && !car.missed && speed > 20.;
+                car.near = false;
+                car.missed = false;
+            } else if distance < 410. && speed > 30. {
+                car.near = true;
+            }
         }
-        self.place(city);
+        events
     }
 
     /// The kart at `kart` touching a car: the direction to push it away (x, z), once per car a second.
     pub fn bump(&mut self, kart: V3) -> Option<[f64; 2]> {
         for car in &mut self.cars {
-            let (dx, dz) = (kart[0] - car.pos[0], kart[2] - car.pos[2]);
+            let (dx, dz) = (kart[0] - car.pose.pos[0], kart[2] - car.pose.pos[2]);
             let d = dx.hypot(dz);
-            if d < BUMP_RADIUS && (kart[1] - car.pos[1]).abs() < 250.0 && car.cool <= 0.0 {
+            if car.clearance(kart) < BUMP_RADIUS && (kart[1] - car.pose.pos[1]).abs() < 250.0 && car.cool <= 0.0 {
                 car.pause = 1.2;
                 car.cool = 1.0;
-                return Some(if d > 1.0 { [dx / d, dz / d] } else { [car.yaw.sin(), car.yaw.cos()] });
+                return Some(if d > 1.0 { [dx / d, dz / d] } else { [car.pose.yaw.sin(), car.pose.yaw.cos()] });
             }
         }
         None
@@ -2458,18 +2772,104 @@ mod tests {
     }
 
     #[test]
+    fn traffic_moves_smoothly_between_ticks_and_across_turns() {
+        let city = city();
+        let mut traffic = Traffic::new(city);
+        let mut wrapped = false;
+        for _ in 0..1800 {
+            traffic.step(city, [1e6; 3], 1.0 / 30.0);
+            for car in &traffic.cars {
+                let prev = car.render_pose(0.0);
+                let next = car.render_pose(1.0);
+                wrapped |= (car.pose.yaw - prev.yaw).abs() > PI;
+                assert!((next.yaw - prev.yaw).abs() < 0.2, "heading jumped on lane {}", car.lane);
+                assert!(angle_delta(next.yaw, car.pose.yaw).abs() < 1e-9);
+                let distance = next.travel - prev.travel;
+                assert!((distance > 0.0 || car.braking) && distance < 32.0);
+                // Four 120 Hz subframes per simulation tick, also covering the 60 Hz midpoint.
+                let mut last = prev;
+                for frame in 1..=4 {
+                    let pose = car.render_pose(frame as f64 * 0.25);
+                    let step = (pose.pos[0] - last.pos[0]).hypot(pose.pos[2] - last.pos[2]);
+                    assert!((step > 0.0 || car.braking) && step < 7.0);
+                    assert!((pose.travel - last.travel - distance * 0.25).abs() < 1e-8);
+                    assert!((pose.yaw - last.yaw).abs() < 0.05);
+                    last = pose;
+                }
+            }
+        }
+        assert!(wrapped);
+    }
+
+    #[test]
+    fn junctions_clear_over_multiple_laps() {
+        let c = city();
+        let mut t = Traffic::new(c);
+        let mut idle = vec![0; t.cars.len()];
+        for _ in 0..6000 {
+            t.step(c, [1e6; 3], 1. / 30.);
+            for (k, car) in t.cars.iter().enumerate() {
+                idle[k] = if car.speed < 1. { idle[k] + 1 } else { 0 };
+                assert!(idle[k] < 180, "car {k} trapped at {:?}", car.pose.pos);
+            }
+        }
+    }
+
+    #[test]
+    fn buses_dwell_then_leave_and_cars_respect_crossings() {
+        let city = city();
+        let mut t = Traffic::new(city);
+        let stop = t.cars[0].stop.unwrap();
+        let dt = 1. / 30.;
+        for _ in 0..150 {
+            t.step(city, [1e6; 3], dt);
+        }
+        assert_eq!(t.cars[0].s, stop);
+        assert_eq!(t.cars[0].speed, 0.);
+        for _ in 0..90 {
+            t.step(city, [1e6; 3], dt);
+        }
+        assert!(t.cars[0].s > stop + 100.);
+        let p = t.cars[0].pose;
+        let walker = [p.pos[0] + 500. * p.yaw.sin(), p.pos[1], p.pos[2] + 500. * p.yaw.cos()];
+        for _ in 0..18 {
+            t.drive(city, [1e6; 3], 0., &[walker], dt);
+        }
+        assert!(t.cars[0].braking && t.cars[0].speed == 0.);
+    }
+
+    #[test]
+    fn only_clean_passes_score_and_the_horn_has_a_cooldown() {
+        let city = city();
+        for (side, speed, score) in [(330., 44., true), (200., 44., false), (330., 5., false)] {
+            let mut t = Traffic::new(city);
+            let mut passes = 0;
+            let mut horns = 0;
+            for ahead in (0..30).map(|k| 620. - k as f64 * 45.) {
+                let p = t.cars[0].pose;
+                let kart = [p.pos[0] + ahead * p.yaw.sin() + side * p.yaw.cos(), p.pos[1], p.pos[2] + ahead * p.yaw.cos() - side * p.yaw.sin()];
+                let e = t.drive(city, kart, speed, &[], 1. / 30.);
+                passes += e.close_pass as i32;
+                horns += e.honk as i32;
+            }
+            assert_eq!(passes, score as i32);
+            assert_eq!(horns, (side < 250.) as i32);
+        }
+    }
+
+    #[test]
     fn cars_follow_their_lanes_and_stop_for_the_kart() {
         let c = city();
         let mut t = Traffic::new(c);
         assert!(t.cars.len() >= 18, "{} cars", t.cars.len());
-        let start: Vec<V3> = t.cars.iter().map(|c| c.pos).collect();
+        let start: Vec<V3> = t.cars.iter().map(|c| c.pose.pos).collect();
         for _ in 0..60 {
             t.step(c, [1e6, 0.0, 1e6], 1.0 / 30.0);
         }
         for (car, s) in t.cars.iter().zip(&start) {
-            let moved = (car.pos[0] - s[0]).hypot(car.pos[2] - s[2]);
+            let moved = (car.pose.pos[0] - s[0]).hypot(car.pose.pos[2] - s[2]);
             assert!(moved > 400.0, "car moved {moved}");
-            assert!(!c.buildings.iter().any(|b| b.obb.contains(car.pos[0], car.pos[2], 0.0)), "car in a building at {:?}", car.pos);
+            assert!(!c.buildings.iter().any(|b| b.obb.contains(car.pose.pos[0], car.pose.pos[2], 0.0)), "car in a building at {:?}", car.pose.pos);
         }
         // Every lane keeps to the streets.
         for lane in &t.lanes {
@@ -2484,19 +2884,21 @@ mod tests {
         for _ in 0..600 {
             t.step(c, [1e6, 0.0, 1e6], 1.0 / 30.0);
             for car in &t.cars {
-                if TUNNEL.roofed(car.pos[0], car.pos[2]) {
-                    assert!((car.pos[1] - TUNNEL.floor).abs() < 1.0, "car on the ridge at {:?}", car.pos);
+                if TUNNEL.roofed(car.pose.pos[0], car.pose.pos[2]) {
+                    assert!((car.pose.pos[1] - TUNNEL.floor).abs() < 1.0, "car on the ridge at {:?}", car.pose.pos);
                 }
             }
         }
         // A kart parked just ahead of a car: it stops, and touching it bumps.
         let car = t.cars[0].clone();
-        let kart = [car.pos[0] + car.yaw.sin() * 400.0, car.pos[1], car.pos[2] + car.yaw.cos() * 400.0];
+        let kart = [car.pose.pos[0] + car.pose.yaw.sin() * 400.0, car.pose.pos[1], car.pose.pos[2] + car.pose.yaw.cos() * 400.0];
         for _ in 0..60 {
             t.step(c, kart, 1.0 / 30.0);
         }
-        assert!(t.cars[0].speed < 1.0);
-        assert!(t.bump([t.cars[0].pos[0] + 100.0, t.cars[0].pos[1], t.cars[0].pos[2]]).is_some());
-        assert!(t.bump([t.cars[0].pos[0] + 100.0, t.cars[0].pos[1], t.cars[0].pos[2]]).is_none(), "once a second");
+        let stopped = &t.cars[0];
+        assert!(stopped.speed < 1.0 && stopped.braking);
+        assert_eq!(stopped.render_pose(0.0).travel, stopped.render_pose(1.0).travel);
+        assert!(t.bump([t.cars[0].pose.pos[0] + 100.0, t.cars[0].pose.pos[1], t.cars[0].pose.pos[2]]).is_some());
+        assert!(t.bump([t.cars[0].pose.pos[0] + 100.0, t.cars[0].pose.pos[1], t.cars[0].pose.pos[2]]).is_none(), "once a second");
     }
 }

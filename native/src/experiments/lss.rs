@@ -1,6 +1,6 @@
 //! Last Star Standing: an original last-one-standing match on Mario's real physics.
 //!
-//! You and a field of AI Marios glide down onto Bob-omb Battlefield, scavenge shells, bombs,
+//! You and a field of AI Marios glide down onto one of three arenas, scavenge shells, bombs,
 //! fire flowers, star bursts and caps from loot camps, chests and airdrops, and fight with the
 //! moves Mario already has (punch, dive, ground pound, wall kick) while the Blight closes in from
 //! the edge of the island. The last Mario standing wins.
@@ -74,9 +74,34 @@ pub struct Records {
     /// Best (lowest) placement, 0 = none yet.
     pub best_place: u32,
     pub wins: u32,
+    pub streak: u32,
+    pub longest: u32,
+    pub badges: u32,
     pub difficulty: u8,
     /// The chosen cap (an index into `lss_unlocks::CAPS`).
     pub cap: u8,
+}
+
+impl Records {
+    fn finish(&mut self, place: u32, won: bool, combo: u32, prizes: u32) -> Vec<usize> {
+        let before = (self.best_place, self.wins, self.badges);
+        if self.best_place == 0 || place < self.best_place {
+            self.best_place = place;
+        }
+        if won {
+            self.wins = self.wins.saturating_add(1);
+            self.streak = self.streak.saturating_add(1);
+            self.longest = self.longest.max(self.streak);
+        } else {
+            self.streak = 0;
+        }
+        self.badges |= unlocks::challenges(combo, prizes, self.streak);
+        let earned = unlocks::newly_unlocked(before, (self.best_place, self.wins, self.badges));
+        if let Some(&last) = earned.last() {
+            self.cap = last as u8;
+        }
+        earned
+    }
 }
 
 pub fn load_records() -> Records {
@@ -86,7 +111,7 @@ pub fn load_records() -> Records {
 fn read_records(path: &std::path::Path) -> Records {
     let v = std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
     let get = |k: &str| v.as_ref().and_then(|v| v[k].as_u64()).unwrap_or(0) as u32;
-    Records { best_place: get("best_place"), wins: get("wins"), difficulty: get("difficulty").min(2) as u8, cap: get("cap").min(255) as u8 }
+    Records { best_place: get("best_place"), wins: get("wins"), streak: get("streak"), longest: get("longest"), badges: get("badges"), difficulty: get("difficulty").min(2) as u8, cap: get("cap").min(255) as u8 }
 }
 
 fn save_records(r: Records) {
@@ -97,7 +122,7 @@ fn write_records(path: &std::path::Path, r: Records) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let _ = std::fs::write(path, serde_json::json!({ "best_place": r.best_place, "wins": r.wins, "difficulty": r.difficulty, "cap": r.cap }).to_string());
+    let _ = std::fs::write(path, serde_json::json!({ "best_place": r.best_place, "wins": r.wins, "streak": r.streak, "longest": r.longest, "badges": r.badges, "difficulty": r.difficulty, "cap": r.cap }).to_string());
 }
 
 fn env_f32(name: &str) -> Option<f32> {
@@ -136,6 +161,18 @@ impl Terrain for CourseTerrain {
             pos
         }
     }
+}
+
+fn match_arena(world: &Arc<CollisionWorld>, map: usize) -> Arena {
+    let mut arena = detect_arena(world);
+    if MAPS[map].0 == "castle_grounds" {
+        // Keep camps and the final circle on the lawn and bridge. The castle roof
+        // also has walkable collision, but no safe approach for the chase camera.
+        arena.cx = -500.0;
+        arena.cz = 2650.0;
+        arena.r = 4100.0;
+    }
+    arena
 }
 
 /// Measure the island: the walkable area's centre and a radius that is mostly land.
@@ -259,7 +296,7 @@ impl Hooks {
             Zone::phase_start(i) + PHASES[i].hold + 4.0
         });
         Self {
-            bots: std::env::var("JUMPMAN_LSS_BOTS").ok().and_then(|s| s.parse().ok()).unwrap_or(DEFAULT_BOTS),
+            bots: std::env::var("JUMPMAN_LSS_BOTS").ok().and_then(|s| s.parse().ok()).unwrap_or(DEFAULT_BOTS).clamp(1, MAX_FIGHTERS - 1),
             diff: std::env::var("JUMPMAN_LSS_DIFF").ok().and_then(|s| Difficulty::parse(&s)),
             start: env_f32("JUMPMAN_LSS_START").or(phase),
             alive: std::env::var("JUMPMAN_LSS_ALIVE").ok().and_then(|s| s.parse().ok()),
@@ -274,6 +311,8 @@ impl Hooks {
     }
     fn cheats(&self) -> bool {
         self.start.is_some() || self.alive.is_some() || self.god || self.die.is_some() || self.fight
+            || self.kit || self.loot || self.edge || self.spectate || self.diff.is_some() || self.bots != DEFAULT_BOTS
+            || std::env::var_os("JUMPMAN_LSS_SEED").is_some()
     }
 }
 
@@ -325,6 +364,8 @@ pub struct LastStarStandingExperiment {
     /// The how-to-play card is up (the match holds), and for how long.
     intro: bool,
     intro_t: f64,
+    duel: bool,
+    sidelined: Vec<u32>,
     chase: ChaseCam,
     /// Caps this match unlocked (names).
     unlocked_now: Vec<String>,
@@ -382,42 +423,63 @@ impl LastStarStandingExperiment {
             hitstop: 0,
             intro: false,
             intro_t: 0.0,
+            duel: false,
+            sidelined: Vec::new(),
             chase: ChaseCam::default(),
             unlocked_now: vec![],
         }
     }
 
     fn intro_card(&self, host: &Host) -> Intro {
-        let k = |keys: &'static str, touch: &'static str, pad: &'static str| host.prompt(keys, touch, pad).to_string();
-        let have = unlocks::unlocked(self.records.best_place, self.records.wins);
-        let goals: Vec<Goal> = unlocks::CAPS.iter().zip(&have).skip(1).map(|(c, h)| Goal { text: format!("{} CAP - {}", c.name, unlocks::req_text(c.req)), done: *h }).collect();
+        let k = |keys: &'static str, touch: &'static str, pad: &'static str| {
+            // A cold launch on a phone can precede the first touch event.
+            let phone = cfg!(any(target_os = "ios", target_os = "android"));
+            host.prompt(if phone { touch } else { keys }, touch, pad).to_string()
+        };
+        let have = unlocks::unlocked(self.records.best_place, self.records.wins, self.records.badges);
+        let goals: Vec<Goal> = unlocks::CAPS.iter().zip(&have).skip(7)
+            .map(|(c, h)| Goal { text: format!("{} - {}", c.name, unlocks::req_text(c.req)), done: *h }).collect();
+        let challenge = goals.iter().find(|g| !g.done).map_or("ALL CHALLENGES DONE", |g| g.text.as_str()).to_string();
+        let (_, arena, hazard) = MAPS[self.core().rules.map];
         Intro {
-            kicker: "LAST STAR STANDING".into(),
-            title: "HOW TO PLAY".into(),
-            goal: format!("Drop onto the island with {} rivals. Grab loot, knock them out, stay out of the Blight: be the last one standing.", self.hooks.bots),
+            kicker: format!("LAST STAR STANDING  /  {arena}"),
+            title: "CHOOSE YOUR DROP".into(),
+            goal: format!("Outlast {} rivals. Stay in the safe zone. Escape the red {hazard} ring, then race back for gold!", self.hooks.bots),
             rows: vec![
-                HelpRow::new(&k("WASD", "STICK", "STICK"), 0x3a4a8a, "GLIDE IN", "Steer your drop; hold A to dive down faster."),
-                HelpRow::new(&k("SHIFT", "B", "B"), 0x2f6fd0, "FIGHT", "Punch, dive and ground pound. Knock rivals off the edge."),
-                HelpRow::new(&k("1 2 3", "SLOTS", "SLOTS"), 0x2f8a4a, "ITEMS", "Shells, bombs and flowers from camps, chests and airdrops."),
-                HelpRow::new("BLIGHT", 0xb03aa0, "THE BLIGHT", "It closes in from the edge: inside it you lose health."),
-                HelpRow::new("MAP", 0xd2a02a, "SAFE ZONE", "The minimap shows the next safe circle. Get there first."),
-                HelpRow::new("CAPS", 0xd23a2a, "CAPS", "Good placings and wins unlock new cap colours."),
+                HelpRow::new(&k("ENTER", "GOLD", "A"), 0xbd771a, "HOT DROP", "Epic flower and a crowd. Hold jump to land first."),
+                HelpRow::new(&k("C", "BLUE", "B"), 0x2f6fd0, "QUIET DROP", "More room to loot. Steer as you glide."),
+                HelpRow::new(&k("1 2 3", "SLOTS", "D-PAD"), 0x2f8a4a, "FIRE", &k("Hold to fire. E swaps weapons.", "Tap a rival to aim. Hold a slot to fire.", "Hold to fire. Down swaps weapons.")),
+                HelpRow::new(&k("Q", "L", "LB"), 0x8435ad, "DODGE", "Dash through danger. Chain hits for extra knockback."),
             ],
-            goals_head: "CAPS TO UNLOCK".into(),
+            goals_head: "CAP CHALLENGES".into(),
             goals,
-            note: format!("BOTS: {}", ["EASY", "NORMAL", "HARD"][self.records.difficulty.min(2) as usize]),
-            buttons: vec![HudButton::new("DROP IN!", KeyCode::Enter, ButtonKind::Gold)],
+            note: format!("STREAK {}   BEST {}   /   {challenge}", self.records.streak, self.records.longest),
+            buttons: vec![HudButton::new("HOT DROP", KeyCode::Enter, ButtonKind::Gold), HudButton::new("QUIET DROP", KeyCode::KeyC, ButtonKind::Blue)],
         }
     }
 
-    fn close_intro(&mut self, host: &mut Host) {
+    fn close_intro(&mut self, host: &mut Host, quiet: bool) {
         self.intro = false;
+        let core = self.core.as_mut().unwrap();
+        if core.player().mode == Mode::Drop {
+            core.choose_drop(quiet);
+            host.place_mario(d3(core.player().pos), Some(radians_to_angle(core.player().yaw as f64) as f64));
+            self.chase.reset();
+        }
         host.hud.clear();
-        host.toast("DROP IN! LAST STAR STANDING WINS", 2.2);
+        host.toast(if quiet { "QUIET DROP" } else { "HOT DROP" }, 1.4);
+    }
+
+    fn duel_music(&mut self, host: &mut Host, active: bool) {
+        use crate::audio::SfxCue;
+        if self.duel != active {
+            self.duel = active;
+            host.shell.cues.push(if active { SfxCue::StartMusic(crate::audio::course_music("bowser_3", 1)) } else { SfxCue::ResumeCourseMusic });
+        }
     }
 
     fn wear_cap(&self, host: &mut Host) {
-        let c = &unlocks::CAPS[unlocks::worn(self.records.cap, self.records.best_place, self.records.wins)];
+        let c = &unlocks::CAPS[unlocks::worn(self.records.cap, self.records.best_place, self.records.wins, self.records.badges)];
         host.bridge_lss().player_cap = Some((c.cap, c.overalls));
     }
 
@@ -426,6 +488,7 @@ impl LastStarStandingExperiment {
     }
 
     fn start_match(&mut self, host: &mut Host) {
+        self.duel_music(host, false);
         self.hitstop = 0;
         self.shake.clear();
         self.runs += 1;
@@ -445,6 +508,7 @@ impl LastStarStandingExperiment {
             cfg.singles = 12;
         }
         let mut core = Lss::new(cfg, &terrain);
+        core.configure(super::start_setup::lss_map(), &terrain);
         core.god = self.hooks.god;
         let n = core.fighters.len();
         if let Some(secs) = self.hooks.start {
@@ -492,20 +556,29 @@ impl LastStarStandingExperiment {
         // The player starts at core fighter 0's drop position (or on the ground after a skip).
         let (f0pos, f0mode, f0yaw) = (core.fighters[0].pos, core.fighters[0].mode, core.fighters[0].yaw);
         let mut pos = d3(f0pos);
+        let grounded = f0mode == Mode::Ground;
+        let mut yaw = if grounded { std::f64::consts::PI } else { f0yaw as f64 };
         if self.hooks.loot {
-            if let Some(c) = core.camps.first() {
-                pos = [c[0] as f64 - 300.0, c[1] as f64, c[2] as f64];
+            // Face the chest from solid ground. A fixed offset can land off a cliff.
+            if let Some(&[cx, cy, cz]) = core.camps.first() {
+                for (dx, dz) in [(0., 300.), (-300., 0.), (300., 0.), (0., -300.)] {
+                    let (x, z) = (cx + dx, cz + dz);
+                    if let Some(g) = terrain.ground(x, cy + 200., z).filter(|g| g.surf == Surf::Solid && (g.y - cy).abs() < 120.) {
+                        core.fighters[0].pos = [x, g.y, z];
+                        pos = d3(core.fighters[0].pos);
+                        yaw = (cx - x).atan2(cz - z) as f64;
+                        break;
+                    }
+                }
             }
         }
-        if self.hooks.fight && self.hooks.start.is_some() {
+        if self.hooks.fight && self.hooks.start.is_some() && n > 1 {
             // A rival armed with a shell and a flower a few steps ahead.
             let id = 1;
             core.fighters[id].pos = [pos[0] as f32, pos[1] as f32, pos[2] as f32 - 420.0];
             core.fighters[id].slots = [Some(Item::new(Kind::Shell, Rarity::Rare)), Some(Item::new(Kind::Flower, Rarity::Common))];
             core.fighters[id].brain.aggression = 1.0;
         }
-        let grounded = f0mode == Mode::Ground;
-        let mut yaw = if grounded { std::f64::consts::PI } else { f0yaw as f64 };
         if self.hooks.edge {
             // Test hook: stand at the rim of the safe circle looking out at the Blight.
             let c = core.zv.cur;
@@ -534,7 +607,7 @@ impl LastStarStandingExperiment {
         b.hud.total = n as u32;
         self.core = Some(core);
         self.terrain = Some(terrain);
-        self.hooks.fight = false;
+
         self.chase.reset();
         self.unlocked_now.clear();
         self.wear_cap(host);
@@ -747,6 +820,10 @@ impl LastStarStandingExperiment {
                         toasts.push(("NEW SAFE ZONE MARKED", 2.0));
                     }
                 }
+                Event::Used { who: 0, pos, kind } => {
+                    fx.push((if kind.is_weapon() { "water_cannon" } else { "star_sound" }, f64_pos(pos)));
+                    puffs.push((up(pos, 70.0), 0x7dedff, 5, 160.0, 12.0));
+                }
                 Event::Explosion { pos, .. } => {
                     fx.push(("bonk", f64_pos(pos)));
                     puffs.push((up(pos, 30.0), 0xff9a3c, 16, 420.0, 26.0));
@@ -765,7 +842,7 @@ impl LastStarStandingExperiment {
                     } else if by == Some(0) {
                         // The player's own blow: a hit sound, a bigger gold pop, a beat of hit-stop and a camera kick.
                         let at = up(core.fighters[target].pos, 80.0);
-                        fx.push((if dmg >= 15.0 { "stomp" } else { "bonk" }, at));
+                        fx.push((if core.rules.combo >= 3 { "star_sound" } else if dmg >= 15.0 { "stomp" } else { "bonk" }, at));
                         puffs.insert(0, (at, 0xffd24a, if dmg >= 15.0 { 12 } else { 8 }, 300.0, 16.0));
                         let (stop, trauma) = player_hit_feel(dmg, true, false);
                         stops = stops.max(stop);
@@ -785,6 +862,15 @@ impl LastStarStandingExperiment {
         }
         // Streaks and the shrinking field: the stakes rise as the match goes on.
         let my_kos = core.events.iter().filter(|e| matches!(e, Event::Elim { killer: Some(0), .. })).count() as u32;
+        if let Some(p) = core.rules.site {
+            let eta = core.rules.impact.saturating_sub(core.tick);
+            if eta > 0 && eta % TPS == 0 && dist2(core.player().pos, p) < BLAST_RADIUS + 350.0 {
+                fx.push(("coin_bounce", me_pos));
+            } else if core.rules.impact == core.tick {
+                fx.push(("explosion", f64_pos(p)));
+                puffs.insert(0, (up(p, 30.0), [0xf59f48, 0xfefab6, 0x71daff][core.rules.map], 32, 580.0, 28.0));
+            }
+        }
         let (alive, me_alive, tick) = (core.alive, core.fighters[0].alive, core.tick);
         if my_kos > 0 {
             let n = if tick.saturating_sub(self.streak.1) < 6 * TPS { self.streak.0 + my_kos } else { my_kos };
@@ -833,20 +919,11 @@ impl LastStarStandingExperiment {
             return;
         }
         self.recorded = true;
-        let before = (self.records.best_place, self.records.wins);
+        let rules = &self.core().rules;
         let mut r = self.records;
-        if r.best_place == 0 || place < r.best_place {
-            r.best_place = place;
-            self.new_best = true;
-        }
-        if won {
-            r.wins += 1;
-        }
-        self.unlocked_now = unlocks::newly_unlocked(before, (r.best_place, r.wins)).into_iter().map(|i| format!("{} CAP", unlocks::CAPS[i].name)).collect();
-        // A fresh unlock is worn straight away.
-        if let Some(last) = unlocks::newly_unlocked(before, (r.best_place, r.wins)).last() {
-            r.cap = *last as u8;
-        }
+        let earned = r.finish(place, won, rules.best_combo, rules.prizes);
+        self.new_best = r.best_place != self.records.best_place;
+        self.unlocked_now = earned.into_iter().map(|i| format!("{} CAP", unlocks::CAPS[i].name)).collect();
         self.records = r;
         save_records(r);
     }
@@ -862,13 +939,15 @@ impl LastStarStandingExperiment {
             secs: if won { core.secs() } else { core.fighters[0].died_tick as f32 / TPS as f32 },
             best_place: self.records.best_place,
             wins: self.records.wins,
+            streak: self.records.streak,
+            longest: self.records.longest,
             new_best: self.new_best,
             winner: core.winner.map(|w| core.fighters[w].name.clone()).unwrap_or_default(),
             can_spectate: kind == CardKind::Out && core.alive > 1,
             difficulty: self.records.difficulty,
             unlocks: self.unlocked_now.clone(),
-            next_unlock: unlocks::next_goal(self.records.best_place, self.records.wins).unwrap_or_default(),
-            cap: unlocks::CAPS[unlocks::worn(self.records.cap, self.records.best_place, self.records.wins)].name.to_string(),
+            next_unlock: unlocks::next_goal(self.records.best_place, self.records.wins, self.records.badges).unwrap_or_default(),
+            cap: unlocks::CAPS[unlocks::worn(self.records.cap, self.records.best_place, self.records.wins, self.records.badges)].name.to_string(),
         }
     }
 
@@ -949,6 +1028,16 @@ impl LastStarStandingExperiment {
         let dropping = self.core().fighters[0].mode == Mode::Drop;
         let p = if dropping { ChaseParams { distance: 1150.0, height: 620.0, look_ahead: 300.0, look_height: -80.0, fov: 60.0, turn: 2.0 } } else { ChaseParams { distance: 900.0, height: 380.0, look_ahead: 320.0, ..ChaseParams::default() } };
         let turn = if dropping { 1.0 } else { (m.forward_vel.abs() / 20.0).clamp(0.0, 1.0) };
+        let (heading, p, turn) = if self.duel && !dropping {
+            let core = self.core();
+            let rival = core.alive_ids().find(|&id| id != 0).unwrap_or(0);
+            let target = core.fighters[rival].pos;
+            let me = core.player().pos;
+            let yaw = (target[0] - me[0]).atan2(target[2] - me[2]);
+            let bias = wrap_pi(yaw - heading as f32).clamp(-0.9, 0.9);
+            let distance = 790.0 + (dist2(me, target) as f64 * 0.22).min(400.0);
+            (heading + bias as f64 * 0.62, ChaseParams { distance, height: 445.0, look_ahead: 260.0, ..p }, turn.max(0.35))
+        } else { (heading, p, turn) };
         let feet = host.render_pos();
         let world = host.course_world();
         let pose = self.chase.update(&world, DVec3::new(feet[0], feet[1], feet[2]), heading, dt, &p, turn);
@@ -971,6 +1060,7 @@ impl LastStarStandingExperiment {
         self.feed_t = t;
         let b = host.bridge_lss();
         b.time = t;
+        b.viewer = bp(focus);
         for l in b.feed.iter_mut() {
             l.age += touch_dt;
         }
@@ -990,7 +1080,7 @@ impl LastStarStandingExperiment {
                     let hop = if p.age < 12 { (p.age as f32 / 12.0 * std::f32::consts::PI).sin() * 90.0 } else { 0.0 };
                     *item = RItem { kind: k + 1, pos: bp([p.pos[0], p.pos[1] + hop, p.pos[2]]), yaw: 0.0, scale: 0.7 + 0.3 * fade_in + 0.15 * p.item.rarity.idx() as f32, aux: p.item.rarity.idx() as f32 };
                 }
-                PickKind::Chest { opened } => *item = RItem { kind: if opened { 11 } else { 10 }, pos: bp(p.pos), yaw: (p.pos[0] * 0.013).sin() * 3.0, scale: 1.0, aux: 2.0 },
+                PickKind::Chest { opened } => *item = RItem { kind: if opened { 11 } else { 10 }, pos: bp(p.pos), yaw: (p.pos[0] * 0.013).sin() * 3.0, scale: 1.0, aux: (p.age as f32 + a) * DT },
                 PickKind::Crate { drop_y, opened } => {
                     let h = (drop_y - p.pos[1]).max(0.0);
                     *item = RItem { kind: if opened { 13 } else { 12 }, pos: bp([p.pos[0], p.pos[1] + h, p.pos[2]]), yaw: t * 0.8, scale: 1.0, aux: h };
@@ -1030,6 +1120,42 @@ impl LastStarStandingExperiment {
         let me_p = if self.spectating.is_none() { f3(host.render_pos()) } else { me.pos };
         let b = host.bridge_lss();
         let core = self.core.as_ref().unwrap();
+        b.intro = self.intro;
+        b.duel = self.duel;
+        b.markers = [None; 3];
+        b.target = None;
+        b.banner.clear();
+        b.action.clear();
+        let r = &core.rules;
+        if me.mode == Mode::Drop {
+            if let Some([gold, blue]) = r.landings {
+                b.markers = [Some(gold), Some(blue), None];
+            }
+        } else if me.alive {
+            b.target = core.assisted_aim(me.yaw, self.terrain.as_ref().unwrap()).1;
+            if core.alive == 2 {
+                if let Some(other) = core.fighters.iter().skip(1).find(|f| f.alive) {
+                    b.banner = format!("DUEL   {}   {} HP", other.name, other.hp.ceil() as i32);
+                    b.markers[2] = Some(other.pos);
+                }
+            } else if let Some(p) = r.site {
+                let d = dist2(me.pos, p);
+                if core.tick < r.impact {
+                    b.markers[2] = Some(p);
+                    let secs = (r.impact - core.tick).div_ceil(TPS);
+                    let action = if d > BLAST_RADIUS { "STAY CLEAR" } else if r.map == 0 { "JUMP!" } else { "DODGE!" };
+                    b.banner = format!("{} IN {secs}s   {action}", MAPS[r.map].2);
+                } else {
+                    b.markers[0] = Some(p);
+                    b.banner = format!("GOLD RUSH   {:.0}m   {}s", d / 100.0, (r.impact + PRIZE - core.tick).div_ceil(TPS));
+                }
+            }
+            let cd = r.dodge_ready.saturating_sub(core.tick);
+            b.action = if cd > 0 { format!("DODGE {:.1}s", cd as f32 * DT) } else { "DODGE READY".into() };
+            if r.combo > 1 { b.action.push_str(&format!("   {} HIT COMBO", r.combo)); }
+            if me.star_t > 0 { b.action.push_str("   STAR"); }
+            if me.boost_t > 0 { b.action.push_str("   SPEED"); }
+        }
         b.hud = Hud {
             hp: me.hp,
             shield: me.shield,
@@ -1074,7 +1200,10 @@ impl LastStarStandingExperiment {
             }
         }
         let near = &mut near[..n];
-        near.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap().then(x.1.cmp(&y.1)));
+        near.sort_by(|x, y| {
+            let preferred = |id| b.target == Some(id);
+            preferred(y.1).cmp(&preferred(x.1)).then(x.0.total_cmp(&y.0)).then(x.1.cmp(&y.1))
+        });
         // No tags while gliding in (everybody is a speck overhead).
         let tag_count = if me.mode == Mode::Drop && focus_id == 0 { 0 } else { 6 };
         for (_, id) in near.iter().copied().take(tag_count) {
@@ -1156,7 +1285,10 @@ impl Experiment for LastStarStandingExperiment {
         ExperimentId::LastStar
     }
     fn course(&self) -> Option<&'static str> {
-        Some("bob")
+        Some(MAPS[super::start_setup::lss_map()].0)
+    }
+    fn keeps_course(&self) -> bool {
+        true
     }
     /// An eliminated player stops simulating (he is parked and hidden).
     fn freezes_player(&self) -> bool {
@@ -1164,12 +1296,21 @@ impl Experiment for LastStarStandingExperiment {
     }
 
     fn enter(&mut self, host: &mut Host) {
+        // Large roaming course actors can fill the camera or hit only the human
+        // player. Preserve the course's own gate, platforms and collision.
+        use jumpman_sim::object::ObjectBehaviorKind as Behavior;
+        for obj in &mut host.sim.mario.objects.objects {
+            if obj.active && matches!(obj.behavior, Behavior::ChainChomp | Behavior::ChainPart | Behavior::KingBobomb) {
+                self.sidelined.push(obj.id);
+                obj.active = false;
+            }
+        }
         host.shell.plain_camera = true;
         host.rig.distance = 1100.0;
         host.rig.pitch = 0.5;
         self.meta = init_clips(host);
         let world = host.course_world();
-        self.arena = detect_arena(&world);
+        self.arena = match_arena(&world, super::start_setup::lss_map());
         eprintln!("[lss] arena {:?}", self.arena);
         // Loot and blast rings drape over the course floor.
         host.drape.set_world(world.clone());
@@ -1181,6 +1322,13 @@ impl Experiment for LastStarStandingExperiment {
     }
 
     fn exit(&mut self, host: &mut Host) {
+        self.duel_music(host, false);
+        for obj in &mut host.sim.mario.objects.objects {
+            if self.sidelined.contains(&obj.id) {
+                obj.active = true;
+            }
+        }
+        self.sidelined.clear();
         let b = host.bridge_lss();
         b.active = false;
         b.card = None;
@@ -1202,8 +1350,8 @@ impl Experiment for LastStarStandingExperiment {
             return false;
         }
         if self.intro {
-            if matches!(key, KeyCode::Enter | KeyCode::Space | KeyCode::NumpadEnter) {
-                self.close_intro(host);
+            if matches!(key, KeyCode::Enter | KeyCode::Space | KeyCode::NumpadEnter | KeyCode::KeyC) {
+                self.close_intro(host, key == KeyCode::KeyC);
                 return true;
             }
             return false;
@@ -1211,6 +1359,8 @@ impl Experiment for LastStarStandingExperiment {
         let b = host.bridge_lss();
         // The slot keys also arrive here (scripted presses in screenshot runs).
         match key {
+            KeyCode::KeyQ if b.spectate.is_none() => b.dodge = true,
+            KeyCode::KeyE if b.spectate.is_none() => b.swap = true,
             KeyCode::Digit1 => b.slot_press[0] = true,
             KeyCode::Digit2 => b.slot_press[1] = true,
             KeyCode::Digit3 => b.slot_press[2] = true,
@@ -1237,8 +1387,8 @@ impl Experiment for LastStarStandingExperiment {
             self.intro_t += 1.0 / 30.0;
             // A closes the card once it has been up a moment (or a test run's timer: JUMPMAN_LSS_INTRO=<secs>).
             let auto = std::env::var("JUMPMAN_LSS_INTRO").ok().and_then(|s| s.parse::<f64>().ok());
-            if (controller.button_pressed & A_BUTTON != 0 && self.intro_t > 0.4) || auto.is_some_and(|s| self.intro_t > s) {
-                self.close_intro(host);
+            if (controller.button_pressed & (A_BUTTON | B_BUTTON) != 0 && self.intro_t > 0.4) || auto.is_some_and(|s| self.intro_t > s) {
+                self.close_intro(host, controller.button_pressed & B_BUTTON != 0);
             }
             return StepOverride { controller: Some(ControllerSnapshot::default()), camera_yaw: Some(self.chase.yaw_s16()) };
         }
@@ -1275,15 +1425,31 @@ impl Experiment for LastStarStandingExperiment {
         }
         // Inputs from the UI.
         {
-            let presses = std::mem::take(&mut host.bridge_lss().slot_press);
+            let b = host.bridge_lss();
+            let presses = std::mem::take(&mut b.slot_press);
+            let (dodge, swap, lock) = (std::mem::take(&mut b.dodge), std::mem::take(&mut b.swap), b.lock.take());
             let core = self.core.as_mut().unwrap();
-            if core.fighters[0].alive {
-                let yaw = angle_to_radians(host.sim.mario.face_angle[1]) as f32;
-                for (slot, p) in presses.iter().enumerate() {
-                    if *p {
-                        let (h, _) = core.aim(0, yaw, 0.7, 1600.0);
-                        core.use_item(0, slot, h);
-                    }
+            let terrain = self.terrain.as_ref().unwrap();
+            if core.player().alive && !core.over {
+                let m = &host.sim.mario;
+                let yaw = angle_to_radians(m.face_angle[1]) as f32;
+                let dir = if m.intended_mag > 4.0 { angle_to_radians(m.intended_yaw) as f32 } else { yaw };
+                if let Some(id) = lock {
+                    core.rules.lock = Some((id, core.tick + 3 * TPS));
+                }
+                if swap {
+                    let f = &mut core.fighters[0];
+                    f.slots.swap(0, 1);
+                    f.cd.swap(0, 1);
+                }
+                if presses.contains(&true) {
+                    core.shots_requested = Some((presses, core.assisted_aim(yaw, terrain).0));
+                }
+                if let Some([x,z]) = core.dash_step(dodge, dir, terrain) {
+                    let pos = host.sim.mario.pos;
+                    host.shift_mario([x as f64, 0.0, z as f64]);
+                    if dodge { host.fx("teleport", pos); }
+                    host.particles.burst(pos, crate::fx::particles::BurstOptions { color: 0x67edff, count: 4, speed: 95.0, life: 0.22, size: 15.0, ..default() });
                 }
             }
         }
@@ -1299,7 +1465,12 @@ impl Experiment for LastStarStandingExperiment {
         {
             let terrain = self.terrain.as_ref().unwrap();
             let core = self.core.as_mut().unwrap();
+            let prizes = core.rules.prizes;
             core.tick(terrain, &self.motions);
+            if core.rules.prizes > prizes {
+                host.fx("star_sound", host.sim.mario.pos);
+                host.toast("PRIZE!  STAR + SPEED", 1.8);
+            }
             // The player's Smash specials (projectiles, hitboxes, items) hit the other Marios.
             if host.sim.mario.smash.fighter.is_some() && core.fighters[0].alive {
                 let mut targets = super::smash_targets::LssTargets::new(&mut *core);
@@ -1349,6 +1520,7 @@ impl Experiment for LastStarStandingExperiment {
         }
         let was_dead = self.dead_at.is_some();
         self.handle_events(host);
+        self.duel_music(host, self.core().alive == 2 && self.core().player().alive && !self.core().over);
         if !was_dead && !self.core().fighters[0].alive {
             self.finish_player(host);
         }
@@ -1368,13 +1540,15 @@ impl Experiment for LastStarStandingExperiment {
             if b.retry {
                 b.retry = false;
                 host.cam.pose = None;
+                self.intro = !self.hooks.cheats();
+                self.intro_t = 0.0;
                 self.start_match(host);
                 return;
             }
             if std::mem::take(&mut b.diff_press) {
                 // Cycle the bots' difficulty for the next match (saved).
                 self.records.difficulty = (self.records.difficulty + 1) % 3;
-                save_records(self.records);
+                if !self.hooks.cheats() { save_records(self.records); }
                 let d = self.records.difficulty;
                 if let Some(c) = b.card.as_mut() {
                     c.difficulty = d;
@@ -1383,11 +1557,11 @@ impl Experiment for LastStarStandingExperiment {
             }
             if std::mem::take(&mut b.cap_press) {
                 // Wear the next earned cap (saved).
-                self.records.cap = unlocks::cycle(self.records.cap, self.records.best_place, self.records.wins);
+                self.records.cap = unlocks::cycle(self.records.cap, self.records.best_place, self.records.wins, self.records.badges);
                 if !self.hooks.cheats() {
                     save_records(self.records);
                 }
-                let name = unlocks::CAPS[unlocks::worn(self.records.cap, self.records.best_place, self.records.wins)].name;
+                let name = unlocks::CAPS[unlocks::worn(self.records.cap, self.records.best_place, self.records.wins, self.records.badges)].name;
                 let b = host.bridge_lss();
                 if let Some(c) = b.card.as_mut() {
                     c.cap = name.to_string();
@@ -1452,7 +1626,8 @@ impl Experiment for LastStarStandingExperiment {
 
     fn debug(&self) -> String {
         match &self.core {
-            Some(c) => format!("t={:.0} alive={} phase={} hp={:.0} kills={}", c.secs(), c.alive, c.zv.phase, c.fighters[0].hp, c.fighters[0].kills),
+            Some(c) => format!("t={:.0} alive={} phase={} hp={:.0} kills={} combo={} lock={:?} duel={}", c.secs(), c.alive, c.zv.phase,
+                c.player().hp, c.player().kills, c.rules.combo, c.rules.lock.filter(|(_, end)| *end > c.tick), self.duel),
             None => String::new(),
         }
     }
@@ -1484,31 +1659,36 @@ mod tests {
     #[test]
     fn a_full_field_on_the_real_island_thins_out() {
         use crate::game::world::{CourseRequest, LoadedCourse};
-        let assets = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../assets");
+        let assets = crate::asset_root_path();
         if !assets.join("courses/bob.json").exists() {
             return;
         }
-        let course = LoadedCourse::load(&assets, CourseRequest::new("bob")).expect("bob loads");
-        let world = course.world.clone();
-        let arena = detect_arena(&world);
-        let t = CourseTerrain(world);
-        // Easy is what a new player gets (records start at difficulty 0): it must not slow the match down.
-        for (seed, level) in [(11u64, Difficulty::Easy), (12, Difficulty::Normal)] {
-            let mut cfg = Config::new(seed, DEFAULT_BOTS, arena);
-            cfg.difficulty = level;
-            let mut l = Lss::new(cfg, &t);
-            l.autopilot = true;
-            let m = vec![None; l.fighters.len()];
-            let mut marks = vec![];
-            while !l.over && l.tick < 12 * 60 * TPS {
-                l.tick(&t, &m);
-                if l.tick % (30 * TPS) == 0 {
-                    marks.push(l.alive);
+        for (index, (id, _, _)) in MAPS.into_iter().enumerate() {
+            let course = LoadedCourse::load(&assets, CourseRequest::new(id)).expect("arena loads");
+            let world = course.world.clone();
+            let arena = match_arena(&world, index);
+            let t = CourseTerrain(world);
+            // Easy is what a new player gets (records start at difficulty 0): it must not slow the match down.
+            for (seed, level) in [(11u64, Difficulty::Easy), (12, Difficulty::Normal)] {
+                let mut cfg = Config::new(seed, DEFAULT_BOTS, arena);
+                cfg.difficulty = level;
+                let mut l = Lss::new(cfg, &t);
+                l.configure(index, &t);
+                let [hot, quiet] = l.rules.landings.expect("two drops");
+                assert!(dist2(hot, quiet) > 1500.0);
+                l.autopilot = true;
+                let m = vec![None; l.fighters.len()];
+                let mut marks = vec![];
+                while !l.over && l.tick < 12 * 60 * TPS {
+                    l.tick(&t, &m);
+                    if l.tick % (30 * TPS) == 0 {
+                        marks.push(l.alive);
+                    }
                 }
+                eprintln!("{id} seed {seed} {level:?}: alive every 30 s {marks:?}, over at {:.0}s", l.tick as f32 / TPS as f32);
+                assert!(marks.get(1).copied().unwrap_or(0) <= DEFAULT_BOTS + 1 - 5, "a minute in, at least five are out: {marks:?}");
+                assert!(l.over && l.tick < 340 * TPS, "the match ends in about five minutes: {marks:?}");
             }
-            eprintln!("bob seed {seed} {level:?}: alive every 30 s {marks:?}, over at {:.0}s", l.tick as f32 / TPS as f32);
-            assert!(marks.get(1).copied().unwrap_or(0) <= DEFAULT_BOTS + 1 - 5, "a minute in, at least five are out: {marks:?}");
-            assert!(l.over && l.tick < 340 * TPS, "the match ends in about five minutes: {marks:?}");
         }
     }
 
@@ -1599,15 +1779,24 @@ mod tests {
     }
 
     #[test]
+    fn win_streak_resets_but_caps_and_personal_best_stay() {
+        let mut r = Records::default();
+        assert!(r.finish(1, true, 3, 0).contains(&7));
+        assert_eq!(r.finish(1, true, 1, 1), vec![8, 9]);
+        assert_eq!(r.finish(5, false, 3, 1), Vec::<usize>::new());
+        assert_eq!((r.wins, r.streak, r.longest, r.best_place, r.badges, r.cap), (2, 0, 2, 1, 7, 9));
+    }
+
+    #[test]
     fn records_round_trip_and_difficulty_maps() {
         let dir = std::env::temp_dir().join(format!("lss-records-{}", std::process::id()));
         let path = dir.join("lss.json");
         assert_eq!(read_records(&path), Records::default());
-        write_records(&path, Records { best_place: 4, wins: 2, difficulty: 2, cap: 3 });
-        assert_eq!(read_records(&path), Records { best_place: 4, wins: 2, difficulty: 2, cap: 3 });
+        write_records(&path, Records { best_place: 4, wins: 2, difficulty: 2, cap: 3, streak: 1, longest: 2, badges: 3 });
+        assert_eq!(read_records(&path), Records { best_place: 4, wins: 2, difficulty: 2, cap: 3, streak: 1, longest: 2, badges: 3 });
         // A junk difficulty is clamped.
         std::fs::write(&path, r#"{"best_place":1,"difficulty":9}"#).unwrap();
-        assert_eq!(read_records(&path), Records { best_place: 1, wins: 0, difficulty: 2, cap: 0 });
+        assert_eq!(read_records(&path), Records { best_place: 1, wins: 0, difficulty: 2, cap: 0, ..default() });
         assert_eq!(difficulty_of(0), Difficulty::Easy);
         assert_eq!(difficulty_of(9), Difficulty::Hard);
         let _ = std::fs::remove_dir_all(&dir);

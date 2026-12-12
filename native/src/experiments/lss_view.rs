@@ -1,11 +1,13 @@
 //! Last Star Standing presentation: the render sync (pickups, shots, blasts and the Blight wall
-//! as shared simple meshes), the HUD (health, inventory, alive count, zone timer, minimap,
+//! as shared meshes), the HUD (health, inventory, alive count, zone timer, minimap,
 //! elimination feed, name tags), the spectate bar and the end-of-match card, all on `bevy_ui`.
 //!
 //! The experiment (`lss.rs`) owns the rules and the Mario bodies; it talks to this module only
 //! through the [`LssBridge`] resource (render lists and HUD numbers one way, button presses the
 //! other). Pickups, shots and rings are pooled entities that are only ever moved and hidden;
 //! far-away pickups are culled by the experiment.
+mod loot;
+
 use crate::button_marker::{Button, BorderRadius};
 use super::lss_core::*;
 use super::swarm_core::clock;
@@ -104,6 +106,8 @@ pub struct Card {
     pub secs: f32,
     pub best_place: u32,
     pub wins: u32,
+    pub streak: u32,
+    pub longest: u32,
     pub new_best: bool,
     pub winner: String,
     pub can_spectate: bool,
@@ -134,6 +138,8 @@ pub struct LssBridge {
     pub tags: Vec<Tag>,
     pub names: Vec<String>,
     pub pickups: Vec<RItem>,
+    pub viewer: Vec3,
+    pub preview: Preview,
     pub shots: Vec<RItem>,
     pub rings: Vec<RItem>,
     pub zone: ZoneVis,
@@ -144,6 +150,15 @@ pub struct LssBridge {
     pub time: f32,
     // From the UI, applied by the experiment.
     pub slot_press: [bool; 3],
+    pub intro: bool,
+    pub dodge: bool,
+    pub swap: bool,
+    pub lock: Option<usize>,
+    pub target: Option<usize>,
+    pub duel: bool,
+    pub markers: [Option<[f32; 3]>; 3],
+    pub banner: String,
+    pub action: String,
     pub retry: bool,
     pub spectate_start: bool,
     pub spec_step: i8,
@@ -164,12 +179,23 @@ impl LssBridge {
         fill(&mut self.rings, RING_SLOTS);
         self.names = names;
         self.feed.clear();
+        self.preview = Preview::default();
         self.tags.clear();
         self.card = None;
         self.card_gen = self.card_gen.wrapping_add(1);
         self.card_ready = false;
         self.spectate = None;
         self.slot_press = [false; 3];
+        self.intro = false;
+        self.dodge = false;
+        self.swap = false;
+        self.lock = None;
+        self.target = None;
+        self.duel = false;
+        self.cap_press = false;
+        self.markers = [None; 3];
+        self.banner.clear();
+        self.action.clear();
         self.retry = false;
         self.spectate_start = false;
         self.spec_step = 0;
@@ -185,7 +211,7 @@ impl Plugin for LssViewPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<LssBridge>().init_resource::<Pools>().init_resource::<UiState>().add_systems(
             Update,
-            (sync_render, manage_ui, read_input, update_hud, update_map, update_spec, update_tags, card_input, overlay_display).chain().after(super::run_frame).run_if(|b: Res<LssBridge>| b.active),
+            (sync_render, manage_ui, read_input, arena_controls, touch_actions, update_hud, loot_hud, update_map, update_spec, update_tags, card_input, overlay_display).chain().after(super::run_frame).run_if(|b: Res<LssBridge>| b.active),
         );
         app.add_systems(Update, cleanup.after(super::run_frame).run_if(|b: Res<LssBridge>| !b.active));
         app.add_systems(Update, super::lss_unlocks::dress_player.after(super::run_frame));
@@ -239,8 +265,10 @@ struct Pooled;
 
 struct Shared {
     item_mesh: [Handle<Mesh>; 9],
-    item_mat: [Handle<StandardMaterial>; 9],
+    item_mat: Handle<StandardMaterial>,
+    icons: [Handle<Image>; 9],
     ring: Handle<Mesh>,
+    halo: Handle<Mesh>,
     ring_mat: [Handle<StandardMaterial>; 3],
     chest: (Handle<Mesh>, Handle<StandardMaterial>),
     lid: (Handle<Mesh>, Handle<StandardMaterial>),
@@ -249,7 +277,6 @@ struct Shared {
     beam: (Handle<Mesh>, Handle<StandardMaterial>),
     shot_mesh: [Handle<Mesh>; 3],
     shot_mat: [Handle<StandardMaterial>; 3],
-    fuse: (Handle<Mesh>, Handle<StandardMaterial>),
     blast_mat: [Handle<StandardMaterial>; 3],
     wall: Handle<Mesh>,
     wall_mat: Handle<StandardMaterial>,
@@ -261,9 +288,10 @@ struct Shared {
 #[derive(Clone, Copy, Default)]
 struct PickEnts {
     body: Option<Entity>,
-    ring: Option<Entity>,
+    ring: Option<(Entity, usize)>,
     extra: Option<Entity>,
     kind: u8,
+    glint_at: f32,
 }
 
 #[derive(Resource, Default)]
@@ -274,6 +302,7 @@ struct Pools {
     shot_free: [Vec<Entity>; 4],
     ring: Vec<Option<(Entity, Handle<StandardMaterial>)>>,
     wall: Option<[Entity; 3]>,
+    markers: [Option<[Entity; 2]>; 3],
 }
 
 fn unlit(materials: &mut Assets<StandardMaterial>, c: Color) -> Handle<StandardMaterial> {
@@ -312,47 +341,49 @@ fn tube(color: [f32; 3], bottom: f32, top: f32) -> Mesh {
         .with_inserted_indices(Indices::U32(idx))
 }
 
-/// Half heights of the item meshes (index = item kind), at scale 1.
-const ITEM_HALF: [f32; 9] = [34.0, 38.0, 35.0, 46.0, 30.0, 13.0, 20.0, 36.0, 36.0];
-
-/// How high an item's centre floats over the ground: 60 (plus its bob), and more for a big one (an epic star burst is a ball
-/// of 60), so its lowest point stays 10 over the grass.
-pub fn item_lift(kind: usize, scale: f32, bob: f32) -> f32 {
-    (60.0 + bob).max(ITEM_HALF[kind.min(8)] * scale + 10.0)
+/// The models fit inside a 104-unit cube. Keep a gap even at the low point of a bob.
+pub fn item_lift(_kind: usize, scale: f32, bob: f32) -> f32 {
+    52.0 * scale + 27.0 + bob
 }
 
-fn build_shared(meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>) -> Shared {
-    let sphere = |meshes: &mut Assets<Mesh>, r: f32| meshes.add(Sphere::new(r * SCALE).mesh().ico(1).unwrap());
-    let item_mesh = [
-        meshes.add(Sphere::new(34.0 * SCALE).mesh().ico(1).unwrap()),
-        sphere(meshes, 38.0),
-        meshes.add(Cone { radius: 34.0 * SCALE, height: 70.0 * SCALE }),
-        meshes.add(Sphere::new(46.0 * SCALE).mesh().ico(0).unwrap()),
-        meshes.add(Cuboid::new(60.0 * SCALE, 60.0 * SCALE, 60.0 * SCALE)),
-        meshes.add(Cylinder::new(38.0 * SCALE, 26.0 * SCALE)),
-        meshes.add(Cuboid::new(70.0 * SCALE, 40.0 * SCALE, 40.0 * SCALE)),
-        sphere(meshes, 36.0),
-        sphere(meshes, 36.0),
-    ];
-    let item_mat = ALL_KINDS.map(|k| unlit(materials, kind_color(k)));
-    let ring_mat = [0u8, 1, 2].map(|r| materials.add(StandardMaterial { base_color: rarity_color(r).with_alpha(0.7), unlit: true, alpha_mode: AlphaMode::Blend, cull_mode: None, ..default() }));
+/// A fixed rear hinge, with a quick lift and a soft settle. Time comes from
+/// the core's opening tick, so pausing or re-entering draw range cannot replay it.
+fn lid_angle(age: f32) -> f32 {
+    let x = (age / 0.42).clamp(0.0, 1.0) - 1.0;
+    -1.92 * (1.0 + 2.5 * x.powi(3) + 1.5 * x.powi(2))
+}
+
+fn build_shared(meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>, images: &mut Assets<Image>) -> Shared {
+    let models = ALL_KINDS.map(loot::pickup);
+    let icons = std::array::from_fn(|i| images.add(models[i].icon()));
+    let item_mesh = models.map(|m| meshes.add(m.mesh()));
+    let item_mat = unlit(materials, Color::WHITE);
+    let halo = images.add(crate::fx::juice::ring_texture());
+    let ring_mat = [0u8, 1, 2].map(|r| materials.add(StandardMaterial {
+        base_color: rarity_color(r).with_alpha(if r == 0 { 0.6 } else { 0.94 }),
+        base_color_texture: Some(halo.clone()), unlit: true, alpha_mode: AlphaMode::Blend,
+        cull_mode: None, double_sided: true, ..default()
+    }));
+    let chest = (meshes.add(loot::chest(false).mesh()), item_mat.clone());
+    let lid = (meshes.add(loot::chest(true).mesh()), item_mat.clone());
+    let crate_body = (meshes.add(loot::cargo().mesh()), item_mat.clone());
+    let shot_mesh = [item_mesh[0].clone(), item_mesh[1].clone(), meshes.add(Sphere::new(26.0 * SCALE).mesh().ico(1).unwrap())];
+    let shot_mat = [item_mat.clone(), item_mat.clone(), unlit(materials, hex(0xff9a2a))];
     Shared {
         item_mesh,
         item_mat,
+        icons,
         ring: meshes.add(Annulus::new(0.78, 1.0)),
+        halo: meshes.add(bevy::prelude::Circle::new(1.0)),
         ring_mat,
-        chest: (meshes.add(Cuboid::new(110.0 * SCALE, 62.0 * SCALE, 72.0 * SCALE)), materials.add(StandardMaterial { base_color: hex(0x8a4b17), perceptual_roughness: 0.9, ..default() })),
-        lid: (meshes.add(Cuboid::new(116.0 * SCALE, 24.0 * SCALE, 78.0 * SCALE)), materials.add(StandardMaterial { base_color: hex(0xffc83a), perceptual_roughness: 0.5, ..default() })),
-        crate_body: (meshes.add(Cuboid::new(120.0 * SCALE, 120.0 * SCALE, 120.0 * SCALE)), materials.add(StandardMaterial { base_color: hex(0xff6a2a), perceptual_roughness: 0.6, ..default() })),
+        chest, lid, crate_body,
         chute: (meshes.add(Cone { radius: 220.0 * SCALE, height: 90.0 * SCALE }), translucent(materials, Color::srgba(1.0, 0.95, 0.5, 0.8))),
-        beam: (meshes.add(Cylinder::new(16.0 * SCALE, 600.0 * SCALE)), translucent(materials, Color::srgba(0.85, 0.5, 1.0, 0.35))),
-        shot_mesh: [sphere(meshes, 44.0), sphere(meshes, 50.0), sphere(meshes, 26.0)],
-        shot_mat: [unlit(materials, hex(0x32d04f)), unlit(materials, hex(0x15151c)), unlit(materials, hex(0xff9a2a))],
-        fuse: (sphere(meshes, 18.0), unlit(materials, hex(0xffd23a))),
+        beam: (meshes.add(Cylinder::new(9.0 * SCALE, 405.0 * SCALE)), translucent(materials, Color::srgba(0.85, 0.5, 1.0, 0.23))),
+        shot_mesh, shot_mat,
         blast_mat: [translucent(materials, Color::srgba(1.0, 0.55, 0.15, 0.7)), translucent(materials, Color::srgba(1.0, 0.85, 0.4, 0.7)), translucent(materials, Color::srgba(1.0, 0.95, 0.3, 0.7))],
         wall: meshes.add(tube([0.55, 0.12, 0.85], 0.7, 0.05)),
         wall_mat: translucent(materials, Color::WHITE),
-        next_wall: meshes.add(tube([1.0, 1.0, 1.0], 0.55, 0.0)),
+        next_wall: meshes.add(tube([1.0, 0.85, 0.34], 0.30, 0.0)),
         next_mat: translucent(materials, Color::WHITE),
         beam_tall: (meshes.add(Cylinder::new(30.0 * SCALE, 1.0)), translucent(materials, Color::srgba(1.0, 0.92, 0.45, 0.28))),
     }
@@ -377,6 +408,9 @@ fn sync_render(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+    mut fx: ResMut<crate::fx::pickup_fx::PickupFx>,
+    cam: Query<&GlobalTransform, With<MainCamera>>,
     bridge: Res<LssBridge>,
     mut pools: ResMut<Pools>,
     mut q: Query<(&mut Transform, &mut Visibility), With<Pooled>>,
@@ -385,7 +419,7 @@ fn sync_render(
         minimal.0 = true;
     }
     if pools.shared.is_none() {
-        pools.shared = Some(build_shared(&mut meshes, &mut materials));
+        pools.shared = Some(build_shared(&mut meshes, &mut materials, &mut images));
         pools.pick = vec![PickEnts::default(); PICKUP_SLOTS];
         pools.shot = vec![None; SHOT_SLOTS];
         pools.ring = (0..RING_SLOTS).map(|_| None).collect();
@@ -393,6 +427,7 @@ fn sync_render(
     let pools = &mut *pools;
     let shared = pools.shared.as_ref().unwrap();
     let t = bridge.time;
+    let eye = cam.single().map_or(bridge.viewer, GlobalTransform::translation);
     let hidden = |commands: &mut Commands, mesh: &Handle<Mesh>, mat: &Handle<StandardMaterial>| commands.spawn((XpEntity, Pooled, Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), Transform::default(), Visibility::Hidden)).id();
     // Loot rings and blast rings drape over the floor (heights as before: loot 4 units up, blasts 12).
     let ring_at = |commands: &mut Commands, mesh: &Handle<Mesh>, mat: &Handle<StandardMaterial>, lift: f32| commands.spawn((XpEntity, Pooled, Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), Transform::default(), Visibility::Hidden, Drape::new(lift * SCALE))).id();
@@ -404,83 +439,98 @@ fn sync_render(
         let base = z.base_y - 400.0;
         let (cr, nr) = (z.cur[2] * SCALE, z.next[2] * SCALE);
         place(&mut q, walls[0], true, Vec3::new(z.cur[0], base, z.cur[1]) * SCALE, Quat::IDENTITY, Vec3::new(cr, 9000.0 * SCALE, cr));
-        place(&mut q, walls[1], z.show_next, Vec3::new(z.next[0], base, z.next[1]) * SCALE, Quat::IDENTITY, Vec3::new(nr, 1400.0 * SCALE, nr));
+        place(&mut q, walls[1], z.show_next, Vec3::new(z.next[0], base, z.next[1]) * SCALE, Quat::IDENTITY, Vec3::new(nr, 960.0 * SCALE, nr));
         // The beam is a unit-height cylinder centred on its origin.
         place(&mut q, walls[2], z.show_next, Vec3::new(z.next[0], z.base_y + 3000.0, z.next[1]) * SCALE, Quat::IDENTITY, Vec3::new(1.0, 6000.0 * SCALE, 1.0));
     }
     // Pickups.
     let ring_rot = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+    for (i, point) in bridge.markers.iter().enumerate() {
+        let point = point.filter(|_| !bridge.duel);
+        if point.is_none() && pools.markers[i].is_none() { continue; }
+        let [beam, ring] = *pools.markers[i].get_or_insert_with(|| {
+            let mat = translucent(&mut materials, hex(MARKER_COLORS[i]).with_alpha(0.72));
+            [hidden(&mut commands, &shared.beam_tall.0, &mat), ring_at(&mut commands, &shared.ring, &mat, 18.0)]
+        });
+        let p = Vec3::from_array(point.unwrap_or_default()) * SCALE;
+        let h = if bridge.hud.dropping { 1500.0 } else { 720.0 };
+        let r = if i == 2 { BLAST_RADIUS } else { 155.0 + 18.0 * (t * 5.0).sin() };
+        place(&mut q, beam, point.is_some(), p + Vec3::Y * h * SCALE * 0.5, Quat::IDENTITY, Vec3::new(1.5, h * SCALE, 1.5));
+        place(&mut q, ring, point.is_some(), p + Vec3::Y * 18.0 * SCALE, ring_rot, Vec3::splat(r * SCALE));
+    }
     for (i, item) in bridge.pickups.iter().enumerate() {
         let slot = &mut pools.pick[i];
         if item.kind == 0 {
-            for e in [slot.body, slot.ring, slot.extra].into_iter().flatten() {
+            for e in [slot.body, slot.ring.map(|r| r.0), slot.extra].into_iter().flatten() {
                 place(&mut q, e, false, Vec3::ZERO, Quat::IDENTITY, Vec3::ONE);
             }
             continue;
         }
-        let rarity = item.aux as usize % 3;
-        let spin = Quat::from_rotation_y(t * 2.0 + i as f32);
+        // A pickup slot can be reused for another item after a chest disappears.
+        // Release the old lid or chute and rebind the rarity ring on that transition.
+        let family = match item.kind { 11 => 10, 13 => 12, k => k };
+        if slot.kind != family {
+            for e in [slot.body, slot.extra].into_iter().flatten() { commands.entity(e).despawn(); }
+            slot.body = None;
+            slot.extra = None;
+            slot.kind = family;
+            slot.glint_at = t + (i % 13) as f32 * 0.047;
+        }
+        let phase = i as f32 * 2.4;
+        let pulse = (t * 3.0 + phase).sin();
+        let rarity = if family <= 9 { item.aux as usize % 3 } else { 2 };
+        let (id, tier) = slot.ring.get_or_insert_with(|| (ring_at(&mut commands, &shared.halo, &shared.ring_mat[rarity], 4.0), rarity));
+        let ring = *id;
+        if *tier != rarity {
+            commands.entity(ring).insert(MeshMaterial3d(shared.ring_mat[rarity].clone()));
+            *tier = rarity;
+        }
+        let near = item.pos.distance_squared(bridge.viewer) < (1450.0 * SCALE).powi(2);
+        if near && !bridge.intro && !matches!(item.kind, 11 | 13) && t >= slot.glint_at {
+            let a = phase + t * 2.7;
+            let height = if family <= 9 { item_lift(0, item.scale, pulse * 9.0) } else { 98.0 };
+            let off = Vec3::new(a.cos() * 48.0, height + a.sin() * 30.0, a.sin() * 48.0);
+            let color = [ [1.0, 0.97, 0.78], [0.44, 0.83, 1.0], [1.0, 0.62, 1.0] ][rarity];
+            fx.glint(item.pos + off * SCALE, color, 29.0 + 7.0 * rarity as f32);
+            slot.glint_at = t + [1.55, 0.88, 0.54][rarity];
+        }
         match item.kind {
             1..=9 => {
                 let k = (item.kind - 1) as usize;
-                if slot.body.is_none() || slot.kind != item.kind {
-                    if let Some(e) = slot.body.take() {
-                        commands.entity(e).despawn();
-                    }
-                    slot.body = Some(hidden(&mut commands, &shared.item_mesh[k], &shared.item_mat[k]));
-                    slot.kind = item.kind;
-                }
-                let bob = (t * 2.5 + i as f32).sin() * 8.0;
-                place(&mut q, slot.body.unwrap(), true, item.pos + Vec3::Y * item_lift(k, item.scale, bob) * SCALE, spin, Vec3::splat(item.scale));
-                let ring = *slot.ring.get_or_insert_with(|| ring_at(&mut commands, &shared.ring, &shared.ring_mat[0], 4.0));
-                commands.entity(ring).insert(MeshMaterial3d(shared.ring_mat[rarity].clone()));
-                place(&mut q, ring, true, item.pos + Vec3::Y * 4.0 * SCALE, ring_rot, Vec3::splat(70.0 * SCALE));
+                let body = *slot.body.get_or_insert_with(|| hidden(&mut commands, &shared.item_mesh[k], &shared.item_mat));
+                // Rock about the view direction. A full spin hides the profile of a heart or flower.
+                let to_eye = eye - item.pos;
+                let spin = Quat::from_rotation_y(to_eye.x.atan2(to_eye.z) + 0.50 * (t * 1.7 + phase).sin());
+                let lift = item_lift(k, item.scale, pulse * 9.0);
+                place(&mut q, body, true, item.pos + Vec3::Y * lift * SCALE, spin, Vec3::splat(item.scale));
+                // Keep the footprint stable so terrain projection can reuse its mesh.
+                let radius = 64.0 + 5.0 * rarity as f32;
+                place(&mut q, ring, true, item.pos + Vec3::Y * 4.0 * SCALE, ring_rot, Vec3::splat(radius * SCALE));
                 if rarity == 2 {
                     let beam = *slot.extra.get_or_insert_with(|| hidden(&mut commands, &shared.beam.0, &shared.beam.1));
-                    place(&mut q, beam, true, item.pos + Vec3::Y * 300.0 * SCALE, Quat::IDENTITY, Vec3::ONE);
+                    place(&mut q, beam, true, item.pos + Vec3::Y * 204.0 * SCALE, Quat::IDENTITY, Vec3::new(1.0 + pulse * 0.22, 1.0, 1.0 + pulse * 0.22));
                 } else if let Some(e) = slot.extra {
                     place(&mut q, e, false, Vec3::ZERO, Quat::IDENTITY, Vec3::ONE);
                 }
             }
             10 | 11 => {
-                // Chest: closed or open (lid tipped back).
-                if slot.body.is_none() || slot.kind != 10 {
-                    if let Some(e) = slot.body.take() {
-                        commands.entity(e).despawn();
-                    }
-                    if let Some(e) = slot.extra.take() {
-                        commands.entity(e).despawn();
-                    }
-                    slot.body = Some(hidden(&mut commands, &shared.chest.0, &shared.chest.1));
-                    slot.extra = Some(hidden(&mut commands, &shared.lid.0, &shared.lid.1));
-                    slot.kind = 10;
-                }
+                let body = *slot.body.get_or_insert_with(|| hidden(&mut commands, &shared.chest.0, &shared.chest.1));
+                let lid = *slot.extra.get_or_insert_with(|| hidden(&mut commands, &shared.lid.0, &shared.lid.1));
                 let yaw = Quat::from_rotation_y(item.yaw);
-                place(&mut q, slot.body.unwrap(), true, item.pos + Vec3::Y * 31.0 * SCALE, yaw, Vec3::ONE);
+                place(&mut q, body, true, item.pos + Vec3::Y * 31.0 * SCALE, yaw, Vec3::ONE);
                 let open = item.kind == 11;
-                let lid_pos = if open { Vec3::new(0.0, 58.0, -44.0) } else { Vec3::new(0.0, 74.0, 0.0) };
-                let lid_rot = if open { Quat::from_rotation_x(-1.9) } else { Quat::IDENTITY };
-                place(&mut q, slot.extra.unwrap(), true, item.pos + yaw * (lid_pos * SCALE), yaw * lid_rot, Vec3::ONE);
-                let ring = *slot.ring.get_or_insert_with(|| ring_at(&mut commands, &shared.ring, &shared.ring_mat[2], 4.0));
+                let hinge = item.pos + yaw * (Vec3::new(0.0, 62.0, -42.0) * SCALE);
+                let tilt = if open { lid_angle(item.aux) } else { 0.0 };
+                place(&mut q, lid, true, hinge, yaw * Quat::from_rotation_x(tilt), Vec3::ONE);
                 place(&mut q, ring, !open, item.pos + Vec3::Y * 4.0 * SCALE, ring_rot, Vec3::splat(110.0 * SCALE));
             }
             _ => {
                 // Airdrop crate (+ parachute while falling, aux = height above its landing spot).
-                if slot.body.is_none() || slot.kind != 12 {
-                    if let Some(e) = slot.body.take() {
-                        commands.entity(e).despawn();
-                    }
-                    if let Some(e) = slot.extra.take() {
-                        commands.entity(e).despawn();
-                    }
-                    slot.body = Some(hidden(&mut commands, &shared.crate_body.0, &shared.crate_body.1));
-                    slot.extra = Some(hidden(&mut commands, &shared.chute.0, &shared.chute.1));
-                    slot.kind = 12;
-                }
+                let body = *slot.body.get_or_insert_with(|| hidden(&mut commands, &shared.crate_body.0, &shared.crate_body.1));
+                let chute = *slot.extra.get_or_insert_with(|| hidden(&mut commands, &shared.chute.0, &shared.chute.1));
                 let falling = item.aux > 40.0;
-                place(&mut q, slot.body.unwrap(), true, item.pos + Vec3::Y * 62.0 * SCALE, Quat::from_rotation_y(item.yaw), Vec3::splat(if item.kind == 13 { 0.8 } else { 1.0 }));
-                place(&mut q, slot.extra.unwrap(), falling, item.pos + Vec3::Y * 230.0 * SCALE, Quat::from_rotation_x(std::f32::consts::PI), Vec3::ONE);
-                let ring = *slot.ring.get_or_insert_with(|| ring_at(&mut commands, &shared.ring, &shared.ring_mat[2], 4.0));
+                place(&mut q, body, true, item.pos + Vec3::Y * 62.0 * SCALE, Quat::from_rotation_y(item.yaw), Vec3::splat(if item.kind == 13 { 0.8 } else { 1.0 }));
+                place(&mut q, chute, falling, item.pos + Vec3::Y * 230.0 * SCALE, Quat::from_rotation_x(std::f32::consts::PI), Vec3::ONE);
                 place(&mut q, ring, !falling && item.kind == 12, item.pos + Vec3::Y * 4.0 * SCALE, ring_rot, Vec3::splat(120.0 * SCALE));
             }
         }
@@ -506,7 +556,7 @@ fn sync_render(
                 e
             }
         };
-        let squash = if item.kind == 1 { Vec3::new(1.0, 0.65, 1.0) } else { Vec3::ONE };
+        let squash = Vec3::splat(if item.kind == 1 { 0.82 } else { 1.0 });
         place(&mut q, e, true, item.pos, Quat::from_rotation_y(item.yaw), squash * item.scale);
     }
     // Blasts and shockwaves.
@@ -536,6 +586,8 @@ fn sync_render(
 fn cleanup(mut pools: ResMut<Pools>, mut ui: ResMut<UiState>, mut minimal: ResMut<crate::hud::HudMinimal>, mut mode: ResMut<ModeButtons>) {
     // Only undo what this mode did (another experiment may own the flags now).
     if pools.shared.is_some() {
+        mode.fill = [0.0; 3];
+        mode.icons = default();
         if mode.active {
             mode.active = false;
         }
@@ -586,6 +638,14 @@ struct SlotCell(usize);
 #[derive(Component)]
 struct SlotLabel(usize);
 #[derive(Component)]
+struct SlotPicture(usize);
+#[derive(Component)]
+struct LootPanel;
+#[derive(Component)]
+struct LootPicture;
+#[derive(Component)]
+struct LootLine(bool);
+#[derive(Component)]
 struct SpecBar;
 #[derive(Component)]
 struct SpecName;
@@ -617,6 +677,14 @@ enum CardButton {
     Difficulty,
     Cap,
 }
+
+const MARKER_COLORS: [u32; 3] = [0xffcd30, 0x39ceff, 0xff382c];
+#[derive(Component)]
+struct Marker(usize);
+#[derive(Component)]
+struct Swap;
+#[derive(Component)]
+struct ArenaLine;
 
 const MAP: f32 = 92.0;
 
@@ -702,6 +770,7 @@ fn spawn_hud(commands: &mut Commands, a: &UiAssets, area: &SafeArea) -> Entity {
                 r.spawn((KillText, text(a, "0 KOs", 13.0, GOLD_HI)));
             });
             c.spawn((ZoneText, text(a, "", 13.0, CREAM), TextLayout::justify(Justify::Center)));
+            c.spawn((ArenaLine, text(a, "", 14.0, GOLD_HI), TextLayout::justify(Justify::Center)));
             c.spawn((StatusText, Text::new(""), font(&a.display, 22.0), TextColor(RED_HI), TextShadow { offset: Vec2::new(0.0, 3.0), color: NAVY }));
             crate::hints::note("Hold A to dive fast. Land near loot. Tap B in the air to dive, Z to ground-pound.");
             c.spawn((HintText, text(a, "Hold A to dive fast. Land near loot. Tap B in the air to dive, Z to ground-pound.", 12.0, CREAM), Node { margin: UiRect::top(Val::Px(6.0)), max_width: Val::Px(360.0), ..default() }, TextLayout::justify(Justify::Center)));
@@ -712,6 +781,9 @@ fn spawn_hud(commands: &mut Commands, a: &UiAssets, area: &SafeArea) -> Entity {
             c.spawn((Node { width: Val::Px(MAP), height: Val::Px(MAP), border: UiRect::all(Val::Px(2.0)), ..default() }, BackgroundColor(Color::srgba(0.30, 0.08, 0.42, 0.78)), BorderColor::from(Color::srgba(1.0, 1.0, 1.0, 0.6)), BorderRadius::MAX)).with_children(|m| {
                 m.spawn((MapCur, Node { position_type: PositionType::Absolute, border: UiRect::all(Val::Px(1.5)), ..default() }, BackgroundColor(Color::srgba(0.45, 0.85, 0.55, 0.55)), BorderColor::from(Color::WHITE), BorderRadius::MAX));
                 m.spawn((MapNext, Node { position_type: PositionType::Absolute, border: UiRect::all(Val::Px(2.0)), ..default() }, BorderColor::all(GOLD), BorderRadius::MAX));
+                for (i, color) in MARKER_COLORS.iter().enumerate() {
+                    m.spawn((Marker(i), dot(11.0, hex(*color))));
+                }
                 m.spawn((MapMe, dot(8.0, Color::srgb(1.0, 0.25, 0.2))));
                 m.spawn((MapPtr, dot(7.0, GOLD)));
             });
@@ -726,13 +798,30 @@ fn spawn_hud(commands: &mut Commands, a: &UiAssets, area: &SafeArea) -> Entity {
                 });
             });
         }
+        p.spawn((Swap, Button, Node { position_type: PositionType::Absolute, left: Val::Percent(50.0), margin: UiRect::left(Val::Px(-53.0)),
+            width: Val::Px(106.0), height: Val::Px(44.0), bottom: Val::Px(MARGIN_Y.max(area.bottom)), align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center, ..default() }, BackgroundColor(NAVY.with_alpha(0.8)), BorderRadius::all(Val::Px(15.0))))
+            .with_children(|r| { r.spawn(text(a, "SWAP  1 / 2", 13.0, GOLD_HI)); });
         // Hotbar (desktop; phones use the touch buttons).
         p.spawn((Hotbar, Node { position_type: PositionType::Absolute, left: Val::Percent(50.0), margin: UiRect::left(Val::Px(-96.0)), bottom: Val::Px(MARGIN_Y.max(area.bottom)), column_gap: Val::Px(6.0), ..default() })).with_children(|h| {
             for i in 0..3 {
                 h.spawn((Button, SlotCell(i), Node { width: Val::Px(60.0), height: Val::Px(60.0), border: UiRect::all(Val::Px(3.0)), flex_direction: FlexDirection::Column, justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() }, BackgroundColor(Color::srgba(0.04, 0.08, 0.25, 0.8)), BorderColor::all(NAVY), BorderRadius::all(Val::Px(12.0)))).with_children(|c| {
+                    c.spawn((SlotPicture(i), ImageNode::default(), Node { width: Val::Px(37.0), height: Val::Px(37.0), ..default() }));
                     c.spawn((SlotLabel(i), Text::new(""), font(&a.body, 11.0), TextColor(Color::WHITE), TextLayout::justify(Justify::Center)));
                 });
             }
+        });
+        // Reserve the lane above the hotbar for one brief, stable item explanation.
+        p.spawn((LootPanel, Node { display: Display::None, position_type: PositionType::Absolute,
+            bottom: Val::Px(MARGIN_Y.max(area.bottom) + 68.0), left: Val::Percent(50.0), margin: UiRect::left(Val::Px(-135.0)),
+            width: Val::Px(270.0), min_height: Val::Px(50.0), padding: UiRect::axes(Val::Px(9.0), Val::Px(4.0)),
+            column_gap: Val::Px(9.0), align_items: AlignItems::Center, border: UiRect::all(Val::Px(2.0)), ..default()
+        }, BackgroundColor(NAVY.with_alpha(0.94)), BorderColor::all(GOLD), BorderRadius::all(Val::Px(14.0)))).with_children(|r| {
+            r.spawn((LootPicture, ImageNode::default(), Node { width: Val::Px(38.0), height: Val::Px(38.0), flex_shrink: 0.0, ..default() }));
+            r.spawn(Node { flex_direction: FlexDirection::Column, flex_shrink: 1.0, ..default() }).with_children(|c| {
+                c.spawn((LootLine(true), text(a, "", 13.0, GOLD_HI)));
+                c.spawn((LootLine(false), text(a, "", 12.0, Color::WHITE)));
+            });
         });
         // Spectate bar.
         p.spawn((SpecBar, Node { position_type: PositionType::Absolute, display: Display::None, left: Val::Percent(50.0), margin: UiRect::left(Val::Px(-170.0)), bottom: Val::Px(MARGIN_Y.max(area.bottom)), width: Val::Px(340.0), column_gap: Val::Px(8.0), align_items: AlignItems::Center, justify_content: JustifyContent::Center, ..default() })).with_children(|b| {
@@ -781,11 +870,11 @@ fn spawn_card(commands: &mut Commands, a: &UiAssets, area: &SafeArea, c: &Card, 
             row("Knockouts", c.kills.to_string(), Color::WHITE);
             row("Survived", clock(c.secs), Color::WHITE);
             row(if c.new_best { "Best placement (new!)" } else { "Best placement" }, if c.best_place == 0 { "-".to_string() } else { format!("#{}", c.best_place) }, if c.new_best { GOLD } else { GOLD_HI });
-            if c.wins > 0 {
-                row("Wins", c.wins.to_string(), GOLD_HI);
-            }
-            for u in &c.unlocks {
-                k.spawn((Text::new(clean(format!("UNLOCKED: {u}"))), font(&a.display, 16.0), TextColor(GOLD), TextShadow { offset: Vec2::new(0.0, 2.0), color: NAVY }));
+            row("Wins / streak / best", format!("{} / {} / {}", c.wins, c.streak, c.longest), GOLD_HI);
+            if !c.unlocks.is_empty() {
+                let label = c.unlocks.join(" + ");
+                let summary = if label.len() > 34 { format!("{} CAPS INCLUDING {}", c.unlocks.len(), c.cap) } else { label };
+                k.spawn((Text::new(clean(format!("UNLOCKED  {summary}"))), font(&a.display, 15.0), TextColor(GOLD), TextShadow { offset: Vec2::new(0.0, 2.0), color: NAVY }));
             }
             if !c.next_unlock.is_empty() && !compact {
                 k.spawn(text(a, &format!("NEXT: {}", c.next_unlock), 12.0, CREAM));
@@ -849,6 +938,7 @@ fn set_display(n: &mut Node, show: bool) {
 fn zone_line(h: &Hud) -> (String, Color) {
     let t = clock(h.zone_secs);
     match h.stage {
+        0 if !h.dropping => (format!("Blight begins in {t}"), CREAM),
         0 => (format!("DROP IN! Glide to your landing spot  {}", t), CREAM),
         1 => (format!("Phase {} - the Blight moves in {}", h.phase, t), if h.zone_secs < 12.0 { GOLD_HI } else { CREAM }),
         2 => (format!("Phase {} - the Blight is closing  {}", h.phase, t), hex(0xff9be8)),
@@ -945,7 +1035,7 @@ fn update_hud(
     }
     let touch_ui = touch.visible;
     for mut n in nodes.p3().iter_mut() {
-        set_display(&mut n, !touch_ui && !dead);
+        set_display(&mut n, !touch_ui && !dead && !bridge.intro && bridge.card.is_none());
     }
     for mut n in nodes.p4().iter_mut() {
         set_display(&mut n, spectating);
@@ -958,25 +1048,16 @@ fn update_hud(
             bg.0 = col;
         }
     }
-    // Slots: hotbar cells and touch buttons share one description.
+    // Ammo is paired with the same silhouette the player just picked up.
     let labels: [String; 3] = std::array::from_fn(|i| {
         let s = bridge.slots[i];
-        match kind_of(s.kind) {
-            None => if i == 2 { "ITEM".to_string() } else { "-".to_string() },
-            Some(k) => {
-                if i == 2 || s.ammo > 1 {
-                    format!("{}\nx{}", k.short(), s.ammo)
-                } else {
-                    k.short().to_string()
-                }
-            }
-        }
+        if s.kind == 0 { String::new() } else { format!("x{}", s.ammo) }
     });
     let tint: [Color; 3] = std::array::from_fn(|i| {
         let s = bridge.slots[i];
         match kind_of(s.kind) {
             None => Color::srgba(0.09, 0.14, 0.23, 0.6),
-            Some(k) => kind_color(k).mix(&Color::srgb(0.05, 0.1, 0.25), 0.45).with_alpha(0.92),
+            Some(k) => kind_color(k).mix(&Color::srgb(0.05, 0.1, 0.25), 0.74).with_alpha(0.92),
         }
     });
     for (cell, mut border, mut bg) in nodes.p6().iter_mut() {
@@ -993,9 +1074,9 @@ fn update_hud(
     }
     for (l, mut t) in texts.p7().iter_mut() {
         let key = ["[1]", "[2]", "[3]"][l.0];
-        set_text(&mut t, format!("{}\n{}", labels[l.0], key));
+        set_text(&mut t, format!("{key}  {}", labels[l.0]));
     }
-    let want_touch = bridge.active && touch_ui && !dead;
+    let want_touch = bridge.active && touch_ui && !dead && !bridge.intro && bridge.card.is_none();
     if mode.active != want_touch {
         mode.active = want_touch;
     }
@@ -1005,7 +1086,8 @@ fn update_hud(
                 mode.labels[i] = labels[i].clone();
             }
             let s = bridge.slots[i];
-            let c = if s.kind == 0 { Color::srgba(0.09, 0.14, 0.23, 0.6) } else { tint[i] };
+            mode.fill[i] = s.cooldown.clamp(0.0, 1.0);
+            let c = if s.kind == 0 { Color::srgba(0.09, 0.14, 0.23, 0.6) } else { NAVY.mix(&rarity_color(s.rarity), 0.21).with_alpha(0.95) };
             if mode.tint[i] != Some(c) {
                 mode.tint[i] = Some(c);
             }
@@ -1013,9 +1095,109 @@ fn update_hud(
     }
 }
 
+/// Suppress repeated hints when standing over a full inventory. A collected item
+/// lingers just long enough to read, even when the player runs straight through it.
+#[derive(Default)]
+pub struct Preview {
+    last: Option<(usize, Kind, Rarity)>,
+    until: f32,
+    seen: f32,
+}
+
+impl Preview {
+    fn track(&mut self, candidate: Option<(usize, Kind, Rarity)>, now: f32) -> Option<(Kind, Rarity)> {
+        if let Some(next) = candidate {
+            if self.last != candidate && (self.last.is_none() || now + 1.55 >= self.until) {
+                self.last = Some(next);
+                self.until = now + 2.4;
+            }
+            self.seen = now;
+        } else if now - self.seen > 1.05 {
+            self.last = None;
+        }
+        self.last.filter(|_| now < self.until).map(|(_, k, r)| (k, r))
+    }
+}
+
+fn effect(k: Kind, r: Rarity) -> String {
+    match k {
+        Kind::Heart => format!("Restore {} HP", k.potency(r)),
+        Kind::Cap => format!("Block {} damage for 15s", k.potency(r)),
+        Kind::Boots => format!("Run faster for {}s", k.potency(r)),
+        Kind::Flower => "Fire a stream of fireballs".into(),
+        Kind::Bomb => "Lob a timed explosive".into(),
+        Kind::Shell => "Bounce a shell off walls".into(),
+        Kind::Quake => "Power up your next ground pound".into(),
+        Kind::StarBurst => "Blast nearby rivals and gain immunity".into(),
+        Kind::OneUp => k.hint().into(),
+    }
+}
+
+fn loot_hud(
+    mut bridge: ResMut<LssBridge>, pools: Res<Pools>, mut mode: ResMut<ModeButtons>,
+    area: Res<SafeArea>,
+    cam: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
+    mut slots: Query<(&SlotPicture, &mut ImageNode, &mut Node), Without<LootPanel>>,
+    mut panel: Query<(&mut Node, &mut BorderColor), With<LootPanel>>,
+    mut portrait: Query<&mut ImageNode, (With<LootPicture>, Without<SlotPicture>)>,
+    mut lines: Query<(&LootLine, &mut Text, &mut TextColor)>,
+) {
+    let Some(shared) = &pools.shared else { return };
+    let icon = |i: usize| bridge.slots[i].kind.checked_sub(1).and_then(|k| shared.icons.get(k as usize));
+    for (slot, mut picture, mut node) in &mut slots {
+        let image = icon(slot.0);
+        set_display(&mut node, image.is_some());
+        if let Some(handle) = image {
+            if picture.image != *handle { picture.image = handle.clone(); }
+        }
+    }
+    for i in 0..3 {
+        let handle = if mode.active { icon(i) } else { None };
+        if mode.icons[i].as_ref() != handle { mode.icons[i] = handle.cloned(); }
+    }
+    let playing = !bridge.intro && bridge.card.is_none() && bridge.spectate.is_none() && bridge.hud.hp > 0.0 && !bridge.hud.dropping;
+    let mut closest = (560.0 * SCALE).powi(2);
+    let mut candidate = None;
+    if playing {
+        if let Ok((camera, gt)) = cam.single() {
+            for (i, p) in bridge.pickups.iter().enumerate() {
+                let Some(k) = kind_of(p.kind) else { continue };
+                let delta = p.pos - bridge.viewer;
+                let d = delta.length_squared();
+                if d >= closest || delta.y.abs() > 180.0 * SCALE { continue; }
+                let Ok(screen) = camera.world_to_viewport(gt, p.pos + Vec3::Y * 80.0 * SCALE) else { continue };
+                if !camera.logical_viewport_rect().is_some_and(|r| r.contains(screen)) { continue; }
+                closest = d;
+                candidate = Some((i, k, [Rarity::Common, Rarity::Rare, Rarity::Epic][p.aux as usize % 3]));
+            }
+        }
+    }
+    let time = bridge.time;
+    let show = bridge.preview.track(candidate, time).filter(|_| playing);
+    for (mut node, mut border) in &mut panel {
+        set_display(&mut node, show.is_some());
+        let bottom = Val::Px(MARGIN_Y.max(area.bottom) + if mode.active { 50.0 } else { 68.0 });
+        if node.bottom != bottom { node.bottom = bottom; }
+        if let Some((_, r)) = show { *border = BorderColor::all(rarity_color(r.idx() as u8)); }
+    }
+    let Some((k, r)) = show else { return };
+    let handle = &shared.icons[ALL_KINDS.iter().position(|&v| v == k).unwrap()];
+    for mut image in &mut portrait {
+        if image.image != *handle { image.image = handle.clone(); }
+    }
+    for (line, mut label, mut color) in &mut lines {
+        if line.0 {
+            set_text(&mut label, format!("{}   {}", k.name(), r.label()));
+            color.0 = rarity_color(r.idx() as u8).mix(&Color::WHITE, 0.38);
+        } else {
+            set_text(&mut label, effect(k, r));
+        }
+    }
+}
+
 fn update_map(
     bridge: Res<LssBridge>,
-    mut map: ParamSet<(Query<&mut Node, With<MapCur>>, Query<&mut Node, With<MapNext>>, Query<&mut Node, With<MapMe>>, Query<&mut Node, With<MapPtr>>)>,
+    mut map: ParamSet<(Query<&mut Node, With<MapCur>>, Query<&mut Node, With<MapNext>>, Query<&mut Node, With<MapMe>>, Query<&mut Node, With<MapPtr>>, Query<(&Marker, &mut Node)>)>,
 ) {
     let dead = bridge.spectate.is_some() || bridge.hud.hp <= 0.0;
     let m = bridge.map;
@@ -1041,6 +1223,15 @@ fn update_map(
     }
     for mut n in map.p1().iter_mut() {
         circle(&mut n, [m.next[0], m.next[1], m.next[2]], m.show_next);
+    }
+    for (marker, mut n) in map.p4().iter_mut() {
+        let p = bridge.markers[marker.0];
+        set_display(&mut n, p.is_some());
+        if let Some([x, _, z]) = p {
+            let (x, y) = to([x, z]);
+            n.left = Val::Px(x - 5.5);
+            n.top = Val::Px(y - 5.5);
+        }
     }
     for mut n in map.p2().iter_mut() {
         let (x, y) = to(m.me);
@@ -1069,13 +1260,20 @@ fn update_tags(
     bridge: Res<LssBridge>,
     cam: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
     mut nodes: Query<(&TagNode, &mut Node)>,
-    mut names: Query<(&TagName, &mut Text)>,
+    mut names: Query<(&TagName, &mut Text, &mut TextColor)>,
     mut bars: Query<(&TagBar, &mut Node), Without<TagNode>>,
 ) {
     let Ok((camera, gt)) = cam.single() else { return };
+    // The selected rival wins a crowded patch of screen, then the nearest rival.
+    let mut labels: [Option<Vec2>; TAGS] = [None; TAGS];
+    for (i, tag) in bridge.tags.iter().take(TAGS).enumerate() {
+        let Ok(p) = camera.world_to_viewport(gt, tag.pos) else { continue };
+        if !labels[..i].iter().flatten().any(|q| (q.x - p.x).abs() < 84.0 && (q.y - p.y).abs() < 23.0) {
+            labels[i] = Some(p);
+        }
+    }
     for (n, mut node) in &mut nodes {
-        let tag = bridge.tags.get(n.0);
-        let screen = tag.and_then(|t| camera.world_to_viewport(gt, t.pos).ok());
+        let screen = labels[n.0];
         match screen {
             Some(s) => {
                 set_display(&mut node, true);
@@ -1085,10 +1283,12 @@ fn update_tags(
             None => set_display(&mut node, false),
         }
     }
-    for (n, mut t) in &mut names {
+    for (n, mut t, mut color) in &mut names {
         if let Some(tag) = bridge.tags.get(n.0) {
             let name = bridge.names.get(tag.id).map_or("", |s| s.as_str());
-            set_text(&mut t, name.to_string());
+            let locked = bridge.target == Some(tag.id);
+            color.0 = if locked { GOLD_HI } else { Color::WHITE };
+            set_text(&mut t, if locked { format!("> {name} <") } else { name.to_string() });
         }
     }
     for (n, mut node) in &mut bars {
@@ -1116,6 +1316,10 @@ fn read_input(
         return;
     }
     let bits = std::mem::take(&mut touch.mode_pressed);
+    if bridge.intro || bridge.card.is_some() { return; }
+    for (i, key) in [KeyCode::Digit1, KeyCode::Digit2].into_iter().enumerate() {
+        bridge.slot_press[i] |= touch.is_held(crate::touch::Control::Mode(i as u8)) || keys.pressed(key);
+    }
     for i in 0..3 {
         if bits & (1 << i) != 0 {
             bridge.slot_press[i] = true;
@@ -1127,10 +1331,12 @@ fn read_input(
         }
     }
     for pad in &pads {
-        if pad.just_pressed(GamepadButton::DPadLeft) {
+        bridge.dodge |= pad.just_pressed(GamepadButton::LeftTrigger);
+        bridge.swap |= pad.just_pressed(GamepadButton::DPadDown);
+        if pad.pressed(GamepadButton::DPadLeft) {
             bridge.slot_press[0] = true;
         }
-        if pad.just_pressed(GamepadButton::DPadUp) {
+        if pad.pressed(GamepadButton::DPadUp) {
             bridge.slot_press[1] = true;
         }
         if pad.just_pressed(GamepadButton::DPadRight) {
@@ -1162,6 +1368,82 @@ fn read_input(
         }
         if pads.iter().any(|p| p.just_pressed(GamepadButton::East)) {
             menu.write(ReturnToMenu);
+        }
+    }
+}
+
+fn arena_controls(
+    mut bridge: ResMut<LssBridge>,
+    mut line: Query<&mut Text, With<ArenaLine>>,
+    mut swap: Query<(&mut Node, &ComputedNode, &UiGlobalTransform), With<Swap>>,
+    touches: Res<Touches>, touch: Res<TouchControls>, mut focus: Local<bool>,
+    cam: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
+    state: Res<AppState>, windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    area: Res<SafeArea>,
+) {
+    let playing = *state == AppState::Playing && !bridge.intro && bridge.card.is_none() && bridge.spectate.is_none() && bridge.hud.hp > 0.0;
+    for mut t in &mut line {
+        set_text(&mut t, if playing { [bridge.banner.as_str(), bridge.action.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n") } else { String::new() });
+    }
+    let show = playing && touch.visible && !bridge.hud.dropping && bridge.slots[..2].iter().any(|s| s.kind != 0);
+    let mut rect = None;
+    for (mut node, size, tr) in &mut swap {
+        set_display(&mut node, show);
+        let k = size.inverse_scale_factor();
+        if show { rect = Some(Rect::from_center_size(tr.translation * k, size.size() * k)); }
+    }
+    bridge.dodge |= playing && touch.focus && !*focus;
+    *focus = touch.focus;
+    if !playing || bridge.hud.dropping { return; }
+    let (Ok((camera, gt)), Ok(window)) = (cam.single(), windows.single()) else { return };
+    for finger in touches.iter_just_pressed() {
+        let p = finger.start_position();
+        if rect.is_some_and(|r| r.contains(p)) {
+            bridge.swap = true;
+            continue;
+        }
+        let size = Vec2::new(window.width(), window.height());
+        let inset = Vec3::new(area.left, area.right, area.bottom);
+        if minimap_rect(size, &area).contains(p) || crate::touch::layout(size, inset).into_iter().chain(crate::touch::mode_layout(size, inset)).any(|(_,r)| r.contains(p)) { continue; }
+        if let Some((id,_)) = bridge.tags.iter().filter_map(|tag| {
+            let center = camera.world_to_viewport(gt, tag.pos).ok()? + Vec2::Y * 10.0;
+            let d = center.distance(p);
+            (d < 48.0).then_some((tag.id,d))
+        }).min_by(|a,b|a.1.total_cmp(&b.1)) {
+            bridge.lock = Some(id);
+        }
+    }
+}
+
+// Use the actual rendered bounds for multitouch, including offscreen cameras without mouse picking.
+fn touch_actions(
+    touches: Res<Touches>, state: Res<AppState>, mut bridge: ResMut<LssBridge>,
+    buttons: Query<(&ComputedNode, &UiGlobalTransform, &InheritedVisibility, Option<&CardButton>, Option<&SpecButton>), Or<(With<CardButton>, With<SpecButton>)>>,
+    mut menu: MessageWriter<ReturnToMenu>,
+) {
+    if *state != AppState::Playing || bridge.intro { return; }
+    for finger in touches.iter_just_pressed() {
+        for (node, transform, visible, card, spec) in &buttons {
+            let k = node.inverse_scale_factor();
+            if !visible.get() || !Rect::from_center_size(transform.translation * k, node.size() * k).contains(finger.start_position()) { continue; }
+            if bridge.card.is_some() && bridge.card_ready {
+                match card {
+                    Some(CardButton::Retry) => bridge.retry = true,
+                    Some(CardButton::Spectate) => bridge.spectate_start = true,
+                    Some(CardButton::Difficulty) => bridge.diff_press = true,
+                    Some(CardButton::Cap) => bridge.cap_press = true,
+                    Some(CardButton::Menu) => { menu.write(ReturnToMenu); }
+                    _ => continue,
+                }
+            } else if bridge.spectate.is_some() && bridge.card.is_none() {
+                match spec {
+                    Some(SpecButton::Prev) => bridge.spec_step = -1,
+                    Some(SpecButton::Next) => bridge.spec_step = 1,
+                    Some(SpecButton::Menu) => { menu.write(ReturnToMenu); }
+                    _ => continue,
+                }
+            }
+            return;
         }
     }
 }
@@ -1214,15 +1496,44 @@ fn overlay_display(state: Res<AppState>, mut roots: Query<&mut Node, With<Overla
 mod tests {
     use super::*;
 
-    /// Every floor item's lowest point clears the ground through its bob at every rarity size (scale 0.7 fading in to 1.3
-    /// for an epic): an epic star burst, a ball of 60, used to dip into the grass at the bottom of its bob.
+    #[test]
+    fn preview_holds_then_expires_and_rearms() {
+        let first = (0, Kind::Boots, Rarity::Epic);
+        let second = (1, Kind::Cap, Rarity::Common);
+        let mut p = Preview::default();
+        assert_eq!(p.track(Some(first), 0.0), Some((Kind::Boots, Rarity::Epic)));
+        assert_eq!(p.track(Some(second), 0.2), Some((Kind::Boots, Rarity::Epic)));
+        assert_eq!(p.track(Some(second), 1.0), Some((Kind::Cap, Rarity::Common)));
+        assert_eq!(p.track(None, 1.6), Some((Kind::Cap, Rarity::Common)));
+        assert_eq!(p.track(Some(second), 3.5), None);
+        assert_eq!(p.track(None, 5.0), None);
+        assert!(p.track(Some(second), 5.1).is_some());
+        for r in [Rarity::Common, Rarity::Rare, Rarity::Epic] {
+            for k in [Kind::Heart, Kind::Boots, Kind::Cap] {
+                assert!(effect(k, r).contains(&k.potency(r).to_string()));
+            }
+        }
+    }
+
+    #[test]
+    fn chest_lid_opens_on_its_hinge_and_settles() {
+        let tip = Vec3::Z * 84.0;
+        assert_eq!(lid_angle(0.0), 0.0);
+        assert!((Quat::from_rotation_x(lid_angle(0.1)) * tip).y > 70.0);
+        assert!(lid_angle(0.28) < lid_angle(0.42));
+        assert_eq!(lid_angle(0.42), lid_angle(4.9));
+        assert!((Quat::from_rotation_x(lid_angle(0.42)) * tip).z < 0.0);
+    }
+
+    /// Measure the actual geometry, including trim, through a complete hover cycle.
     #[test]
     fn floor_items_clear_the_ground_through_their_bob() {
         for kind in 0..9 {
+            let bottom = loot::pickup(ALL_KINDS[kind]).bounds().0.y;
             for scale in [0.7f32, 1.0, 1.15, 1.3] {
                 for k in 0..20 {
-                    let bob = (k as f32 * 0.4).sin() * 8.0;
-                    let low = item_lift(kind, scale, bob) - ITEM_HALF[kind] * scale;
+                    let bob = (k as f32 * 0.4).sin() * 9.0;
+                    let low = item_lift(kind, scale, bob) + bottom * scale;
                     assert!(low >= 9.9, "item {kind} at x{scale}: lowest point {low:.1} over the ground");
                 }
             }
@@ -1300,7 +1611,7 @@ mod pad_tests {
     use crate::last_input::testing::*;
 
     fn card() -> Card {
-        Card { kind: CardKind::Out, place: 3, total: 8, kills: 1, secs: 12.0, best_place: 2, wins: 0, new_best: false, winner: String::new(), can_spectate: true, difficulty: 1, unlocks: vec![], next_unlock: String::new(), cap: "CLASSIC".into() }
+        Card { kind: CardKind::Out, place: 3, total: 8, kills: 1, secs: 12.0, best_place: 2, wins: 0, streak: 0, longest: 0, new_best: false, winner: String::new(), can_spectate: true, difficulty: 1, unlocks: vec![], next_unlock: String::new(), cap: "CLASSIC".into() }
     }
 
     #[test]

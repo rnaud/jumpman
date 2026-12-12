@@ -30,16 +30,51 @@ impl NodeKind {
             NodeKind::Boss => "Boss",
         }
     }
-    /// Letter on the map pin.
-    pub fn glyph(self) -> &'static str {
+}
+
+/// A visible choice on the route. Keep scenery and its optional reward independent of combat RNG.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arena {
+    Garden,
+    Festival,
+    Pines,
+    Crystal,
+    Foundry,
+    Citadel,
+    Hive,
+    Tempest,
+}
+
+pub const ARENA_BONUS: i32 = 5;
+
+pub struct Goal {
+    pub short: &'static str,
+    pub label: &'static str,
+    pub met: fn(&Combat) -> bool,
+}
+
+impl Arena {
+    pub fn name(self) -> &'static str {
         match self {
-            NodeKind::Battle => "B",
-            NodeKind::Elite => "E",
-            NodeKind::Shop => "$",
-            NodeKind::Rest => "R",
-            NodeKind::Event => "?",
-            NodeKind::Treasure => "T",
-            NodeKind::Boss => "K",
+            Self::Garden => "Bloom Garden",
+            Self::Festival => "Lantern Fair",
+            Self::Pines => "Frost Pines",
+            Self::Crystal => "Prism Pass",
+            Self::Foundry => "King's Forge",
+            Self::Citadel => "Ice Citadel",
+            Self::Hive => "Amber Hive",
+            Self::Tempest => "Storm Peak",
+        }
+    }
+
+    /// Compact map caption, combat objective, and the matching victory condition.
+    pub fn goal(self) -> Goal {
+        match self {
+            Self::Garden => Goal { short: "Chain 2", label: "Chain 2 moves", met: |c| c.best_chain >= 1 },
+            Self::Festival => Goal { short: "4 cards", label: "Play 4 in one turn", met: |c| c.most_cards_in_turn >= 4 },
+            Self::Pines => Goal { short: "8 Shell", label: "Hold 8 Shell", met: |c| c.peak_shell >= 8 },
+            Self::Crystal => Goal { short: "Chain 3", label: "Chain 3 moves", met: |c| c.best_chain >= 2 },
+            Self::Foundry | Self::Citadel | Self::Hive | Self::Tempest => Goal { short: "Boss", label: "Win by turn 8", met: |c| c.outcome == Outcome::Won && c.turn <= 8 },
         }
     }
 }
@@ -74,14 +109,17 @@ impl Map {
             }
             rows.push(row);
         }
-        nodes.push(Node { id: nodes.len(), row: BOSS_ROW, x: 0.5, kind: NodeKind::Boss, next: vec![] });
-        rows.push(vec![nodes.len() - 1]);
+        let first = nodes.len();
+        for x in [0.25, 0.75] {
+            nodes.push(Node { id: nodes.len(), row: BOSS_ROW, x, kind: NodeKind::Boss, next: vec![] });
+        }
+        rows.push(vec![first, first + 1]);
         // Edges: each node reaches its nearest next-row node(s), then orphans get a parent.
         for r in 0..BOSS_ROW {
             let (cur, nxt) = (rows[r].clone(), rows[r + 1].clone());
             if r + 1 == BOSS_ROW {
                 for c in &cur {
-                    nodes[*c].next.push(nxt[0]);
+                    nodes[*c].next.extend_from_slice(&nxt);
                 }
                 continue;
             }
@@ -156,7 +194,7 @@ impl Map {
     }
 
     pub fn boss(&self) -> usize {
-        self.nodes.len() - 1
+        self.rows[BOSS_ROW][0]
     }
 
     pub fn start_nodes(&self) -> &[usize] {
@@ -168,7 +206,7 @@ impl Map {
         let mut seen = vec![false; self.nodes.len()];
         let mut stack = vec![from];
         while let Some(n) = stack.pop() {
-            if n == self.boss() {
+            if self.nodes[n].kind == NodeKind::Boss {
                 return true;
             }
             if std::mem::replace(&mut seen[n], true) {
@@ -286,6 +324,7 @@ pub fn remove_price(removed: u32) -> i32 {
 #[derive(Clone, Debug, Default)]
 pub struct Reward {
     pub gold: i32,
+    pub arena_bonus: bool,
     pub cards: Vec<Card>,
     pub relic: Option<Relic>,
     pub potion: Option<Potion>,
@@ -394,15 +433,15 @@ pub fn ascension_name(level: u8) -> String {
 }
 
 /// The combat side of the Ascension ladder: foe health, elite and boss Pumped, boss health and Shell.
+pub fn hp_percent(level: u8, boss: bool) -> i32 {
+    100 + 10 * i32::from(level >= 1) + 20 * i32::from(level >= 6 && boss)
+}
+
 pub fn apply_ascension(c: &mut Combat, level: u8) {
     for f in c.foes.iter_mut() {
         let info = f.kind.info();
-        let mut pct = 100;
-        if level >= 1 {
-            pct += 10;
-        }
+        let pct = hp_percent(level, info.boss);
         if level >= 6 && info.boss {
-            pct += 20;
             f.shell += 10;
         }
         if pct != 100 {
@@ -561,6 +600,33 @@ impl Run {
         }
     }
 
+    pub fn boss_kind(&self, id: usize) -> EnemyKind {
+        debug_assert_eq!(self.map.nodes[id].kind, NodeKind::Boss);
+        match (self.act, id == self.map.boss()) {
+            (1, true) => EnemyKind::FuseKing,
+            (1, false) => EnemyKind::HoneyQueen,
+            (_, true) => EnemyKind::Bulwark,
+            (_, false) => EnemyKind::StormOwl,
+        }
+    }
+
+    pub fn arena(&self, id: usize) -> Arena {
+        let node = &self.map.nodes[id];
+        // Neighbouring lanes offer different objectives. Rotate the pair between rows and seeds.
+        let lane = id - self.map.rows[node.row][0];
+        let alternate = (lane + node.row + (self.seed & 1) as usize) % 2 == 1;
+        match (self.act, node.kind, alternate) {
+            (1, NodeKind::Boss, _) if lane == 1 => Arena::Hive,
+            (_, NodeKind::Boss, _) if lane == 1 => Arena::Tempest,
+            (1, NodeKind::Boss, _) => Arena::Foundry,
+            (_, NodeKind::Boss, _) => Arena::Citadel,
+            (1, _, false) => Arena::Garden,
+            (1, _, true) => Arena::Festival,
+            (_, _, false) => Arena::Pines,
+            (_, _, true) => Arena::Crystal,
+        }
+    }
+
     pub fn enter_node(&mut self, id: usize) -> Result<(), &'static str> {
         if self.screen != Screen::Map {
             return Err("not on the map");
@@ -572,7 +638,11 @@ impl Run {
         let node = self.map.nodes[id].clone();
         match node.kind {
             NodeKind::Battle | NodeKind::Elite | NodeKind::Boss => {
-                let foes = encounter_in(self.act, node.kind, node.row, &mut self.rng);
+                let foes = if node.kind == NodeKind::Boss {
+                    vec![self.boss_kind(id)]
+                } else {
+                    encounter_in(self.act, node.kind, node.row, &mut self.rng)
+                };
                 self.start_combat(&foes);
                 self.fight_node = Some(id);
             }
@@ -646,7 +716,11 @@ impl Run {
         if kind == NodeKind::Elite {
             self.stats.elites += 1;
         }
-        let mut r = Reward { gold, cards: roll_cards_in(3, kind, self.act, &mut self.rng), ..Default::default() };
+        let arena_bonus = node.as_ref().is_some_and(|n| (self.arena(n.id).goal().met)(&c));
+        if arena_bonus {
+            gold += ARENA_BONUS;
+        }
+        let mut r = Reward { gold, arena_bonus, cards: roll_cards_in(3, kind, self.act, &mut self.rng), ..Default::default() };
         if kind == NodeKind::Elite {
             r.relic = self.random_relic();
         }
@@ -1094,9 +1168,9 @@ mod tests {
         for seed in 0..300u64 {
             let mut rng = Rng::new(seed);
             let m = Map::generate(&mut rng);
-            let total = ROW_WIDTHS.iter().sum::<usize>() + 1;
+            let total = ROW_WIDTHS.iter().sum::<usize>() + 2;
             assert_eq!(m.nodes.len(), total);
-            assert!((14..=16).contains(&total));
+            assert_eq!(m.rows[BOSS_ROW].len(), 2);
             let reach = m.reachable();
             for n in &m.nodes {
                 assert!(reach[n.id], "seed {seed}: node {} unreachable", n.id);
@@ -1114,7 +1188,8 @@ mod tests {
             for k in [NodeKind::Elite, NodeKind::Shop, NodeKind::Rest, NodeKind::Event, NodeKind::Treasure] {
                 assert!(m.nodes.iter().any(|n| n.kind == k), "seed {seed}: no {k:?}");
             }
-            assert!(m.nodes.iter().all(|n| n.kind != NodeKind::Boss || n.id == m.boss()));
+            assert!(m.nodes.iter().all(|n| (n.kind == NodeKind::Boss) == m.rows[BOSS_ROW].contains(&n.id)));
+            assert!(m.rows[BOSS_ROW - 1].iter().all(|id| m.nodes[*id].next == m.rows[BOSS_ROW]));
             let pre = &m.rows[BOSS_ROW - 1];
             assert!(pre.iter().any(|id| m.nodes[*id].kind == NodeKind::Rest));
         }
@@ -1253,6 +1328,60 @@ mod tests {
         assert!(!run.event_enabled(0) && run.event_enabled(1));
         let count = EVENTS.len();
         assert!((3..=5).contains(&count));
+    }
+
+    #[test]
+    fn lanes_preview_different_goals_and_bonus_is_paid_once() {
+        for seed in 0..16 {
+            let mut run = Run::new(seed, Hero::Mario);
+            let lanes = run.available();
+            let a = run.arena(lanes[0]);
+            let b = run.arena(lanes[1]);
+            assert_ne!(a, b);
+            let garden = if a == Arena::Garden { lanes[0] } else { lanes[1] };
+            run.enter_node(garden).unwrap();
+            assert_eq!(run.arena(run.pos.unwrap()), Arena::Garden);
+            let c = run.combat.as_mut().unwrap();
+            c.hand[0].card = Card::new(card_id("hop"));
+            c.hand[1].card = Card::new(card_id("dive"));
+            c.play(0, Some(0)).unwrap();
+            c.play(0, Some(0)).unwrap();
+            assert_eq!(c.best_chain, 1);
+            c.bot_fight(60);
+            assert_eq!(c.outcome, Outcome::Won);
+            let mut missed = run.clone();
+            missed.combat.as_mut().unwrap().best_chain = 0;
+            missed.finish_combat();
+            run.finish_combat();
+            let normal = missed.reward.unwrap();
+            let reward = run.reward.as_ref().unwrap();
+            assert!(reward.arena_bonus && !normal.arena_bonus);
+            assert_eq!(reward.gold, normal.gold + ARENA_BONUS);
+            assert_eq!(reward.cards, normal.cards);
+            let total = run.coins + reward.gold;
+            run.take_gold();
+            run.leave_reward();
+            assert_eq!(run.coins, total);
+            assert_eq!(run.screen, Screen::Map);
+        }
+    }
+
+    #[test]
+    fn arena_records_survive_turn_end_without_combining_turns() {
+        let mut run = Run::new(6, Hero::Mario);
+        run.start_combat(&[EnemyKind::Slab]);
+        let c = run.combat.as_mut().unwrap();
+        for n in [2, 3, 4] {
+            for i in 0..n {
+                c.hand[0].card = Card::new(card_id(if i < 2 { "crouch" } else { "punch" }));
+                c.play(0, Some(0)).unwrap();
+            }
+            c.end_turn();
+            assert_eq!(c.peak_shell, 10);
+            assert_eq!(c.most_cards_in_turn, n);
+            assert!((Arena::Pines.goal().met)(c));
+            assert_eq!((Arena::Festival.goal().met)(c), n == 4);
+        }
     }
 
     #[test]
@@ -1395,6 +1524,32 @@ mod tests {
         println!("star deck bot: {wins}/{n} wins ({:.1}%), avg stops cleared {:.2}", wins as f64 * 100.0 / n as f64, depth as f64 / n as f64);
         for (i, p) in per_hero.iter().enumerate() {
             println!("  hero {i}: {}/{} ({:.1}%)", p.0, p.1, p.0 as f64 * 100.0 / p.1 as f64);
+        }
+    }
+
+    #[test]
+    fn both_new_routes_pay_the_bonus_and_advance_the_run() {
+        let mut run = Run::new(42, Hero::Mario);
+        for (boss, arena) in [(EnemyKind::HoneyQueen, Arena::Hive), (EnemyKind::StormOwl, Arena::Tempest)] {
+            let id = run.map.rows[BOSS_ROW][1];
+            assert!(run.enter_node(id).is_err());
+            run.pos = Some(run.map.rows[BOSS_ROW - 1][1]);
+            assert_eq!(run.arena(id), arena);
+            run.enter_node(id).unwrap();
+            let c = run.combat.as_mut().unwrap();
+            assert_eq!(c.foes[0].kind, boss);
+            c.foes[0].hp = 1;
+            c.hand = vec![Inst { card: Card::new(card_id("punch")), uid: 77 }];
+            c.play(0, None).unwrap();
+            run.finish_combat();
+            assert_eq!(run.stats.bosses, run.act as u32);
+            assert_eq!(run.reward.as_ref().unwrap().gold, (if run.act == 1 { 60 } else { 90 }) + ARENA_BONUS);
+            run.leave_reward();
+            if run.act == 1 {
+                assert!(run.begin_next_act());
+            } else {
+                assert!(run.won());
+            }
         }
     }
 

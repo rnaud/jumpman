@@ -144,10 +144,10 @@ Every one has a defined win/result state, a touch-reachable restart (dock button
 |---|---|---|---|
 | Across Dimensions (`dimensions`) | reach the summit (end of the mountain route) in any dimension; status shows time and switches | `R` / Climb again | `race::tests::a_racer_completes_the_real_bob_route` (shared `race::at_finish`) |
 | Mario vs. God (`god`) | grab the star on the top block of the floating staircase; "STAR GET" with time and piece count | F9 / Reset | `god::tests::mario_can_climb_the_starter_staircase_to_the_star` |
-| Endless Run (`runner`) | endless; a fall ends the run with score / record, A (touch, pad) or Space starts the next | A / Space / Run again | `runner::run_tests::a_scripted_player_runs_generated_tracks`, `scoring_counts_whole_metres_and_records` |
+| Endless Run (`runner`) | Change lanes, jump and slide. A fall ends the run and shows your score. | A / Space / Run again | `runner::run_tests::a_scripted_player_runs_generated_tracks`, `scoring_counts_whole_metres_and_records` |
 | A Hundred Marios (`hundred`) | you reach the summit through the crowd; shows how many Marios made it first | `R` / Start over | `race::tests::a_racer_completes_the_real_bob_route` |
 | Diorama (`diorama`) | the Marios collect 30 coins | `N` / Start over | `diorama::tests::the_crowd_completes_the_coin_goal_on_the_real_battlefield` |
-| Summit Race (`race`) | first to the summit of seven rivals; place, time, best | `R` / Race again | `race::tests::a_racer_completes_the_real_bob_route` |
+| Summit Race (`race`) | Win a four-race cup against seven rivals or replay an unlocked course. | `R` / Restart | `race::circuit::tests::both_paths_finish_and_a_clean_jump_saves_two_seconds` |
 | Shrink Ray (`shrink`) | reach the summit at any size (each size ticked off) | `R` / Start over | `race::tests::a_racer_completes_the_real_bob_route` |
 | Tiny Planet (`planet`) | run all the way around once, then keep lapping | `R` / New planet | `planet::goal_tests::mario_runs_all_the_way_around_the_planet` |
 
@@ -155,6 +155,39 @@ Diorama and Tiny Planet are **hidden from the menus** since the second fun audit
 itself, and a tech demo on a generated sphere). Their code, tests and `JUMPMAN_EXPERIMENT=diorama|planet` hooks stay.
 
 Touch: God's `Place` button drops the selected tool's piece in front of Mario (no pointer needed); the Diorama has Turn / Tilt / Zoom / Drop coin buttons. Both phone-layout docks were checked with `JUMPMAN_TOUCH=1 JUMPMAN_WINDOW=844x390 JUMPMAN_SAFE_AREA=59,59,21,0`.
+
+## Summit Race
+
+Choose **Start Cup** to race Summit Climb, Boulder Rush, Rooftop Rally and Skyline Gauntlet in order.
+Each finish opens that course for single races. On the opening grid, use **Event** (T on keyboard, Z on
+a pad) to cycle through the cup and available single races. Use the class button (C or B) to change
+difficulty. A win opens the next class. Each course has its own records and ghosts for each class.
+
+Follow the gold dots. Run across cyan pads for a boost, or jump on them for a longer burst. Gain two
+places within two seconds for a passing boost. Purple arrows lead to rooftop shortcuts. Jump the gap,
+ride the moving platform or cross the red bridge before it drops. The outside route always stays open.
+
+The cup scores 15, 12, 10, 8, 6, 4, 2 and 1 points in finishing order. Rivals still on the course rank
+by progress when you finish. Wins break ties, then the latest finish. The best podium trophy is saved
+per class. Restart retries the current race and keeps points from earlier rounds. Quitting ends the cup.
+
+Run `cargo test --release --lib experiments::race` for race and ghost tests. For a scripted cup use
+`JUMPMAN_RACE_AUTO=1 cargo run --release -- bob --experiment race`. Set `JUMPMAN_RACE_TRACK=0` through
+`3` to preview one course. Test overrides disable record and progression writes.
+
+## Endless Run
+
+Swipe left or right to move one lane, including during jumps and slides. Tap or swipe up for a full jump. Swipe down
+to slide for about three quarters of a second. Swiping down in the air drops you into a slide when you land.
+On keyboard use A/D, Space and S or Ctrl. The arrow keys also work. On a gamepad, flick the stick sideways to change
+lanes, press A to jump and use the crouch binding or flick down to slide.
+
+Dodge red crosses, jump orange hurdles and duck under blue gates. Coin trails mark the route. A hit breaks the
+coin multiplier. Follow the lane number and early prompts at the top of the screen. Daily ghosts recorded on the
+previous course layout stay in storage and are skipped on the new layout.
+
+Run `cargo test --release --lib experiments::runner` for gesture, movement, course and scoring tests. For a visual
+check, run `JUMPMAN_RUN_AUTO=1 JUMPMAN_RUN_SEED=7 cargo run --release -- bob --experiment runner`.
 
 ## Star Swarm (experiment)
 An original arena-survivor ("horde survivor") mode, native-only. Pick **Star Swarm** from the green experiment
@@ -192,45 +225,43 @@ you and are recycled behind you; the Star Tyrant at 7:00 starts a growing dark),
 Details, hooks and tests: `SWARM_WEAPONS.md`.
 
 ## Last Star Standing (experiment)
-An original last-one-standing match, native-only. Pick **Last Star Standing** from the green experiment buttons on the
-title or pause menu, or run `cargo run --release -- bob --experiment laststar`.
+Choose **Last Star Standing** from the game menu, then select an arena and a character. The desktop field has
+39 rivals and the mobile field has 23. The arena uses course data from your local import.
 
-You and 39 AI Marios (23 on iOS) glide down onto Bob-omb Battlefield from a launch height: steer with the stick
-(any speed), hold A to dive down faster, and choose where to land. Then scavenge: loot camps, chests and falling
-airdrops hold **Bounce Shells** (thrown, they roll and ricochet), **Lit Bob-ombs** (lobbed, fused, big blast),
-**Fire Flowers** (rapid fireballs), **Star Bursts** (radial blast + a moment of invincibility), **Quake Charges**
-(your next ground pound lands as a huge shockwave), **Shield Caps**, **Swift Boots**, **Hearts** and **Lucky Shrooms**,
-in three rarities (damage and uses scale). The inventory is two weapon slots plus one consumable slot: walk over an
-item to take it (a rarer one swaps out your worst). Mario's own moves are the skill ceiling: punch, **dive** (hit
-at range, big knockback), **ground-pound** (stomp a head, or a shockwave that only hurts grounded rivals: jump it) and
-wall kicks all matter. Hits do damage with brief i-frames and real knockback; knocking a Mario off the island or into
-water counts as an elimination, credited to whoever hit them last. **The Blight** (a purple fog wall) closes in over
-six phases (hold, warning, shrink) and drains health outside the safe circle faster each phase; the next circle is
-marked on the minimap and by a gold beam. The match lasts about six minutes; the last Mario standing wins.
+| Arena | Hazard | How to escape |
+| --- | --- | --- |
+| Battlefield | Quake | Jump at impact or move outside the ring |
+| Castle Moat | Lightning | Leave the ring or dodge just before impact |
+| Snowfield | Frost | Avoid the strike to keep your item slots ready |
 
-HUD (all `bevy_ui`, phone-first): health and shield, alive and knockout counts, the zone timer line, a minimap with
-the safe and next circles and a rim pointer at the next centre, an elimination feed ("X knocked Y out"), name tags on
-nearby rivals. Slots are keys `1` `2` `3` (hotbar buttons, clickable), d-pad left/up/right on a pad, and on touch
-three round buttons above the A/B cluster inside the safe-area insets. After you are out the camera follows a rival
-(`<` `>` / Q E / shoulder buttons switch) and the placement card shows "#N of M", knockouts and survival time with
-Spectate / Retry / Main Menu; your best placement and win count live in `lss.json` beside the save files
-(`progress::save::data_dir`, so it works in the iOS app container), as does the chosen difficulty.
+**Hot Drop** starts above an epic Fire Flower with rivals nearby. **Quiet Drop** targets a less crowded camp.
+Press Enter or A for hot, C or B for quiet, or tap either card button. Steer while gliding and hold jump to dive faster.
+Loot chests, camps and airdrops. Stay inside the shrinking Blight circle. The minimap points toward the next safe area.
 
-Bots: each has an aggression (how readily it picks fights), lands near loot, scavenges, rotates into the next circle
-before the Blight arrives, engages when it meets you (shells, flames and bombs at range, dives, pounds, punches), flees
-when hurt, and uses consumables. Bots near the action (the nearest 14, 8 on iOS) run on the full SM64 physics as
-`CrowdMario` bodies (A Hundred Marios' tech) and press real stick and buttons; the rest are moved by a cheap kinematic
-mover in the core. The whole field costs about 30 microseconds per 30 Hz step on an M-series Mac.
+| Action | Touch | Keyboard | Gamepad |
+| --- | --- | --- | --- |
+| Fire or consume | Tap a slot | 1, 2, 3 | D-pad left, up, right |
+| Swap weapon slots | Swap | E | D-pad down |
+| Dodge in the direction of travel | L | Q | Left shoulder |
 
-Code: `experiments/lss_core.rs` (engine-free, seeded, unit-tested: zone schedule and damage, loot tables and rarity,
-inventory, damage/shield/i-frames/knockback, melee shapes, projectiles, eliminations, placements, bot state
-transitions, a whole simulated match for determinism, 40-bot tick cost), `lss.rs` (island measurement, terrain adapter,
-bodies, glue), `lss_view.rs` (pickups/shots/blasts/Blight wall, HUD, minimap, feed, tags, cards on `bevy_ui`).
-`touch.rs` gained `ModeButtons` (extra round touch buttons for a mode).
-Env hooks (screenshots and tests; runs using the state-changing ones never write records): `JUMPMAN_LSS_SEED=<n>`,
-`_BOTS=<n>`, `_DIFF=easy|normal|hard`, `_START=<secs>` (skip the drop, fast-forward the clock), `_PHASE=<n>` (start in
-phase n's shrink), `_ALIVE=<n>`, `_GOD=1`, `_KIT=1`, `_DIE=<secs>`, `_SPECTATE=1`, `_FIGHT=1`, `_LOOT=1`, `_EDGE=1`,
-`_TOPDOWN=<height>` (overview camera), `_LOG=1` (step cost every 5 s). Scripted item use: `JUMPMAN_XP_KEYS="4.0:1,4.4:2"`.
+Hold either weapon slot to keep firing as it recharges. Tap a nearby rival to aim at them for three seconds.
+Gold brackets show the current target. Dodge grants a brief escape every two seconds. Hits within two seconds
+of one another build a combo and increase knockback. Hunters pursue at range, defenders retreat from crowds,
+and opportunists target wounded fighters.
+
+A red ring gives four seconds of warning. After impact, look for the gold beam. The first fighter back to
+the center gains three seconds of star power and eight seconds of speed. An epic Star Burst also drops there.
+The final two fight without further arena strikes. The camera follows the duel and the minimap tracks the opponent.
+
+Earn the Ember cap with a three-hit combo, Comet by claiming a hazard prize, and Royal by winning twice in a row.
+The results card lets you cycle unlocked caps and set bot difficulty. Your choices, best finish, wins, streaks
+and completed challenges persist in `lss.json` alongside the save files.
+
+For a native test run, use `cargo run --release -- bob --experiment laststar`. The optional
+`JUMPMAN_LSS_MAP` values 0, 1 and 2 follow the table above. Test hooks include `JUMPMAN_LSS_SEED`,
+`_BOTS`, `_DIFF`, `_START` (match seconds), `_PHASE`, `_ALIVE`, `_GOD`, `_KIT`, `_DIE`, `_SPECTATE`,
+`_FIGHT`, `_LOOT`, `_EDGE`, `_TOPDOWN` and `_LOG`. Seeded and assisted matches skip record writes.
+
 ## Relic Descent (experiment)
 An original action-RPG "looter dungeon crawler", native-only. Pick **Relic Descent** from the green experiment buttons
 on the title or pause menu, or run `cargo run --release -- bob --experiment relic`. It plays as whichever character you
@@ -334,25 +365,34 @@ builder), `_SPEED=2`, `_TOWERS="kind:level@x,y;..."`, `_FOES="kind:offset;..."`,
 `_END=won|lost` (summary), `_ZOOM`/`_FOCUS=x,y` (camera), `_SCRIPT="2:tap@5,3;3:pick2;4:pick2;6:upgrade"` (UI commands at run-relative
 seconds: tap@x,y, pick<k>, confirm, upgrade, sell, mode, close, speed, pause, wave, interact, map0/map1, retry, othermap; for end-to-end checks without a pointer). Runs using them never touch the saved best wave. Balance report (bot, no hero help, 12 seeds): `cargo test --release balance_report -- --ignored --nocapture` (Meadow Pass 12/12 wins with ~8 lives left, Twin Fords 12/12 with ~12; `a_simple_bot_wins_every_map_without_the_hero` guards it).
 
-## Star Deck (experiment)
-An original turn-based **deckbuilder roguelike**, native-only. Pick **Star Deck** from the green experiment buttons on the
-title or pause menu, or run `cargo run --release -- bob --experiment stardeck`. The cards are Mario moves and the hero is
+## Card Run (Star Deck)
+An original turn-based **deckbuilder roguelike**, native-only. Pick **Card Run** from the modes menu
+or run `cargo run --release -- bob --experiment stardeck`. The cards are Mario moves and the hero is
 whichever character you picked (Mario, Link, Young Link, Banjo), animated through the real player model on a small 3D stage.
 
-* **Momentum, not energy**: every card spends **momentum** (the vertical meter, 0-8). Moves chain in the order
+* **Momentum**. Card costs use **momentum** (the vertical meter, 0-8). Moves chain in the order
   **Jump -> Dive -> Pound -> Jump...**: each link refunds 1 momentum and adds +2 damage per chain level to attacks (cards with a
   gold ring would extend the chain right now). Strike and Spin cards break a chain, Brace and Trick cards leave it alone, X-cost
-  cards (Star Spin) spend the whole meter. Momentum fades by 1 per turn but never below your stride (3, +1 with Spring Boots).
+  cards (Star Spin) need at least 1 and spend the whole meter. Momentum fades by 1 per turn but never below your stride (3, +1 with Spring Boots).
   Hand of 5, draw / discard / exhaust piles (tap the pile buttons), Retain and Exhaust keywords, Powers last the fight.
+* **Ending a turn**. When no cards are playable, the turn display explains why and END TURN pulses. At zero momentum,
+  free cards stay bright. You can still use a potion or end the turn manually. Select an attack to see each target's
+  current and projected HP, including Shell and chain bonuses. The turn display also previews changes to incoming attack
+  damage after Shell. Aim at a foe to see the effect of a targeted card when several are alive.
+* **Arena bonuses**. Look for a goal on a reachable battle pin. Win with the goal met for 5 extra coins, included in the
+  normal payout. Chain two moves in Bloom Garden, play four cards in one turn at Lantern Fair, hold eight Shell at Frost Pines,
+  or chain three moves at Prism Pass. Defeat any boss by the end of turn eight for its bonus.
 * **Statuses** (original): Scorch (burn), Dizzy (-25% damage), Shaken (+50% taken), Pumped (+damage), Tough (+Shell), Spiky,
   Stride, Regen, Quick. Shell is the block resource and clears at the start of its owner's turn.
-* **Foes telegraph**: every foe shows its next move above it (attack damage as it will land after statuses, guard, buff, hex, or `!!`
-  for a warning turn). 10 regular foes (Scuttler, Fuse Pup, Rammer, Prickle, Gloomwisp, Slab, Snapvine, Swooper, Zapper, Shellback),
-  2 elites (Tether Hound, Horn Captain: second phase at half health) and the three-phase **Fuse King** boss (calls guards, lobs
-  Bruise bombs, winds up a 32-damage Boom Stomp). Foes use the SM64 actor models with their animation clips (pooled, lunge/flash on hits).
-* **Run**: one act, a branching 15-node map (6 rows of 2-3 stops + the boss; battles, elites, shops, campfires, mystery events,
-  treasure), seeded. 55 cards (shared starters, a signature pair per hero, common/uncommon/rare attacks, skills and 6 powers,
-  each with a "+" upgrade), 11 relics, 5 potions (3 slots), 5 events, shop (5 cards, 2 relics, 2 potions, card removal), campfire
+* **Foe intent**. Each enemy shows its next move and attack damage after status effects. A double exclamation mark
+  signals a windup. Look for a stun condition on special attacks. Select a card to preview a stun before playing it.
+* **Boss choice**. Every path ends with a choice between two bosses. Check your deck and compare both fights before
+  committing. In Act 1, face the Fuse King and his guards or challenge the Honey Queen at Amber Hive. During Royal Rush,
+  link two moves such as Jump and Dive to cancel all three hits. In Act 2, choose between the Bulwark and its diggers
+  or the Storm Owl at Storm Peak. Reach 8 Shell during Thunderclap to cancel the attack. Shell Brew counts.
+  Both special attacks repeat every third turn and grow stronger at half health.
+* **Run**. Each act has a seeded map with 15 stops leading to two boss gates. The run includes 58 illustrated cards
+  (including the unplayable Bruise), 14 relics, 5 potions (3 slots), 5 events, shop (5 cards, 2 relics, 2 potions, card removal), campfire
   (heal 30% or upgrade a card), card rewards (pick 1 of 3 or skip; rarity weights 60/33/7, elites 45/40/15).
 * **Meta**: best stops cleared / best score / wins are kept in `stardeck.json` beside the save files (`progress::save::data_dir`, so
   it works in the iOS container). `JUMPMAN_DECK_SEED=daily` plays the same seed for everyone on a UTC day.
@@ -367,13 +407,15 @@ Code: `experiments/deck_core.rs` (engine-free, seeded, unit-tested: draw/discard
 rules, X cost, retain/exhaust/powers, relics, potions, foe patterns and boss phases, a bot clearing fights, every card playable with
 terminating loops), `deck_run.rs` (map generation: connectivity, node distribution; encounters, rarity-weighted rewards, shop
 pricing, events, rest, full-run determinism and score), `deck.rs` (experiment shell, stage, hero choreography through the sim,
-event timeline playback, foe models, props, save, env hooks), `deck_ui.rs` (all screens on `bevy_ui`), `deck_tests.rs` (command path
+event timeline playback, foe models, props, save, env hooks), `deck_arena.rs` (scenery), `deck_boss.rs` (winged bosses),
+`deck_ui.rs` (screens on `bevy_ui`, with original illustrations in `deck_art.png`), `deck_tests.rs` (command path
 and event-stream consistency). `DeckGame` is a plain resource inserted on enter, so nothing was added to the experiment host.
 Env hooks: `JUMPMAN_DECK_SEED=<n>|daily`, `_START=map|battle|elite|boss|shop|rest|event[:n]|treasure|reward|won|lost`,
 `_FOES=scuttler,rammer`, `_HAND=dive,pound+`, `_GIVE=long_jump+,mega_quake`, `_RELICS=spring_boots,brick_helm`, `_HP`, `_COINS`,
 `_DEPTH=<rows cleared>`, `_SCRIPT=2=play.0.0,4=end,6=node.1` (commands wait for the animation), `_AUTOPLAY=1` (a bot plays the run),
 `_TEMPO=<k>` (animation time scale; 0.12 with `_FAST=1`), script words `aim` / `aim.l` / `aim.r` / `aim.go` and `daily`, plus the global `JUMPMAN_WINDOW=874x402` for phone-sized screenshots.
-Runs using the hooks never touch the saved bests. The campfire is a ring of stones, logs, a ground glow and four layers of additive flame tongues with rising embers; shop, event and treasure props stand in the strips the panels leave free at phone size. Balance: the policy bot wins about 45% of 1200 runs at the default difficulty (Mario 41, Link 39, Young Link 43, Banjo 57; `every_hero_has_a_healthy_bot_win_rate` keeps each hero between 33% and 67%; `cargo test --release win_rate_report -- --ignored --nocapture`).
+Use `_START=fork` or `fork2` for the boss choices, and `boss:alt` or `boss2:alt` for the new fights.
+Runs using the hooks never touch the saved bests. The campfire is a ring of stones, logs, a ground glow and four layers of additive flame tongues with rising embers; shop, event and treasure props stand in the strips the panels leave free at phone size. Run `cargo test --release --lib experiments::deck -- --include-ignored --nocapture` with the imported assets available to check balance and see the two-act win rate.
 
 ## The Painted Halls (experiment)
 An original **metroidvania**, native-only: one connected manor of sixteen rooms in six regions (Foyer, Hanging Garden, Cellars,

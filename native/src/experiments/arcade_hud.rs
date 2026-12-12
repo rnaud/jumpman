@@ -188,6 +188,7 @@ pub struct ArcadeHudPlugin;
 
 impl Plugin for ArcadeHudPlugin {
     fn build(&self, app: &mut App) {
+        app.add_systems(PreUpdate, direct_card_touch.after(crate::last_input::detect));
         app.init_resource::<ArcadeHud>().init_resource::<UiState>().add_systems(Update, (manage, update, card_buttons, overlay_display).chain().after(super::run_frame)).add_systems(Update, super::ghost_look::ghostify);
     }
 }
@@ -246,7 +247,7 @@ struct TrackMe;
 #[derive(Component)]
 struct RecordFlash;
 #[derive(Component)]
-struct KeyButton(KeyCode);
+pub(super) struct KeyButton(pub(super) KeyCode);
 
 fn layout_key(h: &ArcadeHud, touch: bool, area: &SafeArea) -> LayoutKey {
     LayoutKey {
@@ -669,8 +670,36 @@ fn update(
     }
 }
 
-fn card_buttons(q: Query<(&Interaction, &KeyButton), Changed<Interaction>>, mut clicks: ResMut<DockClicks>, state: Res<AppState>) {
-    if *state != AppState::Playing {
+// Use the bounds displayed when the finger landed, before the intro can switch layouts.
+// An offscreen camera (and some touch devices) has no mouse pointer for UI picking.
+fn direct_card_touch(
+    slot: Res<super::ExperimentSlot>,
+    state: Res<AppState>,
+    touches: Res<Touches>,
+    buttons: Query<(&KeyButton, &ComputedNode, &UiGlobalTransform, &InheritedVisibility)>,
+    mut clicks: ResMut<DockClicks>,
+) {
+    if *state != AppState::Playing || !matches!(slot.id, Some(super::ExperimentId::Race | super::ExperimentId::LastStar)) {
+        return;
+    }
+    for finger in touches.iter_just_pressed() {
+        if let Some((key, ..)) = buttons.iter().find(|(_, node, transform, visible)| {
+            let scale = node.inverse_scale_factor();
+            visible.get() && Rect::from_center_size(transform.translation * scale, node.size() * scale).contains(finger.start_position())
+        }) {
+            clicks.0.push(key.0);
+            break;
+        }
+    }
+}
+
+fn card_buttons(q: Query<(&Interaction, &KeyButton), Changed<Interaction>>, mut clicks: ResMut<DockClicks>, state: Res<AppState>, slot: Res<super::ExperimentSlot>, last: Res<crate::last_input::LastInput>) {
+    if matches!(slot.id, Some(super::ExperimentId::Race | super::ExperimentId::LastStar)) && last.touch() {
+        return;
+    }
+    // Endless Run routes touch presses before its card can change layout. Don't
+    // send the same key again here (a second track toggle would cancel the first).
+    if *state != AppState::Playing || super::runner_touch::swipes_on() {
         return;
     }
     for (i, b) in &q {

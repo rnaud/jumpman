@@ -623,6 +623,7 @@ pub enum EnemyKind {
     TetherHound,
     HornCaptain,
     FuseKing,
+    HoneyQueen,
     // Act 2: the high country.
     Peeper,
     Creepmite,
@@ -633,9 +634,10 @@ pub enum EnemyKind {
     Grabber,
     IvoryKeys,
     Bulwark,
+    StormOwl,
 }
 
-pub const ENEMY_KINDS: [EnemyKind; 22] = [
+pub const ENEMY_KINDS: [EnemyKind; 24] = [
     EnemyKind::Scuttler,
     EnemyKind::FusePup,
     EnemyKind::Rammer,
@@ -649,6 +651,7 @@ pub const ENEMY_KINDS: [EnemyKind; 22] = [
     EnemyKind::TetherHound,
     EnemyKind::HornCaptain,
     EnemyKind::FuseKing,
+    EnemyKind::HoneyQueen,
     EnemyKind::Peeper,
     EnemyKind::Creepmite,
     EnemyKind::Puffcap,
@@ -658,11 +661,12 @@ pub const ENEMY_KINDS: [EnemyKind; 22] = [
     EnemyKind::Grabber,
     EnemyKind::IvoryKeys,
     EnemyKind::Bulwark,
+    EnemyKind::StormOwl,
 ];
 
 pub struct EnemyInfo {
     pub name: &'static str,
-    pub model: &'static str,
+    pub model: Option<&'static str>,
     pub hp: (i32, i32),
     /// Model scale on the stage (1 = about Mario's height).
     pub scale: f32,
@@ -675,7 +679,7 @@ pub struct EnemyInfo {
 
 impl EnemyKind {
     pub fn info(self) -> EnemyInfo {
-        let i = |name, model, lo, hi, scale, hover, elite, boss| EnemyInfo { name, model, hp: (lo, hi), scale, hover, elite, boss, height: self.native_height() };
+        let i = |name, model, lo, hi, scale, hover, elite, boss| EnemyInfo { name, model: Some(model), hp: (lo, hi), scale, hover, elite, boss, height: self.native_height() };
         match self {
             EnemyKind::Scuttler => i("Scuttler", "actors/goomba/goomba_geo.glb", 13, 17, 1.5, 0.0, false, false),
             EnemyKind::FusePup => i("Fuse Pup", "actors/bobomb/black_bobomb_geo.glb", 11, 14, 0.8, 0.0, false, false),
@@ -690,6 +694,8 @@ impl EnemyKind {
             EnemyKind::TetherHound => i("Tether Hound", "actors/chain_chomp/chain_chomp_geo.glb", 54, 60, 0.7, 0.0, true, false),
             EnemyKind::HornCaptain => i("Horn Captain", "actors/bully/bully_boss_geo.glb", 62, 68, 1.0, 0.0, true, false),
             EnemyKind::FuseKing => i("Fuse King", "actors/king_bobomb/king_bobomb_geo.glb", 150, 150, 0.62, 0.0, false, true),
+            EnemyKind::HoneyQueen => EnemyInfo { name: "Honey Queen", model: None, hp: (170, 170), scale: 0.58, hover: 0.32, elite: false, boss: true, height: self.native_height() },
+            EnemyKind::StormOwl => EnemyInfo { name: "Storm Owl", model: None, hp: (215, 215), scale: 0.62, hover: 0.35, elite: false, boss: true, height: self.native_height() },
             EnemyKind::Peeper => i("Peeper", "actors/mr_i_eyeball/mr_i_geo.glb", 25, 30, 0.8, 0.35, false, false),
             EnemyKind::Creepmite => i("Creepmite", "actors/scuttlebug/scuttlebug_geo.glb", 19, 23, 0.9, 0.0, false, false),
             EnemyKind::Puffcap => i("Puffcap", "actors/snufit/snufit_geo.glb", 21, 25, 1.1, 0.45, false, false),
@@ -729,6 +735,7 @@ impl EnemyKind {
             EnemyKind::Grabber => 2.2,
             EnemyKind::IvoryKeys => 2.2,
             EnemyKind::Bulwark => 3.6,
+            EnemyKind::HoneyQueen | EnemyKind::StormOwl => 3.0,
         }
     }
     pub fn name(self) -> &'static str {
@@ -740,8 +747,16 @@ impl EnemyKind {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Counter {
+    Chain,
+    Shell(i32),
+    Stunned,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Intent {
+    pub counter: Option<Counter>,
     pub name: &'static str,
     pub dmg: i32,
     pub hits: i32,
@@ -968,6 +983,16 @@ impl Enemy {
                     _ => atk("Boom Stomp", 32, 1),
                 },
             },
+            EnemyKind::HoneyQueen => match t % 3 {
+                0 => Intent { counter: Some(Counter::Chain), ..atk("Royal Rush", if self.hp * 2 > self.max_hp { 6 } else { 8 }, 3) },
+                1 => Intent { name: "Honeycomb", shell: 10, junk: 1, buff: Some((Status::Pumped, 1)), ..Default::default() },
+                _ => atk("Sting", if self.hp * 2 > self.max_hp { 16 } else { 21 }, 1),
+            },
+            EnemyKind::StormOwl => match t % 3 {
+                0 => Intent { counter: Some(Counter::Shell(8)), ..atk("Thunderclap", if self.hp * 2 > self.max_hp { 24 } else { 32 }, 1) },
+                1 => atk("Twin Talons", 9, 2),
+                _ => Intent { shell: 10, ..buff("Gather Storm", Status::Pumped, 2) },
+            },
             // Act 2.
             EnemyKind::Peeper => match t % 3 {
                 0 => debuff("Stare Down", Status::Shaken, 2),
@@ -1106,6 +1131,13 @@ pub enum Ev {
     Lost,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct PlayPreview {
+    pub foe_hp: i32,
+    pub incoming: i32,
+    pub stuns: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct Combat {
     pub rng: Rng,
@@ -1130,6 +1162,9 @@ pub struct Combat {
     pub cards_played: u32,
     pub damage_dealt: i32,
     pub best_chain: i32,
+    pub peak_shell: i32,
+    pub most_cards_in_turn: u32,
+    cards_this_turn: u32,
     next_uid: u32,
     badge_used: bool,
     /// Smash special hits landed this turn (`smash_strike`, capped by [`SMASH_HITS_PER_TURN`]).
@@ -1183,6 +1218,9 @@ impl Combat {
             cards_played: 0,
             damage_dealt: 0,
             best_chain: 0,
+            peak_shell: 0,
+            most_cards_in_turn: 0,
+            cards_this_turn: 0,
             next_uid,
             badge_used: false,
             smash_hits: 0,
@@ -1235,6 +1273,7 @@ impl Combat {
 
     fn begin_turn(&mut self) {
         self.turn += 1;
+        self.cards_this_turn = 0;
         self.smash_hits = 0;
         self.shell = 0;
         self.chain = 0;
@@ -1252,6 +1291,7 @@ impl Combat {
             n += 2;
         }
         self.draw_cards(n);
+        self.check_counters();
     }
 
     pub fn draw_cards(&mut self, n: i32) {
@@ -1289,10 +1329,30 @@ impl Combat {
             return Err(PlayErr::Unplayable);
         }
         let c = inst.card.cost();
-        if c >= 0 && c > self.momentum {
+        // Star Spin needs at least one hit. A printed zero is always free.
+        if c > self.momentum || (c < 0 && self.momentum == 0) {
             return Err(PlayErr::NeedMomentum);
         }
         Ok(())
+    }
+
+    pub fn has_play(&self) -> bool {
+        (0..self.hand.len()).any(|i| self.can_play(i).is_ok())
+    }
+
+    /// Simulate on a copy so targeting accounts for Shell, multi-hit, recoil and relics without
+    /// consuming draws or changing the live event stream. Each targeted foe is an alternative.
+    pub fn preview_play(&self, idx: usize, foe: usize) -> Option<PlayPreview> {
+        self.can_play(idx).ok()?;
+        if !self.foes.get(foe)?.alive { return None; }
+        let mut preview = self.clone();
+        preview.play(idx, Some(foe)).ok()?;
+        Some(PlayPreview {
+            foe_hp: preview.foes[foe].hp,
+            incoming: (preview.incoming() - preview.shell).max(0),
+            stuns: self.foes[foe].intent.counter != Some(Counter::Stunned)
+                && preview.foes[foe].intent.counter == Some(Counter::Stunned),
+        })
     }
 
     /// Would playing `idx` right now extend the chain?
@@ -1315,6 +1375,7 @@ impl Combat {
             Who::Player => {
                 let amount = n + if with_tough { self.st.get(Status::Tough) } else { 0 };
                 self.shell += amount;
+                self.peak_shell = self.peak_shell.max(self.shell);
                 self.events.push(Ev::GainShell { who, amount, shell: self.shell });
             }
             Who::Foe(i) => {
@@ -1494,6 +1555,8 @@ impl Combat {
         self.events.push(Ev::Play { uid: inst.uid, target, mv: def.mv, attack });
         self.events.push(Ev::Momentum { now: self.momentum, chain: self.chain, link });
         self.cards_played += 1;
+        self.cards_this_turn += 1;
+        self.most_cards_in_turn = self.most_cards_in_turn.max(self.cards_this_turn);
         // Effects.
         for fx in card.fx() {
             if self.over() {
@@ -1501,6 +1564,7 @@ impl Combat {
             }
             self.run_fx(*fx, target, bonus, x, attack);
         }
+        self.check_counters();
         // Where the card goes.
         if def.kind == Kind::Power {
             self.exhaust.push(inst);
@@ -1631,7 +1695,23 @@ impl Combat {
             }
             Potion::StarBrew => self.add_status(Who::Player, Status::Pumped, 3),
         }
+        self.check_counters();
         Ok(())
+    }
+
+    // Replace the queued move immediately. Once earned, breaking the chain later is safe.
+    fn check_counters(&mut self) {
+        for (foe, f) in self.foes.iter_mut().enumerate() {
+            let met = match f.intent.counter {
+                Some(Counter::Chain) => self.chain >= 1,
+                Some(Counter::Shell(n)) => self.shell >= n,
+                _ => false,
+            };
+            if f.alive && met {
+                f.intent = Intent { name: "Stunned", counter: Some(Counter::Stunned), ..Default::default() };
+                self.events.push(Ev::Intent { foe });
+            }
+        }
     }
 
     /// End the player's turn and run the whole enemy turn; leaves the next player turn dealt.
@@ -1719,6 +1799,9 @@ impl Combat {
 
     fn foe_acts(&mut self, i: usize) {
         let it = self.foes[i].intent;
+        if it.counter == Some(Counter::Stunned) {
+            return;
+        }
         self.events.push(Ev::FoeActs { foe: i, attack: it.attacks() });
         if it.shell > 0 {
             self.gain_shell(Who::Foe(i), it.shell, true);
@@ -2001,6 +2084,42 @@ mod tests {
     }
 
     #[test]
+    fn preview_resolves_chain_and_shell_without_spending_the_card() {
+        let mut c = fight(5, Hero::Mario, &[EnemyKind::Slab, EnemyKind::Scuttler]);
+        put(&mut c, &["hop", "dive"]);
+        c.play(0, Some(0)).unwrap();
+        c.foes[0].shell = 3;
+        let before = c.foes[0].hp;
+        let preview = c.preview_play(0, 0).map(|p| p.foe_hp);
+        assert_eq!(preview, Some(before - 5));
+        assert_eq!(c.foes[0].hp, before);
+        assert_eq!(c.foes[0].shell, 3);
+        c.play(0, Some(0)).unwrap();
+        assert_eq!(Some(c.foes[0].hp), preview);
+    }
+
+    #[test]
+    fn playable_hand_accounts_for_free_cards_curses_and_x() {
+        let mut c = fight(5, Hero::Mario, &[EnemyKind::Slab]);
+        put(&mut c, &["pound", "bruise"]);
+        c.momentum = 1;
+        assert!(!c.has_play());
+        put(&mut c, &["star_spin", "bruise"]);
+        assert!(c.has_play());
+        c.momentum = 0;
+        assert!(!c.has_play());
+        assert_eq!(c.play(0, Some(0)), Err(PlayErr::NeedMomentum));
+        put(&mut c, &["run_up", "pound"]);
+        assert!(c.has_play());
+        c.play(0, None).unwrap();
+        assert!(c.has_play());
+        c.play(0, Some(0)).unwrap();
+        assert!(!c.has_play());
+        c.end_turn();
+        assert!(c.has_play());
+    }
+
+    #[test]
     fn x_cost_spends_everything() {
         let mut c = fight(5, Hero::Mario, &[EnemyKind::Slab]);
         c.hand.clear();
@@ -2125,6 +2244,62 @@ mod tests {
     }
 
     #[test]
+    fn queen_stun_survives_a_broken_chain_but_only_stops_one_attack() {
+        let mut c = fight(3, Hero::Mario, &[EnemyKind::HoneyQueen]);
+        put(&mut c, &["hop", "dive", "punch"]);
+        let hp = c.hp;
+        assert_eq!(c.incoming(), 18);
+        c.play(0, None).unwrap();
+        assert_eq!(c.incoming(), 18);
+        c.play(0, None).unwrap();
+        assert_eq!(c.foes[0].intent.counter, Some(Counter::Stunned));
+        assert_eq!(c.incoming(), 0);
+        c.play(0, None).unwrap();
+        assert_eq!(c.chain, 0);
+        c.end_turn();
+        assert_eq!(c.hp, hp);
+        assert_eq!(c.foes[0].intent.name, "Honeycomb");
+        c.end_turn();
+        c.end_turn();
+        assert_eq!(c.foes[0].intent.counter, Some(Counter::Chain));
+        let damage = c.incoming();
+        let hp = c.hp;
+        c.end_turn();
+        assert_eq!(c.hp, hp - damage);
+        assert!(damage > 18);
+    }
+
+    #[test]
+    fn owl_checks_current_shell_from_cards_and_brews() {
+        for use_brew in [true, false] {
+            let mut c = fight(1, Hero::Mario, &[EnemyKind::StormOwl]);
+            put(&mut c, &["crouch", "crouch"]);
+            c.play(0, None).unwrap();
+            assert_eq!(c.shell, 5);
+            assert_eq!(c.incoming(), 24);
+            let preview = c.preview_play(0, 0).unwrap();
+            assert!(preview.stuns);
+            assert_eq!(preview.incoming, 0);
+            assert_eq!(c.incoming() - c.shell, 19);
+            if use_brew {
+                c.potions[0] = Some(Potion::ShellBrew);
+                c.use_potion(0, None).unwrap();
+            } else {
+                c.play(0, None).unwrap();
+            }
+            assert_eq!(c.incoming(), 0);
+            c.end_turn();
+            assert_eq!(c.hp, c.max_hp);
+            assert_eq!(c.shell, 0);
+            assert_eq!(c.incoming(), 18);
+            c.end_turn();
+            c.end_turn();
+            assert_eq!(c.foes[0].intent.counter, Some(Counter::Shell(8)));
+            assert!(c.incoming() > 24, "previous Shell does not carry over");
+        }
+    }
+
+    #[test]
     fn boss_phases_progress_with_health() {
         let mut rng = Rng::new(1);
         let mut boss = Enemy::new(EnemyKind::FuseKing, &mut rng);
@@ -2167,12 +2342,14 @@ mod tests {
                 assert!(!it.name.is_empty());
                 e.acts += 1;
             }
-            assert!(std::path::Path::new(&format!("{}/../assets/{}", env!("CARGO_MANIFEST_DIR"), k.info().model)).exists(), "{} model missing", k.name());
+            if let Some(model) = k.info().model {
+                assert!(crate::asset_root_path().join(model).exists(), "{} model missing", k.name());
+            }
         }
         assert!(ENEMY_KINDS.iter().filter(|k| !k.info().elite && !k.info().boss).count() >= 10);
         for act in [1u8, 2] {
             assert_eq!(ENEMY_KINDS.iter().filter(|k| k.info().elite && k.act() == act).count(), 2, "two elites in act {act}");
-            assert_eq!(ENEMY_KINDS.iter().filter(|k| k.info().boss && k.act() == act).count(), 1, "one boss in act {act}");
+            assert_eq!(ENEMY_KINDS.iter().filter(|k| k.info().boss && k.act() == act).count(), 2, "two bosses in act {act}");
         }
     }
 

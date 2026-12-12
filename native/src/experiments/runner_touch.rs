@@ -1,57 +1,36 @@
-//! Endless Run's one-finger controls on a touch screen: swipe left / right to change lane, tap (or swipe up) to jump and
-//! keep the finger down after the tap for a higher jump, swipe down to long jump.
-//!
-//! While Endless Run is up and the last device used was a touch screen ([`crate::last_input`]), [`read_swipes`] hides the
-//! shared stick and A / B / Z buttons (the pause button stays), reads every finger from Bevy's `Touches` and turns it into
-//! [`Gesture`]s with a [`SwipeTracker`]. A swipe fires as soon as the finger has moved [`SWIPE_PX`], not on release, and every
-//! finger is tracked on its own, so quick swipes one after another (or with a second finger) all count. Fingers that land on
-//! the pause button (or the top-bar button beside it) or in the bottom safe-area strip (the iPhone's home-indicator gesture)
-//! are ignored. The gestures go through a small queue to the runner's 30 Hz step, where a [`SwipeDriver`] turns them into
-//! discrete lanes (the stick then steers to the lane's centre) and the A / Z presses a keyboard player would make.
-//!
-//! The keyboard and the gamepad are untouched: they keep the analog steering and the A / Z+A buttons, and the overlay comes
-//! back as soon as either is used. `JUMPMAN_TOUCH_SCRIPT=...,3:swipe=left,4:swipe=down` (see `touch_script`) drives real
-//! swipes headlessly.
+//! Endless Run gestures. A swipe commits on crossing the threshold. A tap commits on release,
+//! so starting a slower swipe never spends a jump. The fixed-step driver also accepts pad and keyboard.
+use super::runner_gen::LANES;
 use crate::last_input::LastInput;
 use crate::safe_area::SafeArea;
 use crate::shell::AppState;
 use crate::touch::{pause_rect, TouchControls};
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
-use jumpman_sim::state::{ControllerSnapshot, A_BUTTON, Z_TRIG};
+use jumpman_sim::mario_runtime::MarioRuntime;
+use jumpman_sim::state::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 /// Finger travel (logical px) that makes a swipe. It fires the moment the finger gets this far.
-pub const SWIPE_PX: f32 = 34.0;
-/// A finger held still this long is a held jump (the jump starts now and A stays down until the finger lifts).
-pub const HOLD_SECS: f32 = 0.1;
-/// The three lanes across the track (Z, in SM64 units): the coin lines, the open side of every pillar, the narrow
-/// bridges (at -200 / 0 / 200, at least 300 wide) and the split bridges (at +-380, at least 320 wide) all hold one.
-pub const LANES: [f64; 3] = [-300.0, 0.0, 300.0];
-/// How hard the lanes may turn the runner (the keyboard's and the pad's analog steering stops at 0.55 of the stick).
-pub const LANE_STEER: f64 = 0.85;
-/// Ticks of A for a tap, a swipe up and at least for a held jump (SM64 cuts the rise once A is up: 3 is the
-/// autopilot's short hop, 10 the full jump).
-pub const TAP_TICKS: u32 = 5;
-pub const FULL_TICKS: u32 = 10;
-/// A long jump asked for in the air waits this many ticks for the ground (Z in the air would ground-pound).
-pub const LONG_BUFFER: u32 = 8;
+pub const SWIPE_PX: f32 = 24.0;
+const TAP_SECS: f32 = 0.32;
+const TAP_SLOP: f32 = 16.0;
+/// All durations are fixed steps at 30 Hz.
+pub const SLIDE_TICKS: u32 = 23;
+const JUMP_BUFFER: u32 = 5;
+/// A tap completes on release. Allow 100 ms after running off an edge.
+const EDGE_GRACE: u32 = 3;
+const SLIDE_BUFFER: u32 = 10;
+const LANE_STEP: f64 = 50.0;
 
-/// One finger gesture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gesture {
     Left,
     Right,
-    /// Swipe up: a full jump.
     Up,
-    /// Swipe down: a long jump.
     Down,
-    /// A quick tap: a jump.
     Tap,
-    /// The finger stayed down after touching: a jump that lasts until [`Gesture::HoldEnd`].
-    HoldStart,
-    HoldEnd,
 }
 
 /// Which way a finger that moved `d` (screen px, y down) swiped, once it has moved [`SWIPE_PX`].
@@ -78,7 +57,7 @@ struct Finger {
     origin: Vec2,
     t0: f32,
     swiped: bool,
-    holding: bool,
+    dragged: bool,
 }
 
 /// Turns fingers into gestures. Times are seconds on any clock.
@@ -90,148 +69,165 @@ pub struct SwipeTracker {
 impl SwipeTracker {
     pub fn press(&mut self, id: u64, pos: Vec2, t: f32) {
         if !self.fingers.iter().any(|f| f.id == id) {
-            self.fingers.push(Finger { id, origin: pos, t0: t, swiped: false, holding: false });
+            self.fingers.push(Finger {
+                id,
+                origin: pos,
+                t0: t,
+                swiped: false,
+                dragged: false,
+            });
         }
     }
 
-    /// The finger is now at `pos`: a swipe once it is [`SWIPE_PX`] from where it touched. One swipe per finger; a finger
-    /// already holding a jump may still slide sideways to change lane.
     pub fn moved(&mut self, id: u64, pos: Vec2) -> Option<Gesture> {
         let f = self.fingers.iter_mut().find(|f| f.id == id)?;
         if f.swiped {
             return None;
         }
-        let g = classify(pos - f.origin)?;
-        if f.holding && !matches!(g, Gesture::Left | Gesture::Right) {
-            return None;
-        }
+        let delta = pos - f.origin;
+        f.dragged |= delta.length() > TAP_SLOP;
+        let gesture = classify(delta)?;
         f.swiped = true;
-        Some(g)
+        Some(gesture)
     }
 
-    /// Fingers held still for [`HOLD_SECS`] start a held jump.
-    pub fn tick(&mut self, t: f32) -> Vec<Gesture> {
-        let mut out = vec![];
-        for f in &mut self.fingers {
-            if !f.swiped && !f.holding && t - f.t0 >= HOLD_SECS {
-                f.holding = true;
-                out.push(Gesture::HoldStart);
-            }
-        }
-        out
-    }
-
-    /// The finger lifted: a tap if it neither swiped nor held, the end of its held jump if it held.
-    pub fn release(&mut self, id: u64) -> Option<Gesture> {
+    pub fn release(&mut self, id: u64, t: f32) -> Option<Gesture> {
         let i = self.fingers.iter().position(|f| f.id == id)?;
         let f = self.fingers.remove(i);
-        if f.holding {
-            Some(Gesture::HoldEnd)
-        } else if !f.swiped {
-            Some(Gesture::Tap)
-        } else {
-            None
+        (!f.swiped && !f.dragged && t - f.t0 <= TAP_SECS).then_some(Gesture::Tap)
+    }
+
+    pub fn cancel(&mut self, id: u64) {
+        self.fingers.retain(|f| f.id != id);
+    }
+}
+
+pub fn nearest_lane(z: f64) -> usize {
+    (0..LANES.len())
+        .min_by(|a, b| (LANES[*a] - z).abs().total_cmp(&(LANES[*b] - z).abs()))
+        .unwrap()
+}
+
+/// Lateral travel is independent of forward speed, jumping and sliding. Multiple flicks
+/// change the destination immediately, but the body still travels through each lane.
+#[derive(Debug, Clone)]
+pub struct SwipeDriver {
+    pub lane: usize,
+    side: i8,
+    down: bool,
+    edge_left: u32,
+    jump_wait: u32,
+    slide_wait: u32,
+    slide_left: u32,
+    jump_hold: u32,
+}
+
+impl Default for SwipeDriver {
+    fn default() -> Self {
+        Self {
+            lane: 1,
+            side: 0,
+            down: false,
+            edge_left: 0,
+            jump_wait: 0,
+            slide_wait: 0,
+            slide_left: 0,
+            jump_hold: 0,
         }
     }
-
-    /// The system took the finger away (a call, a gesture of the OS): no tap, but a held jump ends.
-    pub fn cancel(&mut self, id: u64) -> Option<Gesture> {
-        let i = self.fingers.iter().position(|f| f.id == id)?;
-        self.fingers.remove(i).holding.then_some(Gesture::HoldEnd)
-    }
-
-    /// Forget every finger (a menu opened, the device changed); a held jump ends.
-    pub fn clear(&mut self) -> Option<Gesture> {
-        let held = self.fingers.iter().any(|f| f.holding);
-        self.fingers.clear();
-        held.then_some(Gesture::HoldEnd)
-    }
-}
-
-/// The lane index (0..3) closest to `z`.
-pub fn nearest_lane(z: f64) -> usize {
-    (0..LANES.len()).min_by(|a, b| (LANES[*a] - z).abs().total_cmp(&(LANES[*b] - z).abs())).unwrap_or(1)
-}
-
-/// The steering the runner gets for lane `lane` with Mario at `z`, as a stick x in [-64, 64] (before the runner's own
-/// 0.55 steering scale): full lock until he is close, then easing in so he settles on the lane without weaving.
-pub fn lane_stick(lane: usize, z: f64) -> f64 {
-    ((LANES[lane.min(LANES.len() - 1)] - z) / 110.0).clamp(-1.0, 1.0) * 64.0
-}
-
-/// Endless Run's side of the swipes: the lane Mario holds and the A / Z presses still to send.
-#[derive(Default, Debug, Clone)]
-pub struct SwipeDriver {
-    /// `None` until the first step (then the lane nearest Mario).
-    pub lane: Option<usize>,
-    /// Ticks of A still to hold for the current jump.
-    a_left: u32,
-    /// A finger is holding the current jump.
-    held: bool,
-    /// A jump to press on the next step (with how long to hold it).
-    jump: Option<u32>,
-    /// Ticks a long jump still waits for the ground; and Z went down last step (A follows now).
-    long_wait: u32,
-    long_z: bool,
 }
 
 impl SwipeDriver {
     pub fn gesture(&mut self, g: Gesture) {
-        let lane = self.lane.unwrap_or(1);
         match g {
-            Gesture::Left => self.lane = Some(lane.saturating_sub(1)),
-            Gesture::Right => self.lane = Some((lane + 1).min(LANES.len() - 1)),
-            Gesture::Up => self.jump = Some(FULL_TICKS),
-            Gesture::Tap => self.jump = Some(TAP_TICKS),
-            Gesture::HoldStart => {
-                self.jump = Some(TAP_TICKS);
-                self.held = true;
+            Gesture::Left => self.lane = self.lane.saturating_sub(1),
+            Gesture::Right => self.lane = (self.lane + 1).min(LANES.len() - 1),
+            Gesture::Up | Gesture::Tap => {
+                self.jump_wait = JUMP_BUFFER;
+                self.slide_wait = 0;
             }
-            Gesture::HoldEnd => self.held = false,
-            Gesture::Down => self.long_wait = LONG_BUFFER,
+            Gesture::Down => {
+                self.slide_wait = SLIDE_BUFFER;
+                self.jump_wait = 0;
+                self.jump_hold = 0;
+            }
         }
     }
 
-    /// Fill this step's controller: steer for the lane, press and hold A for a jump, Z then Z + A for a long jump.
-    /// `grounded` = Mario is not airborne.
-    pub fn apply(&mut self, grounded: bool, z: f64, c: &mut ControllerSnapshot) {
-        let lane = *self.lane.get_or_insert_with(|| nearest_lane(z));
-        c.stick_x = lane_stick(lane, z);
-        if self.long_z {
-            // SM64's long jump: Z while running starts a crouch slide, A during it leaps.
-            self.long_z = false;
-            c.button_down |= Z_TRIG | A_BUTTON;
-            c.button_pressed |= A_BUTTON;
-            self.a_left = FULL_TICKS;
-            self.held = false;
-            self.jump = None;
-            return;
+    pub fn controller(&mut self, input: &ControllerSnapshot) {
+        // A held stick shouldn't repeat through both lanes. Rearm near neutral.
+        let x = input.stick_x;
+        let side = if x.abs() < 16. {
+            0
+        } else if x.abs() > 28. {
+            x.signum() as i8
+        } else {
+            self.side
+        };
+        if side != self.side && side != 0 {
+            self.gesture(if side > 0 { Gesture::Right } else { Gesture::Left });
         }
-        if self.long_wait > 0 {
+        self.side = side;
+        let down = input.stick_y < -32.;
+        if input.button_pressed & A_BUTTON != 0 {
+            self.gesture(Gesture::Tap);
+        } else if (down && !self.down) || input.button_pressed & Z_TRIG != 0 {
+            self.gesture(Gesture::Down);
+        }
+        self.down = down;
+    }
+
+    pub fn apply(&mut self, m: &mut MarioRuntime) -> ControllerSnapshot {
+        let mut c = ControllerSnapshot::default();
+        let grounded = m.action & ACT_FLAG_AIR == 0;
+        let can_move = m.action & (ACT_FLAG_INTANGIBLE | ACT_FLAG_INVULNERABLE) == 0;
+        if can_move {
+            m.pos[2] += (LANES[self.lane] - m.pos[2]).clamp(-LANE_STEP, LANE_STEP);
+        }
+        if grounded && can_move {
+            self.edge_left = EDGE_GRACE;
+        }
+        let late = m.action == ACT_FREEFALL && self.edge_left > 0;
+        if !grounded {
+            self.edge_left = self.edge_left.saturating_sub(1);
+        }
+        if (grounded || late) && can_move && self.jump_wait > 0 {
+            self.edge_left = 0;
+            self.jump_wait = 0;
+            self.slide_left = 0;
+            // Resolve a tap on the landing frame or during a slide as an ordinary running jump.
+            // Forwarding A during a crouch slide would trigger the base game's long jump.
+            m.set_action(ACT_JUMP, 0.);
+            self.jump_hold = 10;
+        } else if self.slide_wait > 0 && can_move {
+            self.edge_left = 0;
             if grounded {
-                self.long_wait = 0;
-                self.long_z = true;
-                c.button_down |= Z_TRIG;
-                c.button_pressed |= Z_TRIG;
-                return;
+                self.slide_left = SLIDE_TICKS;
+                self.slide_wait = 0;
+            } else {
+                // Quick descent still needs a floor. Never snap across an open gap.
+                m.vel[1] = m.vel[1].min(-52.);
             }
-            self.long_wait -= 1;
         }
-        if let Some(ticks) = self.jump.take() {
+        self.jump_wait = self.jump_wait.saturating_sub(1);
+        self.slide_wait = self.slide_wait.saturating_sub(1);
+        if !grounded || !can_move {
+            self.slide_left = 0;
+        } else if self.slide_left > 0 {
+            self.slide_left -= 1;
+            if m.action != ACT_CROUCH_SLIDE {
+                m.set_action(ACT_CROUCH_SLIDE, 0.);
+            }
+            jumpman_sim::mario_helpers::mario_set_forward_vel(&mut m.state, 32.);
+            c.button_down |= Z_TRIG;
+        } else if m.action == ACT_CROUCH_SLIDE {
+            m.set_action(ACT_WALKING, 0.);
+        }
+        if self.jump_hold > 0 {
             c.button_down |= A_BUTTON;
-            c.button_pressed |= A_BUTTON;
-            self.a_left = ticks.saturating_sub(1);
-            return;
+            self.jump_hold -= 1;
         }
-        if self.a_left > 0 || self.held {
-            self.a_left = self.a_left.saturating_sub(1);
-            c.button_down |= A_BUTTON;
-        }
-    }
-
-    /// A new run, or the run is not being played: no lane yet, nothing pending.
-    pub fn reset(&mut self) {
-        *self = Self::default();
+        c
     }
 }
 
@@ -265,7 +261,13 @@ pub struct RunnerTouchPlugin;
 
 impl Plugin for RunnerTouchPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(PreUpdate, read_swipes.after(crate::touch::drive_touch).after(crate::last_input::detect).run_if(resource_exists::<RunnerTouch>));
+        app.add_systems(
+            PreUpdate,
+            read_swipes
+                .after(crate::touch::drive_touch)
+                .after(crate::last_input::detect)
+                .run_if(resource_exists::<RunnerTouch>),
+        );
     }
 }
 
@@ -278,7 +280,7 @@ pub fn swipe_zone_allows(pos: Vec2, size: Vec2, area: &SafeArea, top_extra: Opti
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn read_swipes(
+fn read_swipes(
     touches: Res<Touches>,
     time: Res<Time<Real>>,
     last: Option<Res<LastInput>>,
@@ -287,6 +289,8 @@ pub fn read_swipes(
     area: Res<SafeArea>,
     mut tc: ResMut<TouchControls>,
     mut rt: ResMut<RunnerTouch>,
+    buttons: Query<(&super::arcade_hud::KeyButton, &ComputedNode, &UiGlobalTransform, &InheritedVisibility)>,
+    mut clicks: ResMut<super::dock::DockClicks>,
 ) {
     let on = last.is_some_and(|l| l.touch());
     if on != rt.on {
@@ -299,27 +303,33 @@ pub fn read_swipes(
     let playing = state.is_none_or(|s| *s == AppState::Playing);
     let Ok(window) = windows.single() else { return };
     if !on || !playing {
-        push(rt.tracker.clear());
+        rt.tracker.fingers.clear();
+        drain();
         return;
     }
     let t = time.elapsed_secs();
     let mut out = vec![];
     for f in touches.iter_just_pressed() {
-        if swipe_zone_allows(f.start_position(), window.size(), &area, tc.top_extra) {
+        // Hit-test the card the player saw, before the first touch can rebuild the
+        // keyboard layout. A button finger never becomes a jump or a buffered swipe.
+        if let Some((key, ..)) = buttons.iter().find(|(_, node, transform, visible)| {
+            let scale = node.inverse_scale_factor();
+            visible.get() && Rect::from_center_size(transform.translation * scale, node.size() * scale).contains(f.start_position())
+        }) {
+            clicks.0.push(key.0);
+        } else if swipe_zone_allows(f.start_position(), window.size(), &area, tc.top_extra) {
             rt.tracker.press(f.id(), f.start_position(), t);
         }
     }
     for f in touches.iter() {
         out.extend(rt.tracker.moved(f.id(), f.position()));
     }
-    // A finger that touched and moved in the same frame has its swipe above; only still fingers become a hold.
-    out.extend(rt.tracker.tick(t));
     for f in touches.iter_just_released() {
         out.extend(rt.tracker.moved(f.id(), f.position()));
-        out.extend(rt.tracker.release(f.id()));
+        out.extend(rt.tracker.release(f.id(), t));
     }
     for f in touches.iter_just_canceled() {
-        out.extend(rt.tracker.cancel(f.id()));
+        rt.tracker.cancel(f.id());
     }
     if !out.is_empty() {
         crate::touch::touch_log(format_args!("runner swipes {out:?}"));
@@ -348,156 +358,84 @@ mod tests {
     use super::*;
 
     #[test]
-    fn swipes_are_classified_by_their_main_direction() {
-        assert_eq!(classify(Vec2::new(20.0, 5.0)), None, "too short");
-        assert_eq!(classify(Vec2::new(-40.0, 10.0)), Some(Gesture::Left));
-        assert_eq!(classify(Vec2::new(40.0, -12.0)), Some(Gesture::Right));
-        assert_eq!(classify(Vec2::new(8.0, -40.0)), Some(Gesture::Up), "screen y grows downward");
-        assert_eq!(classify(Vec2::new(-10.0, 38.0)), Some(Gesture::Down));
-        assert_eq!(classify(Vec2::new(26.0, 26.0)), Some(Gesture::Down), "a diagonal past the threshold still counts");
-    }
-
-    #[test]
-    fn a_swipe_fires_while_the_finger_is_still_moving() {
+    fn a_swipe_fires_once_and_a_slow_drag_never_spends_a_jump() {
         let mut t = SwipeTracker::default();
-        t.press(1, Vec2::new(400.0, 200.0), 0.0);
-        assert_eq!(t.moved(1, Vec2::new(380.0, 202.0)), None, "20 px is not a swipe yet");
-        assert_eq!(t.moved(1, Vec2::new(362.0, 204.0)), Some(Gesture::Left), "38 px: fired before the finger lifts");
-        assert_eq!(t.moved(1, Vec2::new(300.0, 204.0)), None, "one swipe per finger: a long drag is not three lanes");
-        assert!(t.tick(0.5).is_empty(), "a finger that swiped never turns into a held jump");
-        assert_eq!(t.release(1), None, "and its release is not a tap");
-    }
-
-    #[test]
-    fn quick_consecutive_swipes_all_count() {
-        let mut t = SwipeTracker::default();
-        let mut got = vec![];
-        for (i, dx) in [40.0, 40.0, -40.0].into_iter().enumerate() {
-            let id = i as u64 + 1;
-            let t0 = i as f32 * 0.06;
-            t.press(id, Vec2::new(400.0, 200.0), t0);
-            got.extend(t.moved(id, Vec2::new(400.0 + dx, 200.0)));
-            got.extend(t.tick(t0 + 0.02));
-            got.extend(t.release(id));
+        for (delta, gesture) in [
+            ((-26., 9.), Gesture::Left),
+            ((26., 0.), Gesture::Right),
+            ((5., -26.), Gesture::Up),
+            ((-9., 26.), Gesture::Down),
+        ] {
+            t.press(1, Vec2::ZERO, 0.);
+            assert_eq!(t.moved(1, Vec2::from(delta) * 0.7), None);
+            assert_eq!(t.moved(1, Vec2::from(delta)), Some(gesture));
+            assert_eq!(t.moved(1, Vec2::new(150., 100.)), None);
+            assert_eq!(t.release(1, 0.4), None);
         }
-        assert_eq!(got, vec![Gesture::Right, Gesture::Right, Gesture::Left]);
-        // A second finger swipes while the first is still down.
-        t.press(10, Vec2::new(300.0, 200.0), 1.0);
-        t.press(11, Vec2::new(500.0, 200.0), 1.01);
-        assert_eq!(t.moved(11, Vec2::new(500.0, 250.0)), Some(Gesture::Down));
-        assert_eq!(t.moved(10, Vec2::new(300.0, 150.0)), Some(Gesture::Up));
     }
 
     #[test]
-    fn a_tap_jumps_and_a_held_tap_holds_the_jump() {
+    fn tap_hold_cancel_and_simultaneous_fingers() {
         let mut t = SwipeTracker::default();
-        t.press(1, Vec2::new(400.0, 200.0), 0.0);
-        assert_eq!(t.moved(1, Vec2::new(405.0, 198.0)), None, "a little slop is still a tap");
-        assert!(t.tick(0.05).is_empty());
-        assert_eq!(t.release(1), Some(Gesture::Tap));
-        t.press(2, Vec2::new(400.0, 200.0), 1.0);
-        assert!(t.tick(1.05).is_empty());
-        assert_eq!(t.tick(1.0 + HOLD_SECS), vec![Gesture::HoldStart]);
-        assert!(t.tick(1.5).is_empty(), "the hold starts once");
-        assert_eq!(t.moved(2, Vec2::new(400.0, 150.0)), None, "no swipe up out of a held jump");
-        assert_eq!(t.moved(2, Vec2::new(450.0, 200.0)), Some(Gesture::Right), "but a lane change mid-jump");
-        assert_eq!(t.release(2), Some(Gesture::HoldEnd));
-        t.press(3, Vec2::ZERO, 2.0);
-        t.tick(2.5);
-        assert_eq!(t.cancel(3), Some(Gesture::HoldEnd), "a cancelled hold still lets go of A");
-        t.press(4, Vec2::ZERO, 3.0);
-        assert_eq!(t.cancel(4), None, "a cancelled touch is no tap");
-        t.press(5, Vec2::ZERO, 4.0);
-        t.tick(4.5);
-        assert_eq!(t.clear(), Some(Gesture::HoldEnd));
+        t.press(1, Vec2::ZERO, 0.);
+        t.press(2, Vec2::ZERO, 0.);
+        assert_eq!(t.moved(1, Vec2::new(7., 3.)), None);
+        assert_eq!(t.moved(2, Vec2::Y * 40.), Some(Gesture::Down));
+        assert_eq!(t.release(1, 0.15), Some(Gesture::Tap));
+        assert_eq!(t.release(2, 0.2), None);
+        t.press(3, Vec2::ZERO, 0.);
+        assert_eq!(t.release(3, 1.), None);
+        t.press(4, Vec2::ZERO, 0.);
+        t.cancel(4);
+        assert_eq!(t.release(4, 0.1), None);
+        t.press(5, Vec2::ZERO, 0.);
+        t.moved(5, Vec2::X * 20.);
+        assert_eq!(t.release(5, 0.2), None);
+    }
+
+    #[test]
+    fn stick_has_one_step_per_deflection_and_swipes_stop_at_edges() {
+        let mut d = SwipeDriver::default();
+        let mut c = ControllerSnapshot::default();
+        c.stick_x = -64.;
+        d.controller(&c);
+        assert_eq!(d.lane, 0);
+        c.stick_x = 64.;
+        for _ in 0..12 {
+            d.controller(&c);
+        }
+        assert_eq!(d.lane, 1);
+        d.gesture(Gesture::Right);
+        d.gesture(Gesture::Right);
+        assert_eq!(d.lane, 2);
+        for _ in 0..3 {
+            d.gesture(Gesture::Left);
+        }
+        assert_eq!(d.lane, 0);
     }
 
     #[test]
     fn the_pause_button_and_the_home_indicator_strip_start_no_swipe() {
         let size = Vec2::new(844.0, 390.0);
-        let area = SafeArea { left: 47.0, right: 47.0, bottom: 21.0, top: 0.0 };
+        let area = SafeArea {
+            left: 47.0,
+            right: 47.0,
+            bottom: 21.0,
+            top: 0.0,
+        };
         let pause = pause_rect(size, area.right, area.top);
         assert!(!swipe_zone_allows(pause.center(), size, &area, None));
-        assert!(!swipe_zone_allows(pause.min - Vec2::splat(4.0), size, &area, None), "nor a near miss of it");
+        assert!(
+            !swipe_zone_allows(pause.min - Vec2::splat(4.0), size, &area, None),
+            "nor a near miss of it"
+        );
         assert!(!swipe_zone_allows(Vec2::new(420.0, 380.0), size, &area, None), "home indicator strip");
         assert!(swipe_zone_allows(Vec2::new(420.0, 200.0), size, &area, None));
-        assert!(swipe_zone_allows(Vec2::new(30.0, 300.0), size, &area, None), "a thumb resting over the notch side still swipes");
+        assert!(
+            swipe_zone_allows(Vec2::new(30.0, 300.0), size, &area, None),
+            "a thumb resting over the notch side still swipes"
+        );
         let extra = Rect::new(600.0, 30.0, 640.0, 70.0);
         assert!(!swipe_zone_allows(extra.center(), size, &area, Some(extra)));
-    }
-
-    fn step(d: &mut SwipeDriver, grounded: bool, z: f64) -> ControllerSnapshot {
-        let mut c = ControllerSnapshot::default();
-        d.apply(grounded, z, &mut c);
-        c
-    }
-
-    #[test]
-    fn lane_swipes_move_one_lane_and_stop_at_the_edges() {
-        let mut d = SwipeDriver::default();
-        step(&mut d, true, 20.0);
-        assert_eq!(d.lane, Some(1), "starts in the lane nearest Mario");
-        d.gesture(Gesture::Right);
-        assert_eq!(d.lane, Some(2));
-        assert!(step(&mut d, true, 0.0).stick_x > 60.0, "steers right, hard");
-        assert!(step(&mut d, true, 290.0).stick_x.abs() < 10.0, "eases off on the lane");
-        d.gesture(Gesture::Right);
-        assert_eq!(d.lane, Some(2), "no lane past the edge");
-        d.gesture(Gesture::Left);
-        d.gesture(Gesture::Left);
-        d.gesture(Gesture::Left);
-        assert_eq!(d.lane, Some(0));
-        assert!(step(&mut d, true, 300.0).stick_x < -60.0);
-        let mut fresh = SwipeDriver::default();
-        step(&mut fresh, true, -260.0);
-        assert_eq!(fresh.lane, Some(0));
-    }
-
-    #[test]
-    fn taps_swipes_and_holds_press_and_hold_a() {
-        let a_ticks = |d: &mut SwipeDriver| {
-            let first = step(d, true, 0.0);
-            assert_eq!(first.button_pressed & A_BUTTON, A_BUTTON, "A pressed at once");
-            let mut n = 1;
-            while step(d, false, 0.0).button_down & A_BUTTON != 0 {
-                n += 1;
-                assert!(n < 100);
-            }
-            n
-        };
-        let mut d = SwipeDriver::default();
-        d.gesture(Gesture::Tap);
-        assert_eq!(a_ticks(&mut d), TAP_TICKS);
-        d.gesture(Gesture::Up);
-        assert_eq!(a_ticks(&mut d), FULL_TICKS, "a swipe up is the full jump");
-        // Held: A stays down until the finger lifts.
-        d.gesture(Gesture::HoldStart);
-        assert_ne!(step(&mut d, true, 0.0).button_pressed & A_BUTTON, 0);
-        for _ in 0..20 {
-            assert_ne!(step(&mut d, false, 0.0).button_down & A_BUTTON, 0);
-        }
-        d.gesture(Gesture::HoldEnd);
-        assert_eq!(step(&mut d, false, 0.0).button_down & A_BUTTON, 0);
-    }
-
-    #[test]
-    fn a_swipe_down_is_z_then_a_and_waits_for_the_ground() {
-        let mut d = SwipeDriver::default();
-        d.gesture(Gesture::Down);
-        // In the air: no Z (that would be a ground pound), it waits.
-        for _ in 0..3 {
-            assert_eq!(step(&mut d, false, 0.0).button_down, 0);
-        }
-        let z = step(&mut d, true, 0.0);
-        assert_eq!((z.button_pressed, z.button_down), (Z_TRIG, Z_TRIG));
-        let a = step(&mut d, true, 0.0);
-        assert_eq!(a.button_pressed, A_BUTTON);
-        assert_eq!(a.button_down, A_BUTTON | Z_TRIG);
-        // Too long in the air: dropped.
-        d.gesture(Gesture::Down);
-        for _ in 0..LONG_BUFFER + 2 {
-            step(&mut d, false, 0.0);
-        }
-        assert_eq!(step(&mut d, true, 0.0).button_pressed & Z_TRIG, 0);
     }
 }

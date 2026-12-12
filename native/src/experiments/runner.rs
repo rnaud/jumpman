@@ -1,5 +1,5 @@
 //! Endless Run (`runner.ts`): Mario auto-runs down a generated track using his real SM64
-//! physics. You steer, jump, long-jump and dive; one fall ends the run.
+//! physics. You change lanes, jump and slide; one fall ends the run.
 //!
 //! Daily runs record your best attempt and replay it as a blue ghost Mario (a second skinned
 //! Mario fed from recorded frames). Blocks use the real SM64 textures, per theme, with distance
@@ -55,6 +55,13 @@ const RETRY_LOCK: u32 = 8;
 /// Mario's body for the boulders: a 37-unit cylinder 160 tall (SM64's hitbox).
 const MARIO_R: f64 = 37.0;
 const MARIO_H: f64 = 160.0;
+
+fn hits_obstacle(b: &Block, feet: [f64; 3], sliding: bool) -> bool {
+    let [x, y, z] = feet;
+    let h = if sliding { 90. } else { MARIO_H };
+    x + MARIO_R >= b.x0 && x - MARIO_R <= b.x1 && (z - b.z).abs() < b.width / 2. + MARIO_R
+        && y < b.top && y + h > b.top - b.height
+}
 
 /// The horizontal move (x, z) that puts Mario (feet at `m`) outside a boulder (a sphere centred at `c`, radius `r`), or
 /// `None` when they do not touch. He leaves sideways, away from the ball's centre (straight back down the track when dead
@@ -124,6 +131,7 @@ struct Built {
     surfaces: HashSet<usize>,
     coins: Vec<CoinEntry>,
     hazards: Vec<(Hazard, Entity, f64)>,
+    obstacles: Vec<(usize, Entity)>,
 }
 
 struct CoinEntry {
@@ -149,13 +157,9 @@ pub struct EndlessRunnerExperiment {
     track: Option<RunnerTrack>,
     seed: f64,
     mode: Mode,
-    /// Pillar/hurdle collision faces (by surface identity), for glancing off instead of stopping.
-    pillar_faces: HashMap<usize, (BlockKind, f64)>,
     run_ticks: u32,
     hits: u32,
-    blocked: u32,
     built: HashMap<usize, Built>,
-    materials: HashMap<(usize, u8), Handle<StandardMaterial>>,
     state: RunState,
     ticks: u32,
     coins: u32,
@@ -194,7 +198,7 @@ pub struct EndlessRunnerExperiment {
     intro: bool,
     /// The results of the last run (the card is up while the run is over).
     results: Option<Results>,
-    /// A big centre line and when it goes away (seconds of `t`).
+    /// A brief announcement in the lane panel and its expiry (seconds of `t`).
     banner: (String, f64),
     world: Option<RunWorld>,
     /// `JUMPMAN_RUN_AUTO` / `_DIE`: the autopilot, and when it stops jumping.
@@ -202,7 +206,6 @@ pub struct EndlessRunnerExperiment {
     auto_die: Option<f64>,
     /// `JUMPMAN_RUN_GOD`: a fall puts Mario back on the track ahead instead of ending the run.
     god: bool,
-    auto_hold: u32,
     /// Seconds spent on the intro card (the autopilot starts the run after a beat).
     intro_t: f64,
     /// Set dressing per segment (`runner_scenery`) and the camera-side layer (ground, wind, motes).
@@ -215,14 +218,14 @@ pub struct EndlessRunnerExperiment {
     fov: f64,
     roll: f64,
     last_z: f64,
-    /// The one-finger swipe controls on a touch screen (`runner_touch`): the lane and the A / Z presses still to send.
+    /// Shared fixed-step lane and move controller.
     swipe: SwipeDriver,
 }
 
 /// One recorded tick: x, y, z, yaw, action, arg, state, timer, speed, vy.
 type Frame = [f64; 10];
 
-const GHOST_KEY: &str = "jumpman.runner.ghost";
+const GHOST_KEY: &str = "jumpman.runner.ghost.lanes";
 const MISSION_KEY: &str = "jumpman.runner.missions";
 const PASTELS: [u32; 5] = [0xffb3d9, 0xb3e5ff, 0xd4b3ff, 0xfff0a3, 0xb3ffd1];
 const TREE: &str = "actors/tree/bubbly_tree_geo.glb";
@@ -231,23 +234,18 @@ const TREE: &str = "actors/tree/bubbly_tree_geo.glb";
 fn look(theme: usize, kind: BlockKind) -> (&'static str, &'static str) {
     match (theme, kind) {
         (0, BlockKind::Floor) => ("grassTop", "grassEdge"),
-        (0, BlockKind::Bridge | BlockKind::Hurdle) => ("planks", "planks"),
-        (0, BlockKind::Pillar) => ("stone", "stone"),
         (1, BlockKind::Floor) => ("flagstone", "brick"),
-        (1, BlockKind::Bridge) => ("planks", "planks"),
-        (1, BlockKind::Hurdle) => ("brick", "brick"),
-        (1, BlockKind::Pillar) => ("sandstone", "sandstone"),
         (_, BlockKind::Floor) => ("checker", "whiteBrick"),
-        (_, BlockKind::Bridge) => ("rainbow", "rainbow"),
-        (_, BlockKind::Hurdle) => ("whiteBrick", "whiteBrick"),
-        (_, BlockKind::Pillar) => ("gold", "gold"),
+        (2, BlockKind::Bridge) => ("rainbow", "rainbow"),
+        (_, BlockKind::Bridge) => ("planks", "planks"),
+        _ => unreachable!("obstacles have their own models"),
     }
 }
 
 /// The intro card's goal line, about the character the player picked; `swipes` = the one-finger touch controls are on.
 pub fn intro_goal(hero: &str, swipes: bool) -> String {
-    let how = if swipes { " One finger: swipe to change lane, tap to jump." } else { "" };
-    format!("{hero} never stops running and keeps getting faster. Jump the gaps, dodge the pillars, chain coins. One fall ends it.{how}")
+    let how = if swipes { "Swipe sideways, tap to jump, swipe down to slide." } else { "Dodge, jump and slide." };
+    format!("{hero} runs automatically. {how}")
 }
 
 fn hex(c: u32) -> Color {
@@ -264,12 +262,9 @@ impl EndlessRunnerExperiment {
             track: None,
             seed: seed.unwrap_or_else(daily_seed),
             mode: if seed.is_some() { Mode::Random } else { Mode::Daily },
-            pillar_faces: HashMap::new(),
             run_ticks: 0,
             hits: 0,
-            blocked: 0,
             built: HashMap::new(),
-            materials: HashMap::new(),
             state: RunState::Ready,
             ticks: 0,
             coins: 0,
@@ -307,7 +302,6 @@ impl EndlessRunnerExperiment {
             auto: std::env::var_os("JUMPMAN_RUN_AUTO").is_some(),
             auto_die: std::env::var("JUMPMAN_RUN_DIE").ok().and_then(|s| s.parse().ok()),
             god: std::env::var_os("JUMPMAN_RUN_GOD").is_some(),
-            auto_hold: 0,
             intro_t: 0.0,
             scenery: Scenery::default(),
             fx: None,
@@ -356,9 +350,13 @@ impl EndlessRunnerExperiment {
     }
 
     fn build(&mut self, host: &mut Host, segment: Segment) {
-        let mut built = Built { segment: segment.clone(), entities: vec![], surfaces: HashSet::new(), coins: vec![], hazards: vec![] };
+        let mut built = Built { segment: segment.clone(), entities: vec![], surfaces: HashSet::new(), coins: vec![], hazards: vec![], obstacles: vec![] };
         let mut lowest = f64::INFINITY;
         for (n, block) in segment.blocks.iter().enumerate() {
+            if !matches!(block.kind, BlockKind::Floor | BlockKind::Bridge) {
+                built.obstacles.push((n, self.scenery.obstacle(host, block)));
+                continue;
+            }
             let center = [(block.x0 + block.x1) / 2.0, block.top - block.height / 2.0, block.z];
             let size = [block.x1 - block.x0, block.height, block.width];
             let (top_tex, side_tex) = look(block.theme, block.kind);
@@ -377,9 +375,6 @@ impl EndlessRunnerExperiment {
             add_box_collision(host.world_mut(), center, size, 0.0, &mut faces, &SurfaceOptions::default());
             for face in &faces {
                 built.surfaces.insert(surface_id(face));
-                if matches!(block.kind, BlockKind::Pillar | BlockKind::Hurdle) {
-                    self.pillar_faces.insert(surface_id(face), (block.kind, block.z));
-                }
             }
             lowest = lowest.min(block.top);
         }
@@ -429,8 +424,8 @@ impl EndlessRunnerExperiment {
     fn retire(&mut self, host: &mut Host, index: usize) {
         let Some(built) = self.built.remove(&index) else { return };
         host.world_mut().remove_surfaces(&|s| built.surfaces.contains(&(s as *const Surface as usize)));
-        for id in &built.surfaces {
-            self.pillar_faces.remove(id);
+        for (_, entity) in built.obstacles {
+            host.commands.entity(entity).despawn();
         }
         // The segment's spinning cubes go with it (turning a despawned cube used to end the app in the sky section).
         let gone: HashSet<Entity> = built.entities.iter().copied().collect();
@@ -609,7 +604,6 @@ impl EndlessRunnerExperiment {
         for index in self.built.keys().copied().collect::<Vec<_>>() {
             self.retire(host, index);
         }
-        self.pillar_faces.clear();
         self.spinners.clear();
         self.ghost_frames = self.load_ghost();
         self.recording.clear();
@@ -629,12 +623,13 @@ impl EndlessRunnerExperiment {
         self.distance = 0.0;
         self.milestone = 0;
         self.passed_best = false;
+        self.banner = Default::default();
         self.chain = CoinChain::default();
         self.clean_from = 0.0;
         self.clean_best = 0.0;
         self.run_done.clear();
         self.results = None;
-        self.swipe.reset();
+        self.swipe = SwipeDriver::default();
         self.best_score = store::get_f64(&self.score_key()).unwrap_or(0.0) as u32;
         self.book = MissionBook::from_json(store::get(MISSION_KEY).as_ref());
         self.last_top = ORIGIN_TOP;
@@ -693,7 +688,7 @@ impl EndlessRunnerExperiment {
     fn intro_card(&self, host: &Host) -> Intro {
         let k = |keys: &'static str, touch: &'static str, pad: &'static str| host.prompt(keys, touch, pad).to_string();
         // The touch text names the swipes (`runner_touch`): on a touch screen they replace the stick and the buttons.
-        let swipes = runner_touch::swipes_on() && !host.pad;
+        let swipes = host.touch && !host.pad;
         let track = if self.mode == Mode::Daily { format!("TODAY'S TRACK {}", self.seed) } else { "RANDOM TRACK".to_string() };
         let best = if self.best > 0.0 { format!("BEST {} m  -  {track}", self.best) } else { track };
         Intro {
@@ -701,10 +696,10 @@ impl EndlessRunnerExperiment {
             title: "ENDLESS RUN".into(),
             goal: intro_goal(host.character.hero_name(), swipes),
             rows: vec![
-                HelpRow::new(&k("A / D", if swipes { "SWIPE" } else { "STICK" }, "STICK"), 0x3a4a8a, if swipes { "CHANGE LANE" } else { "STEER" }, if swipes { "Swipe left or right: one lane over. Around pillars, onto the narrow bridges." } else { "Pick your lane: around pillars, onto the narrow bridges." }),
-                HelpRow::new(&k("SPACE", if swipes { "TAP" } else { "A" }, "A"), 0xd23a2a, "JUMP", if swipes { "Tap, or swipe up for a full jump. Keep the finger down after a tap to jump higher." } else { "Hold it for a higher, longer jump. Jump at the edge of a gap." }),
-                HelpRow::new(&k("CTRL + SPACE", if swipes { "SWIPE DOWN" } else { "Z + A" }, "Z + A"), 0x2f8a4a, "LONG JUMP", "A low, far leap: the safe way over the widest gaps."),
-                HelpRow::new("COINS", 0xb8860b, "CHAIN COINS", "Every 10 coins in a row raise the multiplier, up to x5. A knock breaks the chain."),
+                HelpRow::new(&k("A / D", "SWIPE", "STICK"), 0xc32442, "CHANGE LANE", "Left or right moves one lane, even in the air. Dodge red blocks."),
+                HelpRow::new(&k("SPACE", "TAP", "A"), 0xf46719, "JUMP", "Clear orange hurdles and gaps. Follow the high coins."),
+                HelpRow::new(&k("S / CTRL", "SWIPE DOWN", "Z"), 0x1975d9, "SLIDE", "Duck under blue gates. In the air, drop into a slide."),
+                HelpRow::new("COINS", 0xb8860b, "CHAIN COINS", "10 coins raise your multiplier. A hit resets it. A fall ends the run."),
             ],
             goals_head: format!("MISSIONS  (set {})", self.book.level + 1),
             goals: self.mission_goals(),
@@ -717,13 +712,40 @@ impl EndlessRunnerExperiment {
     fn publish(&mut self, host: &mut Host) {
         let speed = speed_at(self.distance);
         let intro = if self.intro { Some(self.intro_card(host)) } else { None };
+        // Coach the first three moves in the existing top panel, clear of the road.
+        let x = host.sim.mario.pos[0];
+        let cue = self.built.values().filter(|b| b.segment.index <= 3 && self.runs == 1)
+            .flat_map(|b| &b.segment.blocks)
+            .find(|b| b.x0 >= x && b.x0 - x < 1150. * speed && match b.kind {
+                BlockKind::Pillar => self.swipe.lane == 1,
+                BlockKind::Hurdle => host.sim.mario.action & ACT_FLAG_AIR == 0,
+                BlockKind::Gate => true,
+                _ => false,
+            })
+            .map(|b| match b.kind {
+                BlockKind::Pillar => host.prompt("A / D", "SWIPE LEFT / RIGHT", "STICK LEFT / RIGHT"),
+                BlockKind::Gate => host.prompt("S TO SLIDE", "SWIPE DOWN", "Z TO SLIDE"),
+                _ => host.prompt("SPACE TO JUMP", "TAP TO JUMP", "A TO JUMP"),
+            });
         let hud: &mut ArcadeHud = host.hud;
         hud.active = true;
         let mult = self.chain.mult();
         let mult_color = [CREAM, GOLD_HI, GOLD, hex(0xff9a3c), RED_HI][(mult as usize).clamp(1, 5) - 1];
         hud.corner = Some(Stat::new("METRES", format!("{}", self.distance.floor()), Color::WHITE));
         hud.meter = Some(Meter { label: format!("x{mult} COINS"), frac: self.chain.frac(), color: mult_color });
-        hud.center = Some(Stat::new(&THEMES[self.theme.max(0) as usize].0.to_uppercase(), format!("SPEED {:.0}%", speed * 100.0), if speed > 1.3 { GOLD_HI } else { Color::WHITE }));
+        let lane = format!("LANE {}", self.swipe.lane + 1);
+        let sliding = host.sim.mario.action == ACT_CROUCH_SLIDE;
+        let label = if sliding {
+            "SLIDING".into()
+        } else if let Some(cue) = cue {
+            cue.to_string()
+        } else if self.t < self.banner.1 {
+            self.banner.0.clone()
+        } else {
+            format!("{}   {:.0}%", THEMES[self.theme.max(0) as usize].0, speed * 100.)
+        };
+        let color = if sliding { hex(0x79eeff) } else if cue.is_some() || speed > 1.3 { GOLD_HI } else { Color::WHITE };
+        hud.center = Some(Stat::new(&label.to_uppercase(), lane, color));
         hud.right = vec![Stat::new("COINS", self.coins.to_string(), GOLD_HI).icon(Icon::Coin), Stat::new("SCORE", run_score(self.distance, &self.chain).to_string(), Color::WHITE).icon(Icon::Star)];
         let target = if self.best > self.distance { self.best } else { ((self.distance / 500.0).floor() + 1.0) * 500.0 };
         let mut marks = vec![];
@@ -737,14 +759,12 @@ impl EndlessRunnerExperiment {
             left: "0".into(),
             right: if self.best > self.distance { format!("BEST {}", self.best) } else if self.best > 0.0 { "NEW BEST!".into() } else { format!("{}", target) },
         });
-        // Countdown, then whatever the run announced.
+        // Only the countdown can cover the road. During play announcements stay in the lane panel.
         let (banner, color) = if self.state == RunState::Ready && !self.intro {
             let left = countdown_for(self.runs).saturating_sub(self.ticks);
             if self.runs <= 1 { ((left / 15 + 1).min(3).to_string(), Some(Color::WHITE)) } else { ("GO!".to_string(), Some(GOLD)) }
         } else if self.state == RunState::Running && self.run_ticks < 20 {
             ("GO!".to_string(), Some(GOLD))
-        } else if self.t < self.banner.1 {
-            (self.banner.0.clone(), None)
         } else {
             (String::new(), None)
         };
@@ -755,40 +775,32 @@ impl EndlessRunnerExperiment {
         hud.results = if self.state == RunState::Over && self.over_ticks > RETRY_LOCK / 2 { self.results.clone() } else { None };
     }
 
-    /// The autopilot (`JUMPMAN_RUN_AUTO`): keep to the open lane, jump at edges and hurdles.
-    fn autopilot(&mut self, host: &Host, c: &mut ControllerSnapshot) {
-        let m = &host.sim.mario;
-        let (x, y, z) = (m.pos[0], m.pos[1], m.pos[2]);
-        let blocks: Vec<&Block> = self.built.values().flat_map(|b| b.segment.blocks.iter()).collect();
-        let mut lane = 0.0;
-        if let Some(b) = blocks.iter().find(|b| matches!(b.kind, BlockKind::Bridge) && b.x0 - 1500.0 < x && x < b.x1) {
-            lane = b.z;
+    /// The autopilot uses the same moves and timing as the player.
+    fn autopilot<'a>(swipe: &mut SwipeDriver, m: &jumpman_sim::mario_runtime::MarioRuntime, blocks: impl Iterator<Item = &'a Block> + Clone) {
+        let x = m.pos[0];
+        let speed = speed_at((x - ORIGIN_X) / 100.);
+        let next = blocks.clone().filter(|b| b.x1 >= x && b.kind != BlockKind::Floor)
+            .min_by(|a,b| a.x0.total_cmp(&b.x0).then_with(|| a.z.total_cmp(&b.z)));
+        if let Some(b) = next {
+            let dx = b.x0 - x;
+            match b.kind {
+                BlockKind::Bridge if dx < 850. * speed => swipe.lane = runner_touch::nearest_lane(b.z),
+                BlockKind::Pillar if dx < 750. * speed => {
+                    swipe.lane = (0..3).find(|&lane| !blocks.clone().any(|p| p.kind == BlockKind::Pillar &&
+                        p.x0 == b.x0 && p.z == LANES[lane])).unwrap_or(1);
+                }
+                BlockKind::Hurdle if dx > 0. && dx < 350. * speed && m.action & ACT_FLAG_AIR == 0 =>
+                    swipe.gesture(runner_touch::Gesture::Tap),
+                BlockKind::Gate if dx > 0. && dx < 330. * speed && m.action != ACT_CROUCH_SLIDE =>
+                    swipe.gesture(runner_touch::Gesture::Down),
+                _ => {}
+            }
         }
-        for b in blocks.iter().filter(|b| matches!(b.kind, BlockKind::Pillar) && b.x0 - 900.0 < x && x < b.x1 + 100.0) {
-            lane = if b.z >= 0.0 { b.z - b.width / 2.0 - 170.0 } else { b.z + b.width / 2.0 + 170.0 };
-        }
-        if let Some(b) = blocks.iter().find(|b| matches!(b.kind, BlockKind::Floor) && b.x0 <= x + 200.0 && x <= b.x1 && b.width < 800.0) {
-            lane = b.z;
-        }
-        c.stick_x = ((lane - z) / 260.0).clamp(-1.0, 1.0) * 64.0;
-        let dying = self.auto_die.is_some_and(|d| self.run_ticks as f64 / 30.0 > d);
-        if dying {
-            // Off the side of the track: the run ends on the results card.
-            c.stick_x = 64.0;
-            return;
-        }
-        let ahead = (m.forward_vel * speed_at(self.distance) * 2.2).max(70.0);
-        let probe = m.world.find_floor(x + ahead, y + 700.0, z);
-        let grounded = m.action & ACT_FLAG_AIR == 0;
-        let edge = probe.surface.is_none() || probe.height < y - 300.0 || probe.height > y + 60.0;
-        if grounded && m.forward_vel > 1.0 && edge && !dying && self.auto_hold == 0 {
-            let next = blocks.iter().filter(|b| matches!(b.kind, BlockKind::Floor | BlockKind::Bridge) && b.x0 > x + 20.0).min_by(|a, b| a.x0.total_cmp(&b.x0));
-            self.auto_hold = if next.is_some_and(|b| b.x1 - x < 950.0 * speed_at(self.distance)) { 3 } else { 14 };
-            c.button_pressed |= A_BUTTON;
-        }
-        if self.auto_hold > 0 {
-            self.auto_hold -= 1;
-            c.button_down |= A_BUTTON;
+        if m.action & ACT_FLAG_AIR == 0 && m.forward_vel > 1. {
+            let probe = m.world.find_floor(x + 160. * speed, m.pos[1] + 700., m.pos[2]);
+            if probe.surface.is_none() || probe.height < m.pos[1] - 300. || probe.height > m.pos[1] + 60. {
+                swipe.gesture(runner_touch::Gesture::Tap);
+            }
         }
     }
 
@@ -799,33 +811,31 @@ impl EndlessRunnerExperiment {
         }
     }
 
-    /// Clipping a pillar nudges Mario around it instead of stopping the run dead.
-    fn glance_off_pillars(&mut self, host: &mut Host) {
-        let m = &mut host.sim.mario;
-        let hit = m.wall.as_ref().and_then(|w| self.pillar_faces.get(&surface_id(w))).copied();
-        let Some((kind, z)) = hit else {
-            self.blocked = 0;
-            return;
-        };
-        if m.forward_vel > 20.0 {
-            self.blocked = 0;
-            return;
+    /// Breakable obstacles use the runner's actual stance and position. The floor remains
+    /// solid, but a missed move breaks the chain once instead of pinning the runner to a wall.
+    fn step_obstacles(&mut self, host: &mut Host) {
+        let m = &host.sim.mario;
+        let mut hit = false;
+        for built in self.built.values_mut() {
+            built.obstacles.retain(|&(i, entity)| {
+                let block = &built.segment.blocks[i];
+                let collided = hits_obstacle(block, m.pos, m.action == ACT_CROUCH_SLIDE);
+                if collided || m.pos[0] > block.x1 + MARIO_R {
+                    hit |= collided;
+                    host.commands.entity(entity).despawn();
+                    false
+                } else { true }
+            });
         }
-        if kind == BlockKind::Hurdle {
-            // Stuck at a hurdle: scramble over it (slower than jumping it cleanly, and it breaks the coin chain).
-            self.blocked += 1;
-            if self.blocked >= 10 && m.action & ACT_FLAG_AIR == 0 {
-                self.blocked = 0;
-                m.set_action(ACT_JUMP, 0.0);
-                m.vel[1] = 46.0;
-                m.forward_vel = 18.0;
-                self.knocked(host);
-            }
-            return;
+        if hit {
+            self.hits += 1;
+            self.knocked(host);
+            let m = &mut host.sim.mario;
+            m.forward_vel = m.forward_vel.min(16.);
+            let pos = m.pos;
+            host.particles.sparks([pos[0], pos[1]+100., pos[2]], 16);
+            host.fx("break_box", pos);
         }
-        let side = if m.pos[2] >= z { 1.0 } else { -1.0 };
-        m.pos[2] += side * 26.0;
-        m.forward_vel = m.forward_vel.max(22.0);
     }
 
     /// Boulders sweep across the track; touching one knocks Mario back.
@@ -984,6 +994,20 @@ impl Experiment for EndlessRunnerExperiment {
     }
 
     fn keydown(&mut self, host: &mut Host, key: KeyCode) -> bool {
+        if self.state == RunState::Running && !self.auto {
+            use runner_touch::Gesture;
+            let gesture = match key {
+                KeyCode::ArrowLeft => Some(Gesture::Left),
+                KeyCode::ArrowRight => Some(Gesture::Right),
+                KeyCode::ArrowDown => Some(Gesture::Down),
+                KeyCode::ArrowUp => Some(Gesture::Up),
+                _ => None,
+            };
+            if let Some(g) = gesture {
+                self.swipe.gesture(g);
+                return true;
+            }
+        }
         if key == KeyCode::KeyM {
             self.mode = if self.mode == Mode::Daily { Mode::Random } else { Mode::Daily };
             self.seed = if self.mode == Mode::Daily { daily_seed() } else { 1.0 + (jumpman_sim::math::random() * 99999.0).floor() };
@@ -1026,27 +1050,22 @@ impl Experiment for EndlessRunnerExperiment {
             }
         }
         if self.track.is_none() || self.state != RunState::Running {
-            self.swipe.reset();
+            self.swipe = SwipeDriver::default();
             return StepOverride { controller: Some(ControllerSnapshot::default()), camera_yaw: Some(0xc000) };
         }
-        // Always full speed ahead (+X); the player only steers and uses buttons.
-        let mut controller = controller.clone();
-        if self.auto {
-            controller = ControllerSnapshot::default();
-            self.autopilot(host, &mut controller);
-        } else if runner_touch::swipes_on() {
-            // Touch: the swipes pick the lane and press the buttons (the overlay's stick and buttons are hidden).
-            for g in gestures {
-                self.swipe.gesture(g);
-            }
-            controller = ControllerSnapshot::default();
-            let m = &host.sim.mario;
-            self.swipe.apply(m.action & ACT_FLAG_AIR == 0, m.pos[2], &mut controller);
-        } else {
-            self.swipe.reset();
+        if self.auto && self.auto_die.is_some_and(|d| self.run_ticks as f64 / 30. > d) {
+            let c = ControllerSnapshot { stick_x: 64., ..default() };
+            return StepOverride { controller: Some(run_ahead(&c)), camera_yaw: Some(0xc000) };
         }
-        let limit = if runner_touch::swipes_on() && !self.auto { runner_touch::LANE_STEER } else { 0.55 };
-        StepOverride { controller: Some(run_ahead_steering(&controller, limit)), camera_yaw: Some(0xc000) }
+        if self.auto {
+            Self::autopilot(&mut self.swipe, &host.sim.mario, self.built.values().flat_map(|b| &b.segment.blocks));
+        } else if runner_touch::swipes_on() {
+            for g in gestures { self.swipe.gesture(g); }
+        } else {
+            self.swipe.controller(controller);
+        }
+        let c = self.swipe.apply(&mut host.sim.mario);
+        StepOverride { controller: Some(run_ahead(&c)), camera_yaw: Some(0xc000) }
     }
 
     fn after_step(&mut self, host: &mut Host) {
@@ -1069,10 +1088,10 @@ impl Experiment for EndlessRunnerExperiment {
         }
         if self.state == RunState::Running {
             self.run_ticks += 1;
-            self.recording.push(record_frame(&host.sim.mario));
             self.carry(host);
-            self.glance_off_pillars(host);
+            self.step_obstacles(host);
             self.step_hazards(host);
+            self.recording.push(record_frame(&host.sim.mario));
         }
         // Dust: a puff on every landing, a little kicked up by the running feet.
         let (air, feet, fv) = (host.sim.mario.action & ACT_FLAG_AIR != 0, host.sim.mario.pos, host.sim.mario.forward_vel);
@@ -1081,7 +1100,10 @@ impl Experiment for EndlessRunnerExperiment {
                 host.particles.dust(feet, 10);
             }
             self.stride += 1;
-            if self.stride >= 9 && fv > 20.0 {
+            if host.sim.mario.action == ACT_CROUCH_SLIDE && self.stride >= 2 {
+                self.stride = 0;
+                host.particles.dust([feet[0] - 35., feet[1] + 4., feet[2]], 3);
+            } else if self.stride >= 9 && fv > 20.0 {
                 self.stride = 0;
                 host.particles.dust([feet[0] - 40.0, feet[1] + 4.0, feet[2]], 1);
             }
@@ -1154,10 +1176,13 @@ impl Experiment for EndlessRunnerExperiment {
         self.t += dt;
         let render = DVec3::from(host.render_pos());
         // A low chase camera, a little behind, that leans into the run and lags a little on height.
-        let desired = DVec3::new(render.x - 900.0, render.y + 380.0, render.z * 0.55);
+        let base = if self.state == RunState::Running {
+            self.last_top + (render.y - self.last_top).clamp(-200., 360.) * 0.24
+        } else { render.y };
+        let desired = DVec3::new(render.x - 910.0, base + 490.0, render.z * 0.35);
         if self.cam_pos == DVec3::ZERO || (self.state != RunState::Over && self.cam_pos.distance(desired) > 3000.0) {
             self.cam_pos = desired;
-            self.cam_look = DVec3::new(render.x + 760.0, render.y + 110.0, render.z * 0.8);
+            self.cam_look = DVec3::new(render.x + 760.0, base + 90.0, render.z * 0.32);
         }
         let k = 1.0 - (-dt * 6.0).exp();
         if self.state == RunState::Over {
@@ -1171,7 +1196,7 @@ impl Experiment for EndlessRunnerExperiment {
             self.cam_pos.x = desired.x;
             self.cam_pos.y += (desired.y - self.cam_pos.y) * k * 0.6;
             self.cam_pos.z += (desired.z - self.cam_pos.z) * k;
-            self.cam_look = self.cam_look.lerp(DVec3::new(render.x + 760.0, render.y + 110.0, render.z * 0.8), k);
+            self.cam_look = self.cam_look.lerp(DVec3::new(render.x + 760.0, base + 90.0, render.z * 0.32), k);
         }
         // The view widens as the run speeds up, banks a touch into a sidestep, and sways with the stride.
         let running = self.state == RunState::Running && !self.intro;
@@ -1239,7 +1264,7 @@ impl Experiment for EndlessRunnerExperiment {
     fn debug(&self) -> String {
         let mut kinds: Vec<_> = self.built.iter().map(|(i, b)| (*i, b.segment.kind)).collect();
         kinds.sort();
-        format!("seed={} state={:?} distance={:.0} coins={} runs={} hits={} built={:?} theme={}", self.seed, self.state, self.distance, self.coins, self.runs, self.hits, kinds, self.theme)
+        format!("seed={} state={:?} distance={:.0} coins={} runs={} hits={} lane={} built={:?} theme={}", self.seed, self.state, self.distance, self.coins, self.runs, self.hits, self.swipe.lane + 1, kinds, self.theme)
     }
 }
 
@@ -1250,8 +1275,8 @@ mod tests {
     #[test]
     fn the_intro_names_the_chosen_hero() {
         use crate::characters::{smash::Fighter, Character};
-        assert!(intro_goal(Character::Smash(Fighter::Luigi).hero_name(), false).starts_with("Luigi never stops running"));
-        assert!(intro_goal("Mario", true).contains("swipe to change lane, tap to jump"));
+        assert!(intro_goal(Character::Smash(Fighter::Luigi).hero_name(), false).starts_with("Luigi runs automatically"));
+        assert!(intro_goal("Mario", true).contains("tap to jump, swipe down to slide"));
         assert!(!intro_goal("Mario", false).contains("swipe"), "keyboard and pad players read no swipe help");
         assert_eq!(Character::Mario.hero_name(), "Mario");
         assert_eq!(Character::Smash(Fighter::Mario).hero_name(), "Mario");
@@ -1272,11 +1297,7 @@ mod tests {
 /// The runner's controller: always full speed ahead (stick up), `c.stick_x` steering at most 0.55 of the way to the side,
 /// the buttons as they are. Camera yaw 0xC000: stick-up runs toward +X, stick-right toward +Z.
 pub fn run_ahead(c: &ControllerSnapshot) -> ControllerSnapshot {
-    run_ahead_steering(c, 0.55)
-}
-
-/// [`run_ahead`] with another steering limit: the touch lanes turn harder (`LANE_STEER`) so a swipe lands quickly.
-pub fn run_ahead_steering(c: &ControllerSnapshot, limit: f64) -> ControllerSnapshot {
+    let limit = 0.55;
     let steer = (c.stick_x / 64.0).clamp(-1.0, 1.0) * limit;
     let x = steer * 64.0;
     let y = (64.0f64 * 64.0 - x * x).max(0.0).sqrt();
@@ -1332,11 +1353,11 @@ mod run_tests {
         let total = ticks + RETRY_LOCK + countdown_for(2);
         assert!(total < 2 * 30, "death to running again takes {total} ticks");
         assert_eq!(countdown_for(1), COUNTDOWN, "the first run of a visit keeps its READY beat");
-        // First obstacle: the start floor runs 2600 units past the origin, then segment 1 may already be an obstacle.
+        // Measure the first actual obstacle, including the run-up inside its segment.
         let mut firsts = vec![];
         for seed in 1..=60 {
             let mut track = RunnerTrack::new(seed as f64, ORIGIN_X, ORIGIN_TOP);
-            let first = (1..10).map(|i| track.segment(i).clone()).find(|s| s.kind != "run").map_or(1e9, |s| s.start - ORIGIN_X);
+            let first = track.segment(1).blocks.iter().find(|b| b.kind == BlockKind::Pillar).unwrap().x0 - ORIGIN_X;
             firsts.push(first);
         }
         firsts.sort_by(f64::total_cmp);
@@ -1346,18 +1367,17 @@ mod run_tests {
         assert!(median_secs <= 3.0, "the first obstacle comes {median_secs:.1}s after GO");
     }
 
-    /// A real Mario with a scripted driver (steer to the safe lane, jump at gap and hurdle edges)
-    /// runs the first segments of several generated tracks without falling: the run a player is
-    /// asked to make is physically possible, and its distance is what the score counts.
+    /// Exercise the same fixed-step driver as play through all themes, including the speed cap.
+    /// Static obstacles must clear without a hit. Moving boulders are tested separately.
     #[test]
     fn a_scripted_player_runs_generated_tracks() {
-        for seed in [1.0, 7.0, 20240101.0] {
+        for seed in (1..=24).map(f64::from).chain([20240101.0]) {
             let mut track = RunnerTrack::new(seed, ORIGIN_X, ORIGIN_TOP);
-            let segments: Vec<Segment> = (0..14).map(|i| track.segment(i).clone()).collect();
+            let segments: Vec<Segment> = (0..46).map(|i| track.segment(i).clone()).collect();
             let mut world = CollisionWorld::new(1024.0, 1e9);
             let mut faces = vec![];
             for seg in &segments {
-                for b in &seg.blocks {
+                for b in seg.blocks.iter().filter(|b| matches!(b.kind, BlockKind::Floor | BlockKind::Bridge)) {
                     let center = [(b.x0 + b.x1) / 2.0, b.top - b.height / 2.0, b.z];
                     add_box_collision(&mut world, center, [b.x1 - b.x0, b.height, b.width], 0.0, &mut faces, &SurfaceOptions::default());
                 }
@@ -1368,12 +1388,12 @@ mod run_tests {
             world.finalize();
             let world = Arc::new(world);
             let mut m = MarioRuntime::new(world.clone(), jumpman_sim::mario_runtime::SpawnPoint { action: None, pos: [ORIGIN_X, ORIGIN_TOP, 0.0], face_yaw: 0x4000 as f64 }, -1e9);
-            let mut bot = Bot::default();
+            let mut driver = SwipeDriver::default();
             let end = segments.last().unwrap().start;
             let mut last_top = ORIGIN_TOP;
             let mut result = Err("ran out of time");
             for tick in 0..30 * 400 {
-                let (x, y, z) = (m.pos[0], m.pos[1], m.pos[2]);
+                let [x, y, _] = m.pos;
                 if m.action & ACT_FLAG_AIR == 0 && m.floor.is_some() {
                     last_top = m.floor_height;
                 }
@@ -1385,33 +1405,16 @@ mod run_tests {
                     result = Ok(tick);
                     break;
                 }
-                // Lane: centre of the track unless a pillar/hurdle block blocks the way ahead.
-                let mut lane = 0.0;
-                // Split bridges leave the middle empty: take the first one.
-                if let Some(b) = segments.iter().flat_map(|s| s.blocks.iter()).find(|b| matches!(b.kind, BlockKind::Bridge) && b.x0 - 1500.0 < x && x < b.x1 && b.z < 0.0) {
-                    lane = b.z;
-                }
-                for seg in &segments {
-                    for b in seg.blocks.iter().filter(|b| matches!(b.kind, BlockKind::Pillar) && b.x0 - 900.0 < x && x < b.x1 + 100.0) {
-                        lane = if b.z >= 0.0 { b.z - b.width / 2.0 - 170.0 } else { b.z + b.width / 2.0 + 170.0 };
-                    }
-                }
-                let heading = Bot::heading_to(&m, [x + 800.0, 0.0, lane]);
-                // Jump a little earlier at a gap than at a step (a late take-off off an island edge lands short of the next one).
-                let ahead = (m.forward_vel * 2.0).max(60.0);
-                let probe = m.world.find_floor(x + jumpman_sim::math::sins(heading) * ahead, y + 700.0, z + jumpman_sim::math::coss(heading) * ahead);
-                let edge = probe.surface.is_none() || probe.height < y - 300.0;
-                let jump = m.action & ACT_FLAG_AIR == 0 && m.forward_vel > 1.0 && (edge || Bot::edge_ahead(&m, heading));
-                // A short island after the gap: a short hop (a full running jump, 841 units, sails over it into the next gap).
-                if jump {
-                    let next = segments.iter().flat_map(|s| s.blocks.iter()).filter(|b| matches!(b.kind, BlockKind::Floor | BlockKind::Bridge) && b.x0 > x + 20.0).min_by(|a, b| a.x0.total_cmp(&b.x0));
-                    bot.max_hold = if next.is_some_and(|b| b.x1 - x < 950.0) { 3 } else { 100 };
-                }
-                bot.step(&mut m, heading, jump);
+                EndlessRunnerExperiment::autopilot(&mut driver, &m, segments.iter().flat_map(|s| &s.blocks));
+                let c = driver.apply(&mut m);
+                m.step(&run_ahead(&c), 0xc000 as f64, false, false);
                 // The game's speed-up, as `carry` applies it.
                 if let Some(d) = carry_offset(&m, speed_at((m.pos[0] - ORIGIN_X) / 100.0)) {
                     m.pos[0] += d[0];
                     m.pos[2] += d[2];
+                }
+                for b in segments.iter().flat_map(|s| &s.blocks).filter(|b| matches!(b.kind, BlockKind::Gate | BlockKind::Hurdle | BlockKind::Pillar)) {
+                    assert!(!hits_obstacle(b, m.pos, m.action == ACT_CROUCH_SLIDE), "seed {seed} at {:?}, hit {b:?}", m.pos);
                 }
             }
             let near: Vec<String> = segments.iter().flat_map(|s| s.blocks.iter()).filter(|b| (b.x0 - m.pos[0]).abs() < 1500.0 || (b.x1 - m.pos[0]).abs() < 1500.0).map(|b| format!("{:?} x {:.0}..{:.0} z {:.0}±{:.0} top {:.0}", b.kind, b.x0, b.x1, b.z, b.width / 2.0, b.top)).collect();
@@ -1473,9 +1476,8 @@ mod run_tests {
     fn swipe_run(ticks: u32, d: &mut SwipeDriver, m: &mut MarioRuntime, mut each: impl FnMut(u32, &MarioRuntime, &mut SwipeDriver)) {
         for t in 0..ticks {
             each(t, m, d);
-            let mut c = ControllerSnapshot::default();
-            d.apply(m.action & ACT_FLAG_AIR == 0, m.pos[2], &mut c);
-            m.step(&run_ahead_steering(&c, runner_touch::LANE_STEER), 0xc000 as f64, false, false);
+            let c = d.apply(m);
+            m.step(&run_ahead(&c), 0xc000 as f64, false, false);
             if let Some(off) = carry_offset(m, speed_at((m.pos[0] - ORIGIN_X) / 100.0)) {
                 m.pos[0] += off[0];
                 m.pos[2] += off[2];
@@ -1494,7 +1496,7 @@ mod run_tests {
     /// Swipe right / left: Mario moves one lane over quickly and then holds it without weaving.
     #[test]
     fn a_lane_swipe_moves_mario_one_lane_over_and_he_stays_there() {
-        use runner_touch::{Gesture, LANES};
+        use runner_touch::Gesture;
         let mut m = swipe_floor();
         let mut d = SwipeDriver::default();
         swipe_run(40, &mut d, &mut m, |_, _, _| {});
@@ -1514,14 +1516,85 @@ mod run_tests {
             });
             let reached = reached.unwrap_or_else(|| panic!("{g:?}: never reached lane z {target}, at {}", m.pos[2]));
             eprintln!("{g:?}: lane {target} in {reached} ticks, then within {worst:.0}");
-            assert!(reached <= 13, "{g:?}: {reached} ticks to change lane (under half a second)");
-            assert!(worst < 60.0, "{g:?}: weaves {worst:.0} units off the lane");
+            assert!(reached <= 6, "{g:?}: {reached} ticks to change lane (under half a second)");
+            assert!(worst < 1.0, "{g:?}: weaves {worst:.0} units off the lane");
         }
     }
 
-    /// Tap: a jump at once; a swipe up: a higher one; a held tap as high as the swipe; a swipe down: SM64's long jump.
     #[test]
-    fn taps_and_swipes_jump_and_long_jump() {
+    fn edge_grace_expires_and_a_jump_cannot_arm_a_second_one() {
+        use runner_touch::Gesture;
+        for delay in [0, 2, 3] {
+            let mut m = swipe_floor();
+            let mut d = SwipeDriver::default();
+            swipe_run(45, &mut d, &mut m, |_, _, _| {});
+            m.set_action(ACT_FREEFALL, 0.);
+            for _ in 0..delay { d.apply(&mut m); }
+            d.gesture(Gesture::Tap);
+            d.apply(&mut m);
+            assert_eq!(m.action == ACT_JUMP, delay < 3);
+            m.set_action(ACT_FREEFALL, 0.);
+            d.gesture(Gesture::Tap);
+            d.apply(&mut m);
+            assert_eq!(m.action, ACT_FREEFALL);
+        }
+    }
+
+    #[test]
+    fn a_tap_just_before_landing_jumps_once_on_touchdown() {
+        use runner_touch::Gesture;
+        let mut m = swipe_floor();
+        let mut d = SwipeDriver::default();
+        swipe_run(45, &mut d, &mut m, |_, _, _| {});
+        d.gesture(Gesture::Tap);
+        let mut buffered = false;
+        let mut takeoffs = 0;
+        swipe_run(70, &mut d, &mut m, |_, m, d| {
+            if !buffered && m.vel[1] < -20. && m.pos[1] < ORIGIN_TOP + 80. {
+                d.gesture(Gesture::Tap);
+                buffered = true;
+            }
+            if m.action == ACT_JUMP && m.pos[1] < ORIGIN_TOP + 70. && m.vel[1] > 0. { takeoffs += 1; }
+        });
+        assert!(buffered);
+        assert_eq!(takeoffs, 2);
+    }
+
+    #[test]
+    fn a_gate_distinguishes_a_slide_from_a_jump_and_a_miss() {
+        let mut track = RunnerTrack::new(3., ORIGIN_X, ORIGIN_TOP);
+        let gate = track.segment(3).blocks.iter().find(|b| b.kind == BlockKind::Gate).unwrap();
+        for z in LANES {
+            let feet = [gate.x0, ORIGIN_TOP, z];
+            assert!(hits_obstacle(gate, feet, false));
+            assert!(!hits_obstacle(gate, feet, true));
+            assert!(hits_obstacle(gate, [gate.x0, ORIGIN_TOP + 325., z], false));
+        }
+    }
+
+    #[test]
+    fn midair_lane_change_then_fast_drop_and_slide() {
+        use runner_touch::Gesture;
+        let mut m = swipe_floor();
+        let mut d = SwipeDriver::default();
+        swipe_run(45, &mut d, &mut m, |_, _, _| {});
+        d.gesture(Gesture::Tap);
+        swipe_run(4, &mut d, &mut m, |_, _, _| {});
+        d.gesture(Gesture::Right);
+        swipe_run(6, &mut d, &mut m, |_, _, _| {});
+        assert!((m.pos[2] - 300.).abs() < 1.);
+        assert!(m.pos[1] > ORIGIN_TOP + 200.);
+        d.gesture(Gesture::Down);
+        swipe_run(9, &mut d, &mut m, |_, _, _| {});
+        assert_eq!(m.action, ACT_CROUCH_SLIDE);
+        d.gesture(Gesture::Left);
+        swipe_run(6, &mut d, &mut m, |_, _, _| {});
+        assert!(m.pos[2].abs() < 1.);
+        assert_eq!(m.action, ACT_CROUCH_SLIDE);
+    }
+
+    #[test]
+    fn a_tap_is_a_full_jump_and_down_is_a_grounded_slide() {
         use runner_touch::Gesture;
         let jump = |gestures: &[(u32, Gesture)]| {
             let mut m = swipe_floor();
@@ -1544,13 +1617,13 @@ mod run_tests {
         let (tap, acts) = jump(&[(0, Gesture::Tap)]);
         assert!(acts.contains(&ACT_JUMP), "a tap jumps: {acts:x?}");
         let (up, _) = jump(&[(0, Gesture::Up)]);
-        let (held, _) = jump(&[(0, Gesture::HoldStart), (25, Gesture::HoldEnd)]);
-        eprintln!("jump heights: tap {tap:.0}, swipe up {up:.0}, held {held:.0}");
-        assert!(tap > 80.0, "a tap clears a hurdle ({tap:.0})");
-        assert!(up > tap + 40.0, "a swipe up jumps higher than a tap ({up:.0} vs {tap:.0})");
-        assert!(held >= up - 5.0, "holding after the tap jumps as high as a swipe up ({held:.0} vs {up:.0})");
-        let (_, acts) = jump(&[(0, Gesture::Down)]);
-        assert!(acts.contains(&ACT_LONG_JUMP), "a swipe down long-jumps: {acts:x?}");
-        assert!(!acts.contains(&ACT_GROUND_POUND), "never a ground pound");
+        assert!(tap > 300. && (tap - up).abs() < 1.);
+        let (height, acts) = jump(&[(0, Gesture::Down)]);
+        assert_eq!(height, 0.);
+        assert!(acts.contains(&ACT_CROUCH_SLIDE));
+        assert_eq!(acts.last(), Some(&ACT_WALKING));
+        let (_, acts) = jump(&[(0, Gesture::Down), (6, Gesture::Tap)]);
+        assert!(acts.contains(&ACT_JUMP));
+        assert!(!acts.contains(&ACT_LONG_JUMP));
     }
 }

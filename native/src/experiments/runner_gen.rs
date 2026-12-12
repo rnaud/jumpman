@@ -14,11 +14,14 @@ pub const GAP_LIMIT: [f64; 2] = [260.0, 460.0];
 pub const RISE_LIMIT: [f64; 2] = [90.0, 160.0];
 /// Hurdles must clear with a plain jump.
 pub const HURDLE_LIMIT: f64 = 110.0;
+pub const LANES: [f64; 3] = [-300., 0., 300.];
+pub const GATE_CLEARANCE: f64 = 118.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlockKind {
     Floor,
     Hurdle,
+    Gate,
     Pillar,
     Bridge,
 }
@@ -180,23 +183,20 @@ impl RunnerTrack {
 
         let mut x = start;
         let mut y = top;
-        // Only the start floor is plain: segment 1 may already hold an obstacle (at difficulty 0), so the first one
-        // comes about 2.7 s after GO instead of ~5 s (MINIGAMES_AUDIT_3.md).
-        let table: Vec<(&str, f64)> = if index < 1 {
-            vec![("run", 1.0)]
-        } else {
-            vec![
-                ("run", 1.2 - difficulty * 0.8),
-                ("gap", 2.0),
-                ("hurdles", 1.6),
-                ("slalom", 1.2 + difficulty),
-                ("narrow", 0.6 + difficulty * 1.4),
-                ("stairs", 1.0),
-                ("split", 0.4 + difficulty * 1.2),
-                ("islands", 0.5 + difficulty * 1.5),
-                ("boulders", if difficulty > 0.15 { 0.6 + difficulty * 1.6 } else { 0.0 }),
-            ]
-        };
+        // Teach one decision at a time before mixing moves in the seeded course.
+        let table = [
+            ("run", 1.2 - difficulty * 0.8),
+            ("gap", 2.0),
+            ("hurdles", 1.25),
+            ("gates", 1.25),
+            ("switchback", 0.6 + difficulty),
+            ("slalom", 1.2 + difficulty),
+            ("narrow", 0.6 + difficulty * 1.4),
+            ("stairs", 1.0),
+            ("split", 0.4 + difficulty * 1.2),
+            ("islands", 0.5 + difficulty * 1.5),
+            ("boulders", if difficulty > 0.15 { 0.6 + difficulty * 1.6 } else { 0.0 }),
+        ];
         let total: f64 = table.iter().map(|(_, w)| w).sum();
         let mut roll = random() * total;
         let mut kind = table[0].0;
@@ -207,18 +207,24 @@ impl RunnerTrack {
                 break;
             }
         }
-        seg.kind = if index == 0 { "start" } else { kind };
+        seg.kind = match index {
+            0 => "start",
+            1 => "dodge",
+            2 => "jump",
+            3 => "slide",
+            _ => kind,
+        };
 
         match seg.kind {
             "start" => {
-                floor(&mut seg, x - 1200.0, x + 2600.0, y, 0.0, WIDE, BlockKind::Floor);
-                coin_line(&mut seg, x + 900.0, x + 2400.0, y, 0.0, 5);
-                x += 2600.0;
+                floor(&mut seg, x - 1200.0, x + 1800.0, y, 0.0, WIDE, BlockKind::Floor);
+                coin_line(&mut seg, x + 420.0, x + 1650.0, y, 0.0, 5);
+                x += 1800.0;
             }
             "run" => {
                 let length = range!(1600.0, 2400.0);
                 floor(&mut seg, x, x + length, y, 0.0, WIDE, BlockKind::Floor);
-                let lane = js_round(range!(-1.0, 1.0)) * 300.0;
+                let lane = LANES[(random() * 3.) as usize];
                 coin_line(&mut seg, x + 300.0, x + length - 300.0, y, lane, 6);
                 x += length;
             }
@@ -232,32 +238,52 @@ impl RunnerTrack {
                 }
                 x += g;
                 y += r;
-                let length = range!(1000.0, 1600.0);
+                let length = range!(1000.0, 1450.0) * speed;
                 floor(&mut seg, x, x + length, y, 0.0, WIDE, BlockKind::Floor);
                 x += length;
             }
-            "hurdles" => {
-                let length = range!(2000.0, 2800.0) * speed;
-                floor(&mut seg, x, x + length, y, 0.0, WIDE, BlockKind::Floor);
-                let count = 2 + (random() * (2.0 + difficulty * 2.0)).floor() as usize;
+            "dodge" | "jump" | "slide" | "hurdles" | "gates" | "switchback" | "slalom" => {
+                let lesson = index <= 3;
+                let count = if lesson { 1 } else if seg.kind == "slalom" { 3 } else { 2 };
+                let spacing = if lesson { 1900. } else { lerp(1590., 1150., difficulty) } * speed;
+                let length = spacing * count as f64 + if lesson { 0. } else { 750. * speed };
+                floor(&mut seg, x, x + length, y, 0., WIDE, BlockKind::Floor);
+                let side = if random() < 0.5 { 0 } else { 2 };
                 for i in 0..count {
-                    let hx = x + 600.0 + (length - 900.0) * (i as f64 + 0.5) / count as f64;
-                    seg.blocks.push(Block { kind: BlockKind::Hurdle, x0: hx - 30.0, x1: hx + 30.0, z: 0.0, width: WIDE, top: y + HURDLE_LIMIT, height: HURDLE_LIMIT, theme });
-                    seg.coins.push([hx, y + 300.0, 0.0]);
-                }
-                x += length;
-            }
-            "slalom" => {
-                let length = range!(2200.0, 3000.0) * speed;
-                floor(&mut seg, x, x + length, y, 0.0, WIDE, BlockKind::Floor);
-                let count = 3 + (random() * (2.0 + difficulty * 3.0)).floor() as usize;
-                let mut side = if random() < 0.5 { -1.0 } else { 1.0 };
-                for i in 0..count {
-                    let px = x + 500.0 + (length - 800.0) * (i as f64 + 0.5) / count as f64;
-                    // Each pillar blocks one half of the track; the coins mark the open half.
-                    seg.blocks.push(Block { kind: BlockKind::Pillar, x0: px - 90.0, x1: px + 90.0, z: side * 300.0, width: 380.0, top: y + 380.0, height: 380.0, theme });
-                    seg.coins.push([px, y + 90.0, -side * 300.0]);
-                    side = -side;
+                    let cx = x + spacing * (i as f64 + 0.5);
+                    let obstacle = match seg.kind {
+                        "dodge" | "slalom" => BlockKind::Pillar,
+                        "slide" | "gates" => BlockKind::Gate,
+                        "switchback" if i == 1 => BlockKind::Gate,
+                        _ => BlockKind::Hurdle,
+                    };
+                    match obstacle {
+                        BlockKind::Pillar => {
+                            // First dodge has two exits. Later rows leave a single coin-marked lane.
+                            let safe = [side, 1, 2 - side][i];
+                            for (lane, &z) in LANES.iter().enumerate() {
+                                if lane == safe || (lesson && lane != 1) { continue; }
+                                seg.blocks.push(Block { kind: obstacle, x0: cx - 70., x1: cx + 70., z,
+                                    width: 266., top: y + 396., height: 396., theme });
+                            }
+                            coin_line(&mut seg, cx - spacing * 0.33, cx + spacing * 0.33, y, LANES[safe], 5);
+                        }
+                        BlockKind::Gate | BlockKind::Hurdle => {
+                            let gate = obstacle == BlockKind::Gate;
+                            let height = if gate { 296. } else { HURDLE_LIMIT };
+                            let bottom = if gate { GATE_CLEARANCE } else { 0. };
+                            seg.blocks.push(Block { kind: obstacle, x0: cx - 40., x1: cx + 40., z: 0.,
+                                width: WIDE, top: y + bottom + height, height, theme });
+                            for z in LANES {
+                                // Elevated coins trace a jump, low coins lead under the hanging beam.
+                                for j in -1..=1 {
+                                    let h = if gate { 58. } else if j == 0 { 368. } else { 286. };
+                                    seg.coins.push([cx + j as f64 * 205. * speed, y + h, z]);
+                                }
+                            }
+                        }
+                        _ => unreachable!(),
+                    }
                 }
                 x += length;
             }
@@ -275,8 +301,11 @@ impl RunnerTrack {
             }
             "narrow" => {
                 let length = range!(1400.0, 2200.0);
-                let width = lerp(520.0, 300.0, difficulty);
-                let z = js_round(range!(-1.0, 1.0)) * 200.0;
+                // Give both outer lanes time to cross before the floor narrows.
+                floor(&mut seg, x, x + 960. * speed, y, 0., WIDE, BlockKind::Floor);
+                x += 960. * speed;
+                let width = lerp(420.0, 300.0, difficulty);
+                let z = LANES[(random() * 3.) as usize];
                 floor(&mut seg, x, x + length, y, z, width, BlockKind::Bridge);
                 coin_line(&mut seg, x + 200.0, x + length - 200.0, y, z, 7);
                 x += length;
@@ -289,7 +318,7 @@ impl RunnerTrack {
                     if i > 0 {
                         y += if up { rise(range!(70.0, 130.0)) } else { -range!(80.0, 160.0) };
                     }
-                    let length = range!(500.0, 700.0);
+                    let length = range!(960., 1180.) * speed;
                     floor(&mut seg, x, x + length, y, 0.0, WIDE, BlockKind::Floor);
                     if i % 2 == 1 {
                         seg.coins.push([x + length / 2.0, y + 90.0, 0.0]);
@@ -300,10 +329,12 @@ impl RunnerTrack {
             "split" => {
                 // Two lanes over the void; pick one, then they merge again.
                 let length = range!(1600.0, 2400.0);
-                let width = lerp(420.0, 320.0, difficulty);
-                floor(&mut seg, x, x + length, y, -380.0, width, BlockKind::Bridge);
-                floor(&mut seg, x, x + length, y, 380.0, width, BlockKind::Bridge);
-                let lane = if random() < 0.5 { -380.0 } else { 380.0 };
+                floor(&mut seg, x, x + 960. * speed, y, 0., WIDE, BlockKind::Floor);
+                x += 960. * speed;
+                let width = lerp(400.0, 320.0, difficulty);
+                floor(&mut seg, x, x + length, y, LANES[0], width, BlockKind::Bridge);
+                floor(&mut seg, x, x + length, y, LANES[2], width, BlockKind::Bridge);
+                let lane = if random() < 0.5 { LANES[0] } else { LANES[2] };
                 coin_line(&mut seg, x + 200.0, x + length - 200.0, y, lane, 6);
                 x += length;
             }
@@ -315,9 +346,9 @@ impl RunnerTrack {
                     seg.coins.push([x + g / 2.0, y + r.max(0.0) + 260.0, 0.0]);
                     x += g;
                     y += r;
-                    let length = range!(420.0, 620.0 - difficulty * 120.0) * speed;
-                    let z = range!(-1.0, 1.0) * 200.0;
-                    floor(&mut seg, x, x + length, y, z, lerp(700.0, 460.0, difficulty), BlockKind::Floor);
+                    // A full tap jump must land and rearm before the next edge.
+                    let length = range!(950., 1200.) * speed;
+                    floor(&mut seg, x, x + length, y, 0., WIDE, BlockKind::Floor);
                     x += length;
                 }
             }
@@ -405,6 +436,25 @@ mod tests {
         assert!(GAP_LIMIT[1] < distance * 0.6);
         assert!(RISE_LIMIT[1] < height * 0.55);
         assert!(HURDLE_LIMIT < height * 0.4);
+    }
+
+    #[test]
+    fn opening_teaches_each_move_and_bridges_line_up_with_coin_paths() {
+        for seed in 1..=24 {
+            let course = segments(seed as f64, 80);
+            assert_eq!(course[..4].iter().map(|s| s.kind).collect::<Vec<_>>(), ["start","dodge","jump","slide"]);
+            for s in &course {
+                for b in &s.blocks {
+                    if matches!(b.kind, BlockKind::Bridge | BlockKind::Pillar) {
+                        assert!(LANES.contains(&b.z));
+                    }
+                    if b.kind == BlockKind::Pillar {
+                        assert!(s.coins.iter().any(|c| c[0] >= b.x0 && c[0] <= b.x1 && c[2] != b.z));
+                    }
+                }
+                assert!(s.coins.iter().all(|coin| LANES.contains(&coin[2])));
+            }
+        }
     }
 
     #[test]

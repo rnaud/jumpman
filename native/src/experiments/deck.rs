@@ -13,6 +13,10 @@
 //! treasure|reward|won|lost`, `_FOES=scuttler,swooper`, `_GIVE=long_jump+,mega_quake`, `_RELICS=spring_boots,...`,
 //! `_HP`, `_COINS`, `_DEPTH=<rows already cleared>`, `_SCRIPT=1.5=play.0.0,3=end,4=node.0`, `_AUTOPLAY=1` (a bot plays
 //! the run), `_FAST=1` (quick animations), `_TEMPO=<k>` (animation time scale, 4 = slow motion). Runs using them never touch the saved bests.
+#[path = "deck_arena.rs"]
+mod arena;
+#[path = "deck_boss.rs"]
+mod boss;
 use super::deck_core::*;
 use super::deck_run::*;
 use super::{CamPose, Experiment, ExperimentId, Host, StepOverride, XpEntity};
@@ -85,7 +89,7 @@ pub fn stage_on(world: &CollisionWorld) -> [f64; 3] {
 /// below the origin (`ground_fit`) at its drawn scale (`grow` is the spawn-in growth, 0..1).
 pub fn foe_rest_lift(kind: EnemyKind, grow: f32) -> f32 {
     let info = kind.info();
-    super::ground_fit::rest_lift(info.model, FOE_K * info.scale * grow) * crate::render::SCALE
+    info.model.map_or(0.0, |model| super::ground_fit::rest_lift(model, FOE_K * info.scale * grow) * crate::render::SCALE)
 }
 
 /// The hero faces +x (toward the foes).
@@ -634,6 +638,8 @@ impl DeckGame {
             cands.iter().copied().find(|id| g.run.map.nodes[*id].kind == kind).or_else(|| g.run.map.nodes.iter().find(|n| n.kind == kind && n.row >= row).map(|n| n.id))
         };
         match what {
+            "fork" => self.run.pos = Some(self.run.map.rows[BOSS_ROW - 1][0]),
+            "boss" if arg == Some("alt") => self.force_enter(self.run.map.rows[BOSS_ROW][1]),
             "battle" | "elite" | "boss" => {
                 let kind = match what {
                     "elite" => NodeKind::Elite,
@@ -1106,7 +1112,7 @@ impl Plugin for DeckPlugin {
         let active = resource_exists::<DeckGame>;
         app.add_systems(
             Update,
-            (clock_and_script, process_cmds, pump_events, flow, sync_foes, update_props, camera_and_ambience, project_foes).chain().in_set(DeckSet).run_if(active).after(crate::CameraSet).before(crate::experiments::apply_camera),
+            (clock_and_script, process_cmds, pump_events, flow, sync_foes, update_props, arena::scenery, arena::drift, boss::flap, camera_and_ambience, project_foes).chain().in_set(DeckSet).run_if(active).after(crate::CameraSet).before(crate::experiments::apply_camera),
         )
         .add_systems(FixedUpdate, drive_hero.after(crate::SimSet).run_if(active));
     }
@@ -1537,6 +1543,12 @@ fn fire(g: &mut DeckGame, ev: Ev, sfx: &mut MessageWriter<SfxCue>, particles: &m
             let intent = g.run.combat.as_ref().and_then(|c| c.foes.get(foe)).map(|f| f.intent);
             if let (Some(i), Some(f)) = (intent, g.disp.foes.get_mut(foe)) {
                 f.intent = i;
+                if i.counter == Some(Counter::Stunned) {
+                    let home = g.foes3d.get(foe).map_or(stage(), |f| f.home);
+                    particles.sparks(at(home, 0., 160., 0.), 14);
+                    g.float(to_bevy(home) + Vec3::Y * 2.1, "STUN!", Color::srgb(0.6, 1., 0.85), true);
+                    sfx.write(SfxCue::Effect { kind: "coin", pos: None });
+                }
             }
         }
         Ev::FoeActs { foe, attack } => {
@@ -1680,8 +1692,10 @@ fn sync_foes(
             let Some(kind) = g.run.combat.as_ref().map(|c| c.foes[i].kind) else { break };
             let info = kind.info();
             let home = on_floor(foe_slot(i, g.n_start));
-            let entity = if root.exists(info.model) {
-                let mut e = crate::render::object_view::spawn_model(&mut commands, &assets, &root, info.model, true);
+            let entity = if info.model.is_none() {
+                boss::spawn(&mut commands, &mut meshes, &mut materials, kind, i)
+            } else if let Some(model) = info.model.filter(|m| root.exists(m)) {
+                let mut e = crate::render::object_view::spawn_model(&mut commands, &assets, &root, model, true);
                 e.insert((XpEntity, FoeBody(i), Visibility::Hidden));
                 e.id()
             } else {
@@ -1711,7 +1725,7 @@ fn sync_foes(
         // Centre-origin models (the Tether Hound's ball, the Gloomwisp, the Zapper) stand on their lowest point, then hover.
         pos.y += foe_rest_lift(f.kind, smooth(alive_u) as f32) + info.hover * 100.0 * 0.01 * 1.5 + (t as f32 * 2.0 + i as f32 * 1.7).sin() * if info.hover > 0.0 { 0.12 } else { 0.0 };
         // The Peeper's eye is a flat disc that only reads face-on: it watches the camera instead of the hero.
-        let mut yaw = if f.kind == EnemyKind::Peeper { 0.0 } else { -std::f32::consts::FRAC_PI_2 };
+        let mut yaw = if info.model.is_none() { -0.42 } else if f.kind == EnemyKind::Peeper { 0.0 } else { -std::f32::consts::FRAC_PI_2 };
         let mut visible = alive_u > 0.0;
         if let Some((t0, dur)) = f.lunge {
             let u = ((t - t0) / dur).clamp(0.0, 1.0);
@@ -1934,6 +1948,10 @@ fn camera_and_ambience(g: Res<DeckGame>, mut shell: ResMut<super::Shell>, mut ca
     // Mood per node kind.
     let kind = g.run.pos.map(|p| g.run.map.nodes[p].kind);
     let (top, mid, bot, bg) = match kind {
+        Some(NodeKind::Boss) if g.run.pos.is_some_and(|id| g.run.arena(id) == Arena::Hive) =>
+            (0x612055, 0xed6633, 0xffda74, Color::srgb(0.3, 0.13, 0.06)),
+        Some(NodeKind::Boss) if g.run.pos.is_some_and(|id| g.run.arena(id) == Arena::Tempest) =>
+            (0x110e42, 0x4a429f, 0x65d7ff, Color::srgb(0.08, 0.09, 0.29)),
         Some(NodeKind::Boss) => (0x1a0510, 0x8a1630, 0xff6a2a, Color::srgb(0.25, 0.04, 0.08)),
         Some(NodeKind::Elite) => (0x0f1f4a, 0x3a5fb8, 0xc7a6ff, Color::srgb(0.10, 0.12, 0.30)),
         Some(NodeKind::Rest) => (0x0a1030, 0x2f3d8a, 0xf0a060, Color::srgb(0.08, 0.10, 0.25)),

@@ -866,7 +866,13 @@ impl Config {
     }
 }
 
+#[path = "lss_core/arena.rs"]
+mod arena;
+pub use arena::*;
+
 pub struct Lss {
+    pub rules: ArenaRules,
+    pub shots_requested: Option<([bool; 3], f32)>,
     pub cfg: Config,
     pub arena: Arena,
     pub zone: Zone,
@@ -914,6 +920,8 @@ impl Lss {
             })
             .collect();
         let mut me = Self {
+            rules: ArenaRules::default(),
+            shots_requested: None,
             cfg,
             arena,
             zone,
@@ -1069,6 +1077,14 @@ impl Lss {
             if f.shield <= 0.0 {
                 f.shield_t = 0;
             }
+        }
+        let mut force = force;
+        if by == Some(0) && target != 0 && dmg > 0.0 {
+            let r = &mut self.rules;
+            r.combo = if tick < r.combo_until { r.combo + 1 } else { 1 };
+            r.combo_until = tick + 2 * TPS;
+            r.best_combo = r.best_combo.max(r.combo);
+            force *= 1.0 + 0.12 * (r.combo - 1).min(3) as f32;
         }
         f.hp -= dmg;
         f.iframes = 18;
@@ -1289,6 +1305,11 @@ impl Lss {
             f.intent.attack = Atk::None;
             f.intent.pound = false;
         }
+        if let Some((slots, heading)) = self.shots_requested.take() {
+            for (slot, pressed) in slots.into_iter().enumerate() {
+                if pressed { self.use_item(0, slot, heading); }
+            }
+        }
         // 2. Melee and item effects that come from what the bodies did.
         for i in 0..self.fighters.len() {
             if self.fighters[i].alive {
@@ -1302,6 +1323,7 @@ impl Lss {
         self.step_shots(terrain);
         self.collect(terrain);
         // 4. Environment.
+        self.arena_tick(terrain);
         self.environment(terrain);
         // 5. Timers.
         for f in self.fighters.iter_mut().filter(|f| f.alive) {
@@ -2192,7 +2214,10 @@ impl Lss {
         self.fighters[i].brain.think_at = tick + interval;
         let me = Me { pos: self.fighters[i].pos, hp: self.fighters[i].hp, weapons: self.fighters[i].weapon_count(), cons: self.fighters[i].cons };
         let hp_frac = me.hp / MAX_HP;
-        // Nearest visible enemy.
+        // Hunters push further, guards give ground when surrounded and scavengers finish wounded targets.
+        let hunter = i % 3 == 1;
+        let guard = i % 3 == 2;
+        let mut best_score = f32::MAX;
         let mut target: Option<(f32, usize)> = None;
         let mut near_threats = 0;
         for o in &self.fighters {
@@ -2200,8 +2225,10 @@ impl Lss {
                 continue;
             }
             let d = dist2(me.pos, o.pos);
-            if d < 1900.0 && (o.pos[1] - me.pos[1]).abs() < 900.0 {
-                if target.is_none_or(|(bd, _)| d < bd) {
+            if d < (if hunter { 2350.0 } else { 1900.0 }) && (o.pos[1] - me.pos[1]).abs() < 900.0 {
+                let score = if i % 3 == 0 && o.hp + o.shield < 36.0 { d * 0.35 } else { d };
+                if score < best_score {
+                    best_score = score;
                     target = Some((d, o.id));
                 }
                 if d < 600.0 {
@@ -2215,12 +2242,13 @@ impl Lss {
         let outside_next = dist2(me.pos, [next_c.x, 0.0, next_c.z]) > next_c.r * 0.85;
         let must_rotate = outside_now || (closing && outside_next);
         let has_attack = me.weapons > 0;
+        let weak = target.is_some_and(|(_, j)| self.fighters[j].hp + self.fighters[j].shield < 36.0);
         let b = &mut self.fighters[i].brain;
         b.target = target.map(|t| t.1);
         let td = target.map_or(f32::MAX, |t| t.0);
         // Decide.
-        let flee = hp_frac < diff.flee_hp() && td < 1000.0 && me.cons.is_none_or(|c| !matches!(c.kind, Kind::Heart | Kind::OneUp));
-        let want_fight = td < 300.0 + 1300.0 * b.aggression && (has_attack || td < 600.0) && (b.aggression > 0.3 || td < 400.0);
+        let flee = (guard && near_threats >= 2 && !must_rotate) || hp_frac < diff.flee_hp() && td < 1000.0 && me.cons.is_none_or(|c| !matches!(c.kind, Kind::Heart | Kind::OneUp));
+        let want_fight = (hunter && has_attack && td < 2100.0) || (i % 3 == 0 && weak && td < 1100.0) || td < 300.0 + 1300.0 * b.aggression && (has_attack || td < 600.0) && (b.aggression > 0.3 || td < 400.0);
         let new_state = if flee {
             BotState::Flee
         } else if must_rotate && !(td < 260.0 && b.aggression > 0.5) {
@@ -2231,7 +2259,7 @@ impl Lss {
             BotState::Loot
         };
         b.state = new_state;
-        let _ = near_threats;
+
         match new_state {
             BotState::Flee => {
                 if let Some((_, t)) = target {
@@ -2296,6 +2324,15 @@ impl Lss {
                 }
             }
             BotState::Drop => {}
+        }
+        if let Some(site) = self.rules.site {
+            let d = dist2(site, me.pos);
+            if self.tick < self.rules.impact && d < BLAST_RADIUS + 100.0 {
+                let h = heading_to(site, me.pos);
+                self.fighters[i].brain.goal = [site[0] + h.sin()*1050.0, me.pos[1], site[2] + h.cos()*1050.0];
+            } else if self.tick > self.rules.impact && d < 1900.0 && !must_rotate && td > 250.0 {
+                self.fighters[i].brain.goal = site;
+            }
         }
         self.act(i, td, target.map(|t| t.1), terrain);
         self.steer(i, terrain);
@@ -2536,6 +2573,138 @@ pub(crate) mod tests {
         for _ in 0..ticks {
             l.tick(t, &m);
         }
+    }
+
+    #[test]
+    fn hot_and_quiet_drops_have_distinct_risk_and_rewards() {
+        for seed in 1..=12 {
+            let (mut l, t) = new_match(seed, 23);
+            l.configure(0, &t);
+            let [hot, quiet] = l.rules.landings.unwrap();
+            assert_eq!(dist2(l.player().pos, hot), 0.0);
+            assert!(l.pickups.iter().any(|p| p.alive && p.pos == hot && p.item.kind == Kind::Flower && p.item.rarity == Rarity::Epic));
+            let rivals = |p| l.fighters[1..].iter().filter(|f| dist2(f.brain.landing, p) < 1200.0).count();
+            assert!(rivals(hot) > rivals(quiet));
+            l.choose_drop(true);
+            assert_eq!(dist2(l.player().pos, quiet), 0.0);
+            assert!(dist2(hot, quiet) > 1500.0);
+        }
+    }
+
+    #[test]
+    fn hazards_warn_then_hit_then_award_one_prize_and_stop_at_duel() {
+        for map in 0..3 {
+            let (mut l, t) = new_match(77, 4);
+            l.configure(map, &t);
+            l.fast_forward(20.0, &t);
+            let p = [l.zv.next.x, 0.0, l.zv.next.z];
+            for f in &mut l.fighters {
+                f.pos = p;
+                f.grounded = f.id != 1;
+            }
+            l.arena_tick(&t);
+            assert_eq!(l.rules.site, Some(p));
+            assert_eq!(l.rules.impact - l.tick, 4 * TPS);
+            assert_eq!(l.player().hp, MAX_HP);
+            l.tick = l.rules.impact;
+            l.arena_tick(&t);
+            assert_eq!(l.player().hp, MAX_HP - [16.0, 24.0, 10.0][map]);
+            assert_eq!(l.fighters[1].hp == MAX_HP, map == 0);
+            assert_eq!(l.player().cd[0] > 0, map == 2);
+            assert_eq!(l.rules.prizes, 0);
+            l.tick += 1;
+            l.arena_tick(&t);
+            assert_eq!(l.rules.prizes, 1);
+            assert_eq!(l.player().star_t, 3 * TPS);
+            assert_eq!(l.player().boost_t, 8 * TPS);
+            assert!(l.rules.site.is_none());
+            l.tick += 1;
+            l.arena_tick(&t);
+            assert_eq!(l.rules.prizes, 1);
+            l.rules.site = Some(p);
+            l.cull_to(2);
+            l.arena_tick(&t);
+            assert!(l.rules.site.is_none());
+        }
+    }
+
+    #[test]
+    fn dash_has_recovery_and_respects_cliffs_and_hit_immunity() {
+        let (mut l, t) = new_match(18, 3);
+        assert_eq!(l.dash_step(true, 0.0, &t), None);
+        l.fast_forward(22.0, &t);
+        l.fighters[0].pos = [0.0; 3];
+        for i in 0..6 {
+            assert_eq!(l.dash_step(i == 0, 0.0, &t), Some([0.0, 44.0]));
+            l.tick += 1;
+        }
+        assert_eq!(l.dash_step(true, 0.0, &t), None);
+        assert_eq!(l.hit(0, Some(1), 20.0, [1.0, 0.0], 10.0, 8.0, [0.0; 3]), 0.0);
+        l.tick = l.rules.dodge_ready;
+        l.fighters[0].pos[2] = t.edge - 5.0;
+        assert_eq!(l.dash_step(true, 0.0, &t), None);
+    }
+
+    #[test]
+    fn confirmed_combo_and_item_use_survive_the_tick() {
+        let (mut l, t) = new_match(21, 4);
+        l.fast_forward(22.0, &t);
+        l.freeze_bots = true;
+        l.give_kit(0);
+        l.shots_requested = Some(([true, false, false], 0.0));
+        l.tick(&t, &[None; 5]);
+        assert!(l.events.iter().any(|e| matches!(e, Event::Used { who: 0, kind: Kind::Shell, .. })));
+        l.tick(&t, &[None; 5]);
+        assert!(!l.events.iter().any(|e| matches!(e, Event::Used { who: 0, .. })));
+        l.rules.combo = 0;
+        l.rules.combo_until = 0;
+        for i in 1..=3 {
+            l.fighters[i].iframes = 0;
+            for _ in 0..2 { l.hit(i, Some(0), 10.0, [1.0, 0.0], 10.0, 5.0, [0.0; 3]); }
+        }
+        assert_eq!(l.rules.combo, 3);
+        assert!(l.fighters[3].knock[0] > l.fighters[1].knock[0]);
+        l.tick = l.rules.combo_until;
+        l.arena_tick(&t);
+        assert_eq!((l.rules.combo, l.rules.best_combo), (0, 3));
+    }
+
+    #[test]
+    fn aim_leads_visible_targets_and_expires_manual_lock() {
+        let (mut l, t) = new_match(12, 2);
+        l.fast_forward(22.0, &t);
+        l.fighters[0].pos = [0.0; 3];
+        l.fighters[1].pos = [0.0, 0.0, 500.0];
+        l.fighters[1].vel[0] = 8.0;
+        l.fighters[2].pos = [-300.0, 0.0, 0.0];
+        let (yaw, target) = l.assisted_aim(0.0, &t);
+        assert!(yaw > 0.0 && target == Some(1));
+        l.rules.lock = Some((2, l.tick + 20));
+        assert_eq!(l.assisted_aim(0.0, &t).1, Some(2));
+        l.tick += 20;
+        assert_eq!(l.assisted_aim(0.0, &t).1, Some(1));
+        l.fighters[1].pos[1] = 600.0;
+        assert_eq!(l.assisted_aim(0.0, &t).1, None);
+    }
+
+    #[test]
+    fn rivals_hunt_guard_and_prioritize_the_wounded() {
+        let (mut l, t) = new_match(12, 4);
+        l.fast_forward(22.0, &t);
+        for f in &mut l.fighters { f.pos = [0.0; 3]; }
+        l.fighters[1].pos[0] = -2000.0;
+        l.give_kit(1);
+        l.fighters[4].pos[0] = 500.0;
+        l.fighters[4].hp = 12.0;
+        l.fighters[3].pos[0] = 100.0;
+        l.fighters[0].pos[0] = -200.0;
+        l.think(1, &t);
+        assert_eq!(l.fighters[1].brain.state, BotState::Engage);
+        l.think(2, &t);
+        assert_eq!(l.fighters[2].brain.state, BotState::Flee);
+        l.fighters[2].pos[0] = -300.0;
+        l.think(3, &t);
+        assert_eq!(l.fighters[3].brain.target, Some(4));
     }
 
     #[test]
