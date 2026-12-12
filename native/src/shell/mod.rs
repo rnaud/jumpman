@@ -285,17 +285,25 @@ pub enum ExperimentId {
     Courier,
     Cannon,
     Glide,
+    Starbreaker,
+    EchoHeist,
+    Avalanche,
+    DungeonChain,
 }
 
 impl ExperimentId {
     /// Every mode in `experiments::EXPERIMENT_IDS` order (it mirrors that list): the menu modes (games, then
     /// experiments), then the ones cut from the menus. Menus use [`ExperimentId::for_tab`], which skips the cut ones.
-    pub const ALL: [ExperimentId; 20] = [
+    pub const ALL: [ExperimentId; 24] = [
         ExperimentId::Brawl,
         ExperimentId::Swarm,
         ExperimentId::Cannon,
         ExperimentId::Gate,
         ExperimentId::Glide,
+        ExperimentId::Starbreaker,
+        ExperimentId::EchoHeist,
+        ExperimentId::Avalanche,
+        ExperimentId::DungeonChain,
         ExperimentId::Deck,
         ExperimentId::LastStar,
         ExperimentId::Race,
@@ -336,6 +344,10 @@ impl ExperimentId {
             ExperimentId::Courier => "courier",
             ExperimentId::Cannon => "cannon",
             ExperimentId::Glide => "glide",
+            ExperimentId::Starbreaker => "starbreaker",
+            ExperimentId::EchoHeist => "echoheist",
+            ExperimentId::Avalanche => "avalanche",
+            ExperimentId::DungeonChain => "dungeonchain",
         }
     }
 
@@ -361,6 +373,10 @@ impl ExperimentId {
             ExperimentId::Courier => "Kart Courier",
             ExperimentId::Cannon => "Cannon Shot",
             ExperimentId::Glide => "Wing Cap Glide",
+            ExperimentId::Starbreaker => "Starbreaker",
+            ExperimentId::EchoHeist => "Echo Heist",
+            ExperimentId::Avalanche => "Avalanche",
+            ExperimentId::DungeonChain => "Dungeon Chain",
         }
     }
 
@@ -385,6 +401,10 @@ impl ExperimentId {
             ExperimentId::Courier => "Drive a kart taxi across Bob-omb Battlefield or the castle grounds: pick up passengers, beat their timers, jump the hills for style and chain deliveries before the shift clock runs out.",
             ExperimentId::Cannon => "One finger: drag back and fire yourself from a cannon at little forts of wood, stone and ice. Knock out every Goomba and Bob-omb with a few shots and earn up to three stars on twelve forts.",
             ExperimentId::Glide => "One finger flight: hold to climb, let go to dive. Thread coin rings past thwomps, bullet bills and cave roofs as far as the wing cap takes you.",
+            ExperimentId::Starbreaker => "Drag to deflect a comet. Combine powers between waves and break the guardian armor.",
+            ExperimentId::EchoHeist => "Swipe a step at a time. Leave echoes on pressure plates to unlock the vault and steal the jewel.",
+            ExperimentId::Avalanche => "Hold either side to steer. Tuck with both thumbs and release to jump through the mountain pass.",
+            ExperimentId::DungeonChain => "Trace a route through matching foes. Grab keys, trigger blasts and reach the exit before the dungeon closes.",
             ExperimentId::Halls => "A metroidvania in Mario's moves: find wall kicks, ground pound and the power caps, open the gates, free the Heart.",
         }
     }
@@ -412,6 +432,10 @@ impl ExperimentId {
             ExperimentId::Courier => "Kart taxi: deliver passengers against the clock",
             ExperimentId::Cannon => "Drag, aim, fire: topple the forts",
             ExperimentId::Glide => "Hold to fly up, let go to dive",
+            ExperimentId::Starbreaker => "Return the comet and shatter the citadel",
+            ExperimentId::EchoHeist => "Replay your footsteps to rob the vault",
+            ExperimentId::Avalanche => "Carve, jump and outrun the snow",
+            ExperimentId::DungeonChain => "Draw a path through a dungeon of monsters",
         }
     }
 

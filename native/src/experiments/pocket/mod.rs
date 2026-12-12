@@ -1,0 +1,393 @@
+//! Pocket Arcade. One image at the same scale for drawing and hit testing.
+//! The experiment owns its session, including any held gesture, through pause and exit.
+mod art;
+mod chain;
+mod echo;
+mod snow;
+mod star;
+use super::{store, Experiment, ExperimentId, ExperimentSlot, Host};
+use crate::{
+    safe_area::SafeArea,
+    shell::AppState,
+    touch::{pause_rect, TouchControls},
+};
+use art::*;
+use bevy::{
+    asset::RenderAssetUsages,
+    image::ImageSampler,
+    prelude::*,
+    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+    window::PrimaryWindow,
+};
+
+#[derive(Default, Clone, Copy)]
+struct Input {
+    point: Option<(f32, f32)>,
+    origin: Option<(f32, f32)>,
+    press: bool,
+    lift: bool,
+    left: bool,
+    right: bool,
+    dir: Option<(i32, i32)>,
+    accept: bool,
+    choice: Option<usize>,
+}
+impl Input {
+    fn hit(self, r: R) -> bool {
+        self.press && self.origin.or(self.point).is_some_and(|(x, y)| r.contains(x, y))
+    }
+}
+#[derive(Default)]
+struct Fx {
+    time: f32,
+    score: u32,
+    end: Option<bool>,
+    cue: Option<&'static str>,
+    sparks: Vec<(i32, i32, Rgba, f32)>,
+}
+impl Fx {
+    fn burst(&mut self, x: i32, y: i32, c: Rgba) {
+        self.sparks.push((x, y, c, self.time));
+        self.cue = Some(if c == ROSE { "bonk" } else { "coin" });
+    }
+    fn draw(&mut self, f: &mut Fb) {
+        self.sparks.retain(|&(_, _, _, at)| self.time - at < 0.36);
+        for &(x, y, c, at) in &self.sparks {
+            let age = (self.time - at) / 0.36;
+            for i in 0..10 {
+                let a = i as f32 * 2.4;
+                let d = age * (18. + (i % 3) as f32 * 11.);
+                star(f, x + (d * a.sin()) as i32, y + (d * a.cos() + age * age * 13.) as i32, (3. * (1. - age)) as i32, c)
+            }
+        }
+    }
+}
+trait Play: Send + Sync {
+    fn tick(&mut self, dt: f32, input: Input, fx: &mut Fx);
+    fn paint(&self, f: &mut Fb, fx: &Fx);
+    fn cancel(&mut self) {}
+}
+#[derive(Resource)]
+struct Session {
+    id: ExperimentId,
+    game: Box<dyn Play>,
+    fx: Fx,
+    best: u32,
+    ended_at: f32,
+    pointer: Option<u64>,
+    canvas: Fb,
+}
+impl Session {
+    fn new(id: ExperimentId) -> Self {
+        let game: Box<dyn Play> = match id {
+            ExperimentId::Starbreaker => Box::new(star::Breaker::new()),
+            ExperimentId::EchoHeist => Box::new(echo::Vault::new()),
+            ExperimentId::DungeonChain => Box::new(chain::Dungeon::new()),
+            ExperimentId::Avalanche => Box::new(snow::Run::new()),
+            _ => unreachable!(),
+        };
+        Self {
+            id,
+            game,
+            fx: Fx::default(),
+            best: store::get_f64(id.key()).unwrap_or(0.) as u32,
+            ended_at: 0.,
+            pointer: None,
+            canvas: Fb::new(640, 320),
+        }
+    }
+    fn advance(&mut self, dt: f32, i: Input) {
+        self.fx.time += dt;
+        if self.fx.end.is_some() {
+            if (i.press || i.accept) && self.fx.time - self.ended_at > 0.42 {
+                *self = Self::new(self.id);
+            }
+            return;
+        }
+        self.game.tick(dt, i, &mut self.fx);
+        if let Some(won) = self.fx.end {
+            self.ended_at = self.fx.time;
+            self.fx.cue = Some(if won { "star_sound" } else { "bonk" });
+            if self.fx.score > self.best {
+                self.best = self.fx.score;
+                store::set(self.id.key(), serde_json::json!(self.best));
+            }
+        }
+    }
+    fn render(&mut self) {
+        let f = &mut self.canvas;
+        self.game.paint(f, &self.fx);
+        self.fx.draw(f);
+        if let Some(won) = self.fx.end {
+            rect(f, 0, 0, 640, 320, with_alpha(INK, 148));
+            panel(f, R::new(130, 72, 380, 176), if won { GOLD } else { ROSE });
+            label(f, 320, 91, &self.id.title().to_uppercase(), 2, ICE);
+            label(f, 320, 121, if won { "VICTORY!" } else { "GAME OVER" }, 4, if won { GOLD } else { ROSE });
+            label(f, 320, 169, &format!("SCORE {}   BEST {}", self.fx.score, self.best), 2, PAPER);
+            label(f, 320, 210, "TAP TO PLAY AGAIN", 2, ICE);
+        }
+    }
+}
+#[derive(Component)]
+struct Screen;
+pub(super) struct Arcade(pub ExperimentId);
+impl Experiment for Arcade {
+    fn id(&self) -> ExperimentId {
+        self.0
+    }
+    fn replaces_course(&self) -> bool {
+        true
+    }
+    fn freezes_player(&self) -> bool {
+        true
+    }
+    fn enter(&mut self, host: &mut Host) {
+        host.set_player_visible(false);
+        host.hud.clear();
+        host.commands.insert_resource(Session::new(self.0));
+        host.spawn((
+            GlobalZIndex(34),
+            Node { position_type: PositionType::Absolute, width: percent(100), height: percent(100), ..default() },
+            BackgroundColor(Color::srgb_u8(16, 15, 41)),
+        ));
+        host.spawn((Screen, GlobalZIndex(35), Node { position_type: PositionType::Absolute, ..default() }, ImageNode::default()));
+    }
+    fn exit(&mut self, host: &mut Host) {
+        host.set_player_visible(true);
+        host.commands.remove_resource::<Session>();
+    }
+    fn debug(&self) -> String {
+        self.0.title().to_string()
+    }
+}
+pub(super) struct ArcadePlugin;
+impl Plugin for ArcadePlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(PreUpdate, overlay.after(bevy::input::InputSystems)).add_systems(Update, play.after(super::run_frame));
+    }
+}
+fn overlay(session: Option<Res<Session>>, mut tc: ResMut<TouchControls>, mut owned: Local<bool>) {
+    let on = session.is_some();
+    if on || *owned {
+        tc.hide_pad = on;
+        tc.suppress = on;
+    }
+    *owned = on;
+}
+fn play(
+    session: Option<ResMut<Session>>,
+    slot: Res<ExperimentSlot>,
+    mut screens: Query<(&mut ImageNode, &mut Node), With<Screen>>,
+    state: Res<AppState>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    area: Res<SafeArea>,
+    touches: Res<Touches>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    time: Res<Time>,
+    mut images: ResMut<Assets<Image>>,
+    mut cues: MessageWriter<crate::audio::SfxCue>,
+) {
+    let (Some(mut s), Ok(win), Ok((mut image, mut node))) = (session, windows.single(), screens.single_mut()) else { return };
+    if slot.id != Some(s.id) {
+        return;
+    }
+    if *state != AppState::Playing {
+        s.pointer = None;
+        s.game.cancel();
+        return;
+    }
+    let size = win.size();
+    if size.min_element() <= 0. {
+        return;
+    }
+    let scale = (size.x / 640.).min(size.y / 320.);
+    let half = Vec2::new(320., 160.);
+    let margin = (size * 0.5 - half * scale) / size * 100.;
+    node.width = percent(100. - 2. * margin.x);
+    node.left = percent(margin.x);
+    node.height = percent(100. - 2. * margin.y);
+    node.top = percent(margin.y);
+    let pause = pause_rect(size, area.right, area.top);
+    let mut i = Input::default();
+    let mut feed = |id: u64, start: Vec2, p: Vec2, down: bool, up: bool| {
+        let pos = (p - size * 0.5) / scale + half;
+        if down && s.pointer.is_none() {
+            s.pointer = Some(id);
+            i.origin = Some(((start - size * 0.5) / scale + half).into());
+            i.press = true
+        }
+        if s.pointer == Some(id) {
+            i.point = Some((pos.x, pos.y));
+            if up {
+                s.pointer = None;
+                i.lift = true
+            }
+        }
+        if !up {
+            if pos.x < 320. {
+                i.left = true
+            } else {
+                i.right = true
+            }
+        }
+    };
+    for t in touches.iter().chain(touches.iter_just_released()) {
+        if !pause.contains(t.start_position()) {
+            feed(t.id(), t.start_position(), t.position(), touches.just_pressed(t.id()), touches.just_released(t.id()));
+        }
+    }
+    if let Some(p) = win.cursor_position() {
+        let b = MouseButton::Left;
+        if mouse.pressed(b) || mouse.just_released(b) {
+            feed(u64::MAX, p, p, mouse.just_pressed(b), mouse.just_released(b))
+        }
+    }
+    if touches.iter_just_canceled().next().is_some()
+        || (!mouse.pressed(MouseButton::Left) && !i.lift && touches.iter().next().is_none() && s.pointer.is_some())
+    {
+        s.pointer = None;
+        s.game.cancel();
+        return;
+    }
+    use KeyCode::*;
+    i.left |= keys.pressed(ArrowLeft);
+    i.right |= keys.pressed(ArrowRight);
+    i.dir = [(ArrowLeft, (-1, 0)), (ArrowRight, (1, 0)), (ArrowUp, (0, -1)), (ArrowDown, (0, 1))]
+        .into_iter()
+        .find(|(k, _)| keys.just_pressed(*k))
+        .map(|p| p.1);
+    i.accept = keys.just_pressed(Space) || keys.just_pressed(Enter);
+    i.choice = [Digit1, Digit2, Digit3].iter().position(|k| keys.just_pressed(*k));
+    s.advance(time.delta_secs().min(0.075), i);
+    if let Some(kind) = s.fx.cue.take() {
+        cues.write(crate::audio::SfxCue::Effect { kind, pos: None });
+    }
+    s.render();
+    if images.get(&image.image).is_some_and(|img| img.width() == 640 && img.height() == 320) {
+        let mut img = images.get_mut(&image.image).unwrap();
+        if let Some(buf) = img.data.as_mut() {
+            buf.copy_from_slice(&s.canvas.data);
+        }
+    } else {
+        let mut img = Image::new(
+            Extent3d { width: 640, height: 320, depth_or_array_layers: 1 },
+            TextureDimension::D2,
+            s.canvas.data.clone(),
+            TextureFormat::Rgba8UnormSrgb,
+            RenderAssetUsages::all(),
+        );
+        img.sampler = ImageSampler::nearest();
+        image.image = images.add(img);
+    }
+}
+
+#[cfg(test)]
+mod phone_tests {
+    use super::*;
+    use bevy::input::touch::{
+        touch_screen_input_system, TouchInput,
+        TouchPhase::{self, *},
+    };
+
+    // Use the real touch reader, letterboxing, game update and image upload together.
+    fn phone(id: ExperimentId) -> (App, Entity) {
+        let mut app = App::new();
+        let mut time = Time::<()>::default();
+        time.advance_by(std::time::Duration::from_secs_f32(1. / 30.));
+        let node = ImageNode::default();
+        let mut images = Assets::<Image>::default();
+        images.insert(node.image.id(), Image::default()).unwrap();
+        app.insert_resource(time)
+            .insert_resource(images)
+            .insert_resource(Session::new(id))
+            .insert_resource(ExperimentSlot { id: Some(id), ..default() })
+            .insert_resource(SafeArea { left: 59., right: 59., bottom: 21., top: 0. })
+            .insert_resource(AppState::Playing)
+            .init_resource::<Touches>()
+            .init_resource::<TouchControls>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .add_message::<TouchInput>()
+            .add_message::<crate::audio::SfxCue>()
+            .add_systems(Update, (touch_screen_input_system, overlay, play).chain());
+        let win = app.world_mut().spawn((Window { resolution: (874, 402).into(), ..default() }, PrimaryWindow)).id();
+        let screen = app.world_mut().spawn((Screen, node, Node::default())).id();
+        app.update();
+        let handle = &app.world().get::<ImageNode>(screen).unwrap().image;
+        let image = app.world().resource::<Assets<Image>>().get(handle).unwrap();
+        assert_eq!(image.size(), UVec2::new(640, 320));
+        assert!(app.world().resource::<TouchControls>().hide_pad);
+        (app, win)
+    }
+    fn touch(app: &mut App, window: Entity, id: u64, phase: TouchPhase, x: f32, y: f32) {
+        let position = Vec2::new(35., 0.) + Vec2::new(x, y) * (402. / 320.);
+        app.world_mut().write_message(TouchInput { phase, position, window, force: None, id });
+        app.update();
+    }
+    #[test]
+    fn vault_swipes_record_and_replay_without_a_control_pad() {
+        let (mut app, w) = phone(ExperimentId::EchoHeist);
+        for (x, y) in [(0., -48.), (0., -48.), (48., 0.)] {
+            touch(&mut app, w, 1, Started, 220., 190.);
+            touch(&mut app, w, 1, Moved, 220. + x, 190. + y);
+            touch(&mut app, w, 1, Ended, 220. + x, 190. + y);
+        }
+        touch(&mut app, w, 1, Started, 580., 137.);
+        touch(&mut app, w, 1, Ended, 580., 137.);
+        for _ in 0..6 {
+            touch(&mut app, w, 1, Started, 220., 190.);
+            touch(&mut app, w, 1, Moved, 268., 190.);
+            touch(&mut app, w, 1, Ended, 268., 190.);
+        }
+        assert!(app.world().resource::<Session>().fx.score > 0);
+        app.world_mut().remove_resource::<Session>();
+        app.update();
+        assert!(!app.world().resource::<TouchControls>().suppress);
+    }
+    #[test]
+    fn dungeon_traces_commit_only_on_lift() {
+        let (mut app, w) = phone(ExperimentId::DungeonChain);
+        touch(&mut app, w, 1, Started, 152., 159.);
+        touch(&mut app, w, 1, Moved, 248., 159.);
+        touch(&mut app, w, 1, Moved, 344., 63.);
+        touch(&mut app, w, 1, Moved, 488., 63.);
+        assert_eq!(app.world().resource::<Session>().fx.score, 0);
+        touch(&mut app, w, 1, Ended, 488., 63.);
+        for _ in 0..24 {
+            app.update()
+        }
+        assert!(app.world().resource::<Session>().fx.score >= 250);
+    }
+    #[test]
+    fn serve_and_pause_freeze_the_board() {
+        let (mut app, w) = phone(ExperimentId::Starbreaker);
+        touch(&mut app, w, 1, Started, 200., 186.);
+        touch(&mut app, w, 1, Ended, 200., 186.);
+        for _ in 0..25 {
+            app.update()
+        }
+        assert!(app.world().resource::<Session>().fx.score > 0);
+        let frame = app.world().resource::<Session>().canvas.data.clone();
+        app.insert_resource(AppState::Paused);
+        touch(&mut app, w, 2, Started, 100., 150.);
+        assert_eq!(app.world().resource::<Session>().canvas.data, frame);
+    }
+    #[test]
+    fn two_touches_then_release_lift_the_board() {
+        let (mut app, w) = phone(ExperimentId::Avalanche);
+        touch(&mut app, w, 1, Started, 120., 220.);
+        touch(&mut app, w, 2, Started, 520., 220.);
+        for _ in 0..5 {
+            app.update()
+        }
+        touch(&mut app, w, 2, Ended, 520., 220.);
+        touch(&mut app, w, 1, Ended, 120., 220.);
+        for _ in 0..10 {
+            app.update()
+        }
+        let f = &app.world().resource::<Session>().canvas;
+        // Gold jacket now above its grounded span, below the gates.
+        assert!((135..184).any(|y| (278..364).any(|x| f.get(x, y) == GOLD)));
+    }
+}

@@ -623,6 +623,10 @@ pub fn sign_name(id: ExperimentId) -> String {
         ExperimentId::Deck => "CARD RUN",
         ExperimentId::Halls => "PAINTED HALLS",
         ExperimentId::Gate => "HOLD THE GATE",
+        ExperimentId::Starbreaker => "STARBREAKER",
+        ExperimentId::EchoHeist => "ECHO HEIST",
+        ExperimentId::Avalanche => "AVALANCHE",
+        ExperimentId::DungeonChain => "DUNGEON CHAIN",
         ExperimentId::Glide => "WING CAP GLIDE",
         ExperimentId::Party => "SUNSTONE PARTY",
         ExperimentId::Race => "SUMMIT RACE",
@@ -641,6 +645,12 @@ pub fn sign_name(id: ExperimentId) -> String {
 pub fn sign_lines(name: &str, max: usize) -> Vec<String> {
     if name.chars().count() <= max {
         return vec![name.to_string()];
+    }
+    // Compound titles need a break point on narrow mode tiles.
+    match name {
+        "STARBREAKER" => return vec!["STAR".into(), "BREAKER".into()],
+        "AVALANCHE" => return vec!["AVA".into(), "LANCHE".into()],
+        _ => {}
     }
     let words: Vec<&str> = name.split(' ').collect();
     let mut best = (usize::MAX, 1);

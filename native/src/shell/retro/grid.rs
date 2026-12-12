@@ -44,24 +44,27 @@ pub fn layout(w: i32, h: i32, sa: Insets, n: usize) -> GridLayout {
     // Room for the input hint over the info box on landscape canvases.
     let area = IRect::new(8 + sa.l, top + 15 + 7, w - 16 - sa.l - sa.r, (info.y - if portrait { 6 } else { 12 }) - (top + 15 + 7));
     let n = n.max(1);
+    // Four rows on compact tablets, three on the short landscape canvas.
+    let min_h = if portrait { 40 } else { ((area.h - 2 * GAP) / 3).clamp(32, MIN_TILE_H) };
     // Pick the column count that gives the biggest tiles (a little wider than tall reads best); scrolling is a last resort.
     let mut best: Option<(i32, usize, usize, i32, i32)> = None;
     for cols in 1..=n.min(6) {
         let rows = n.div_ceil(cols);
         let tw = (area.w - GAP * (cols as i32 - 1)) / cols as i32;
         let th_all = (area.h - GAP * (rows as i32 - 1)) / rows as i32;
-        let (shown, th) = if th_all >= MIN_TILE_H { (rows, th_all) } else { let s = ((area.h + GAP) / (MIN_TILE_H + GAP)).max(1) as usize; (s.min(rows), MIN_TILE_H) };
+        let (shown, th) = if th_all >= min_h { (rows, th_all) } else { let s = ((area.h + GAP) / (min_h + GAP)).max(1) as usize; (s.min(rows), min_h) };
         let mut score = tw.min(MAX_TILE_W).min((th as f32 * 1.25) as i32);
         if shown < rows {
-            score -= 1000;
+            // When scrolling is unavoidable, prefer showing more games over a single wide column.
+            score -= 1000 + 100 * n.saturating_sub(cols * shown) as i32;
         }
         if best.is_none_or(|b| score > b.0) {
             best = Some((score, cols, shown, tw, th));
         }
     }
-    let (_, cols, rows_shown, tw, th) = best.unwrap_or((0, 1, 1, area.w, MIN_TILE_H));
+    let (_, cols, rows_shown, tw, th) = best.unwrap_or((0, 1, 1, area.w, min_h));
     let tile_w = tw.min(MAX_TILE_W).max(24);
-    let tile_h = th.min(MAX_TILE_H).min((tile_w as f32 * 0.95) as i32).max(MIN_TILE_H.min(th));
+    let tile_h = th.min(MAX_TILE_H).min((tile_w as f32 * 0.95) as i32).max(min_h.min(th));
     let total_w = cols as i32 * tile_w + GAP * (cols as i32 - 1);
     let total_h = rows_shown as i32 * tile_h + GAP * (rows_shown as i32 - 1);
     let origin = (area.x + (area.w - total_w) / 2, area.y + ((area.h - total_h) / 2).max(0));
@@ -173,12 +176,13 @@ pub fn draw_grid(f: &mut Fb, menu: &Menu, ctx: &Ctx, hits: &mut Hits, anim: &Ani
         // One icon size for the whole grid: 2x when a two-line name still fits under it.
         let scale = if lay.tile_h >= icons::BADGE * 2 + 2 + 16 + 2 { 2 } else { 1 };
         let icon = icons::BADGE * scale;
-        let block = icon + 4 + text_h;
+        let gap = (r.h - icon - text_h - 2).clamp(0, 4);
+        let block = icon + gap + text_h;
         let y0 = r.y + (r.h - block) / 2;
         f.blit(&icons::badge(tile.id), r.x + (r.w - icon) / 2, y0, scale);
         let col = if tile.enabled { WHITE } else { rgb(0xa0a0ac) };
         for (k, l) in lines.iter().enumerate() {
-            f.text_centered(r.x + r.w / 2, y0 + icon + 4 + k as i32 * 9, l, 1, col);
+            f.text_centered(r.x + r.w / 2, y0 + icon + gap + k as i32 * 9, l, 1, col);
         }
         if !tile.enabled {
             padlock(f, r.x + r.w - 12, r.y + 3);
@@ -298,9 +302,11 @@ mod tests {
     }
 
     /// Desktop 4:3 and wide windows, a landscape phone with a notch, a portrait tablet.
-    const SIZES: [(i32, i32, Insets); 5] = [
+    const SIZES: [(i32, i32, Insets); 6] = [
         (320, 240, Insets { l: 0, r: 0, t: 0, b: 0 }),
         (380, 240, Insets { l: 0, r: 0, t: 0, b: 0 }),
+        // 874x402 with the full landscape notch and home-indicator insets.
+        (520, 240, Insets { l: 35, r: 35, t: 0, b: 13 }),
         (528, 240, Insets { l: 16, r: 16, t: 0, b: 6 }),
         (240, 320, Insets { l: 0, r: 0, t: 6, b: 6 }),
         (240, 520, Insets { l: 0, r: 0, t: 14, b: 10 }),
@@ -309,7 +315,7 @@ mod tests {
     #[test]
     fn tiles_fit_inside_the_safe_area_and_never_overlap() {
         for (w, h, sa) in SIZES {
-            for n in [4usize, 10, 13] {
+            for n in [4usize, 10, 13, crate::experiments::MENU_LEN] {
                 let l = layout(w, h, sa, n);
                 let first = 0;
                 let rects: Vec<IRect> = (0..n).filter_map(|i| l.tile_rect(i, first)).collect();
@@ -330,9 +336,9 @@ mod tests {
     #[test]
     fn the_games_tab_shows_every_tile_without_scrolling_on_common_screens() {
         for (w, h, sa) in SIZES {
-            let l = layout(w, h, sa, 10);
+            let l = layout(w, h, sa, crate::experiments::MENU_LEN);
             assert_eq!(l.rows_shown, l.rows, "{w}x{h}: {l:?}");
-            assert_eq!(l.first_row(9), 0);
+            assert_eq!(l.first_row(crate::experiments::MENU_LEN - 1), 0);
         }
         // Landscape spreads out, portrait stacks up.
         assert!(layout(528, 240, Insets::default(), 10).cols >= 4);
@@ -354,7 +360,7 @@ mod tests {
     #[test]
     fn touch_targets_are_big_enough_on_a_phone() {
         // A landscape phone (874x402 pt) shows a 528x240 canvas: 1 px = 1.66 pt. Apple asks for 44 pt targets.
-        let l = layout(528, 240, Insets { l: 16, r: 16, t: 0, b: 6 }, 10);
+        let l = layout(528, 240, Insets { l: 16, r: 16, t: 0, b: 6 }, crate::experiments::MENU_LEN);
         let k = 874.0 / 528.0;
         assert!(l.tile_w as f32 * k >= 44.0 && l.tile_h as f32 * k >= 44.0, "{l:?}");
     }

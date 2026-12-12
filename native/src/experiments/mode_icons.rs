@@ -33,6 +33,10 @@ pub fn color(id: ExperimentId) -> u32 {
         Relic => 0x8a5a2b,
         Courier => 0x30c070,
         Cannon => 0xe85060,
+        Starbreaker => 0xff6406,
+        EchoHeist => 0x9874ff,
+        Avalanche => 0x1070c9,
+        DungeonChain => 0xbf2f78,
         Glide => 0x58e0f0,
         Kart => 0x2a48c8,
         God => 0x4a3a98,
@@ -49,6 +53,10 @@ pub fn color(id: ExperimentId) -> u32 {
 fn glyph(id: ExperimentId) -> ([&'static str; GLYPH], u32) {
     use ExperimentId::*;
     match id {
+        Starbreaker => (["...www......", "..wwwww.....", "..w###w.....", "..w###w.....", "...www......", "......g.....", ".......g....", "........g...", "............", "..++++++++..", ".##########.", "..oooooooo.."], 0xffdb66),
+        EchoHeist => (["....####....", "...######...", "..##++++##..", ".##++++++##.", ".##kk++kk##.", ".##kk++kk##.", ".##++++++##.", ".##++++++##.", ".##########.", ".##.####.##.", ".#...##...#.", "............"], 0xffdb66),
+        Avalanche => ([".....w......", "....www.....", "....www.....", "...wwwww....", "...wwwwww...", "..ww#wwww.u.", "..w###ww#uuu", ".w####w###uu", ".##########.", "###########u", "uuuuuuuuuuuu", "............"], 0xffdb66),
+        DungeonChain => ([".......####.", "......##++##", ".....##...##", ".....##..##.", "....######..", "...##.###...", "..######....", ".##..##.....", "##...##.....", "##++##......", ".####.......", "............"], 0xffdb66),
         // A faceted gem.
         Brawl => (["............", "............", "...######...", "..#ww#+##o..", ".#w+##+###o.", "############", ".o########o.", "..o######o..", "...o####o...", "....o##o....", ".....oo.....", "............"], 0xffc020),
         // A star in a swarm of sparks.
@@ -182,7 +190,7 @@ impl ExperimentId {
     /// list reads the same everywhere). Taps and swipes only, no stick or button combos.
     pub fn one_finger(self) -> bool {
         use ExperimentId::*;
-        matches!(self, Deck | Swarm | Cannon | Gate | Glide | Runner)
+        matches!(self, Deck | Swarm | Cannon | Gate | Glide | Runner | Starbreaker | EchoHeist | DungeonChain)
     }
 }
 
@@ -200,7 +208,7 @@ mod tests {
     #[test]
     fn the_one_finger_modes_are_the_tap_and_swipe_games() {
         let badged: Vec<ExperimentId> = EXPERIMENT_IDS.iter().copied().filter(|id| id.one_finger()).collect();
-        assert_eq!(badged, vec![ExperimentId::Swarm, ExperimentId::Cannon, ExperimentId::Gate, ExperimentId::Glide, ExperimentId::Deck, ExperimentId::Runner]);
+        assert_eq!(badged, vec![ExperimentId::Swarm, ExperimentId::Cannon, ExperimentId::Gate, ExperimentId::Glide, ExperimentId::Starbreaker, ExperimentId::EchoHeist, ExperimentId::DungeonChain, ExperimentId::Deck, ExperimentId::Runner]);
         assert!(badged.iter().all(|id| id.listed()), "every badged mode is in the menus");
         assert!(!ExperimentId::Brawl.one_finger() && !ExperimentId::Kart.one_finger(), "stick-and-button modes get no badge");
         assert!(ONE_FINGER_GLYPH.iter().all(|r| r.len() == 6));

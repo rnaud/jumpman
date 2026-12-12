@@ -738,10 +738,10 @@ fn game_over(p: &mut ChildSpawnerCommands, a: &UiAssets, m: &Metrics) {
 // Action handling
 // ---------------------------------------------------------------------------------------------
 
-/// Whether choosing this mode from the menu goes through the character select first. The kart has its own driver roster
-/// (`kart_menu`), so it starts directly; every other mode asks for a character (Mario-only ones show the others greyed out).
+/// Modes with a dedicated cast start directly. Other modes use the player's chosen character.
 pub fn select_before(e: ExperimentId) -> bool {
-    e != ExperimentId::Kart
+    use ExperimentId::*;
+    !matches!(e, Kart | Starbreaker | EchoHeist | Avalanche | DungeonChain)
 }
 
 /// Whether the mode has start choices, shown on the MODE SETUP page before the character select.
@@ -1391,6 +1391,16 @@ mod tests {
 
     fn opened(app: &App) -> Vec<(ExperimentId, bool)> {
         app.world().resource::<Messages<OpenExperiment>>().iter_current_update_messages().map(|e| (e.0, e.1)).collect()
+    }
+
+    #[test]
+    fn pocket_games_go_straight_from_play_to_the_game() {
+        for id in [ExperimentId::Starbreaker, ExperimentId::EchoHeist, ExperimentId::Avalanche, ExperimentId::DungeonChain] {
+            let mut app = flow_app(Screen::Title, "bob");
+            send_to(&mut app, UiAction::Experiment(id));
+            assert_eq!(opened(&app), vec![(id, false)]);
+            assert_eq!(app.world().resource::<ShellUi>().pick, None);
+        }
     }
 
     #[test]

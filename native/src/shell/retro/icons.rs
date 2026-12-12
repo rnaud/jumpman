@@ -79,6 +79,9 @@ pub fn icon(id: ExperimentId) -> Fb {
             f.rect(IRect::new(22, 20, 5, 5), dark);
             f.disc(30.0, 8.0, 3.0, gold);
         }
+        Starbreaker | EchoHeist | Avalanche | DungeonChain => {
+            f.blit(&badge(id), 8, -1, 2);
+        }
         Cannon => {
             // A cannon on a lawn lobbing a shot over to a little block fort with a Goomba on top.
             f.rect(IRect::new(0, 24, 48, 6), rgb(0x3e8a3a));

@@ -47,6 +47,10 @@ Saves and `settings.json` live in `~/Library/Application Support/Jumpman/` (`JUM
 
 More are documented in the module headers and PORTING.md.
 
+## Pocket Arcade
+
+The Games menu includes **Starbreaker**, **Echo Heist**, **Avalanche** and **Dungeon Chain**. See [Pocket Arcade](POCKET_ARCADE.md) for phone controls, scoring, launch keys and the ideas saved for later.
+
 ## Menus (title screen and pause menu)
 Both open the same *hub*: a header (logo or PAUSED + RESUME, SAVE FILE / SETTINGS / CONTROLS), a tab bar and the
 hero picker (PLAY AS, reachable from both tabs).
