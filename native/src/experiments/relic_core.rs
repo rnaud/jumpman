@@ -24,7 +24,10 @@ mod audit_tests;
 mod body_tests;
 
 pub const TICKS_PER_SEC: u32 = 30;
-pub const FLOORS: u32 = 3;
+pub const FLOORS: u32 = 5;
+#[path = "relic_depths.rs"]
+mod depths;
+pub use depths::*;
 pub const ENEMY_SLOTS: usize = 80;
 pub const SHOT_SLOTS: usize = 48;
 pub const HAZARD_SLOTS: usize = 24;
@@ -691,6 +694,10 @@ pub struct PlayerFrame {
 /// What happened during the last tick (sound, particles, toasts, physics requests).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Events {
+    pub urn: Option<([f32; 2], Seal)>,
+    pub trap: bool,
+    pub flow: bool,
+    pub finisher: Option<[f32; 2]>,
     /// Stepped on a real floor's exit before its room was cleared.
     pub stairs_locked: bool,
     pub swing: bool,
@@ -722,6 +729,7 @@ pub struct Events {
     pub bag_full: bool,
     pub lastlight: bool,
     pub blast: bool,
+    pub blast_pos: [f32; 2],
     pub auto_equipped: bool,
     pub summoned: bool,
     /// A Gold Skulltula token dropped; a rock was swatted back.
@@ -780,6 +788,8 @@ pub struct RunSummary {
 }
 
 pub struct Relic {
+    pub secrets: Secrets,
+    dodged_this_dive: bool,
     pub seed: u64,
     pub hero: Hero,
     pub floor: u32,
@@ -894,6 +904,8 @@ impl Relic {
             freeze: false,
             hold_foes: false,
             plan,
+            secrets: Secrets::default(),
+            dodged_this_dive: false,
             next_item: 1,
             cap,
             dodge_id: 0,
@@ -948,6 +960,7 @@ impl Relic {
         for f in self.floaters.iter_mut() {
             f.alive = false;
         }
+        self.secrets = Secrets::for_floor(&self.dungeon, self.floor, self.seed);
         self.rooms = vec![RoomState::default(); self.dungeon.rooms.len()];
         self.rooms[self.dungeon.start].visited = true;
         self.rooms[self.dungeon.start].cleared = true;
@@ -1020,8 +1033,15 @@ impl Relic {
             return false;
         }
         if self.player.iframes > 0 {
-            if self.player.dodge_t > 0 {
+            if self.player.dodge_t > 0 && !self.dodged_this_dive {
+                self.dodged_this_dive = true;
                 self.ev.dodged = true;
+                self.add_floater(self.player.pos, 110., 0, 6);
+                self.push_ring(RingKind::Aegis, self.player.pos, 0., 0., 255., 10);
+                if self.equipment.flow() {
+                    self.player.spark = (self.player.spark + 16.).min(self.stats.max_spark);
+                    self.ev.flow = true;
+                }
             }
             return false;
         }
@@ -1149,6 +1169,7 @@ impl Relic {
             self.player.spark = (self.player.spark + 2.5).min(self.stats.max_spark);
             hits += 1;
         }
+        self.break_urn(p, face, shape.half_arc, shape.reach);
         self.reflect_rocks(p, face, shape.half_arc, shape.reach);
         if self.stats.echo && self.player.swings % 4 == 0 {
             let (dmg, _) = roll_damage(&self.stats, 1.1, &mut self.rng);
@@ -1166,6 +1187,7 @@ impl Relic {
         self.player.iframes = self.player.iframes.max(self.stats.dodge_ticks);
         self.player.dodge_cd = if self.equipment_has_slipstream() { DODGE_COOLDOWN / 2 } else { DODGE_COOLDOWN } + self.stats.dodge_ticks / 2;
         self.dodge_id = self.dodge_id.wrapping_add(1);
+        self.dodged_this_dive = false;
         self.ev.dodge_start = true;
         true
     }
@@ -1240,6 +1262,7 @@ impl Relic {
         let aft = self.tree.rank(Perk::Aftershock) as f32;
         let trem = if self.stats.tremor { 1.4 } else { 1.0 };
         let r = (380.0 + 0.0 * aft) * (1.0 + 0.15 * aft) * if self.stats.tremor { 1.25 } else { 1.0 };
+        self.break_urn(p, 0., std::f32::consts::PI, r);
         let mult = 2.4 * (1.0 + 0.25 * self.tree.rank(Perk::QuakeForce) as f32) * trem;
         for i in 0..ENEMY_SLOTS {
             let e = self.enemies[i];
@@ -1273,6 +1296,7 @@ impl Relic {
             e.shield -= soak;
             d -= soak;
         }
+        let dealt = d.min(e.hp).max(0.);
         e.hp -= d;
         e.flash = 4;
         if e.kind != EnemyKind::King {
@@ -1287,8 +1311,8 @@ impl Relic {
         let height = e.radius * 1.6;
         self.ev.hit += 1;
         self.ev.crit |= crit;
-        self.add_floater(pos, height, dmg.round().max(1.0) as i32, if crit { 1 } else { 0 });
-        let heal = dmg * self.stats.lifesteal;
+        self.add_floater(pos, height, dealt.round() as i32, if dealt == 0. { 5 } else if crit { 1 } else { 0 });
+        let heal = dealt * self.stats.lifesteal;
         if heal > 0.0 {
             self.player.hp = (self.player.hp + heal).min(self.stats.max_hp);
         }
@@ -1303,10 +1327,22 @@ impl Relic {
                 e.timer = 0;
                 e.cd = 30;
                 self.ev.boss_phase = Some(next);
-                self.boss_phase_summons(i, next);
+                if !guardian(self.floor) {
+                    self.boss_phase_summons(i, next);
+                }
             }
         }
         if self.enemies[i].hp <= 0.0 && !self.foe_revives(i) {
+            if crit || self.enemies[i].is_elite() || self.enemies[i].kind == EnemyKind::King {
+                self.ev.finisher = Some(pos);
+                self.add_floater(pos, 280., 0, 7);
+                self.push_ring(RingKind::Slam, pos, 0., 0., 320., 12);
+                if self.equipment.forge() {
+                    self.player.shield = self.player.shield.max(18.);
+                    self.player.shield_max = self.player.shield;
+                    self.player.shield_t = self.player.shield_t.max(90);
+                }
+            }
             self.kill_enemy(i);
         }
     }
@@ -1344,20 +1380,27 @@ impl Relic {
         let magpie = if self.stats.magpie { 1.5 } else { 1.0 };
         if e.kind == EnemyKind::King {
             self.ev.boss_killed = true;
-            self.boss_dead_at = Some(self.tick);
+            self.boss = None;
+            if self.floor == FLOORS {
+                self.boss_dead_at = Some(self.tick);
+                self.player.iframes = self.player.iframes.max(125);
+            } else {
+                self.heal(self.stats.max_hp * 0.25);
+            }
             for k in 0..3 {
                 let a = k as f32 * 2.0;
-                let p = [e.pos[0] + a.sin() * 220.0, e.pos[1] + a.cos() * 220.0];
+                let p = self.nudge(e.pos, [a.sin() * 220.0, a.cos() * 220.0]);
                 self.drop_item(p, DropSource::Boss, floor, level);
             }
             let gold = ((120 + 60 * floor) as f32 * magpie) as u32;
             self.drop_gold(e.pos, gold);
             self.drop_potion(e.pos);
-            self.drop_potion([e.pos[0] + 120.0, e.pos[1]]);
-            // The relic chest.
+            self.drop_potion(self.nudge(e.pos, [120., 0.]));
+            // Keep the coffer on the same stretch of walkable floor as the guardian.
+            let chest = self.nudge(e.pos, [0., -380.]);
             for c in self.chests.iter_mut() {
                 if c.is_none() {
-                    *c = Some(Chest { pos: [e.pos[0], e.pos[1] - 380.0], opened: false, boss: true });
+                    *c = Some(Chest { pos: chest, opened: false, boss: true });
                     break;
                 }
             }
@@ -1451,7 +1494,10 @@ impl Relic {
 
     fn nudge(&self, pos: [f32; 2], j: [f32; 2]) -> [f32; 2] {
         let p = [pos[0] + j[0], pos[1] + j[1]];
-        if self.dungeon.circle_free(p, 30.0) { p } else { pos }
+        if (1..=4).all(|k| {
+            let t = k as f32 * 0.25;
+            self.dungeon.circle_free([pos[0] + j[0]*t, pos[1] + j[1]*t], 30.)
+        }) { p } else { pos }
     }
 
     fn add_floater(&mut self, pos: [f32; 2], height: f32, value: i32, kind: u8) {
@@ -1520,14 +1566,21 @@ impl Relic {
         self.rooms[r].visited = true;
         let room = self.dungeon.rooms[r].clone();
         let mut rng = Rng::new(self.seed ^ (self.floor as u64) << 32 ^ (r as u64 + 1) * 0x9E37);
-        if room.kind == RoomKind::Boss {
+        if room.kind == RoomKind::Boss || (r == self.dungeon.exit && guardian(self.floor)) {
             let k = self.spawn_enemy(EnemyKind::King, room.center(), r as u8, 0);
             if let Some(i) = k {
                 let e = &mut self.enemies[i];
-                e.hp *= 1.0 + 0.0;
+                e.hp *= match self.floor { 2 => 0.28, 4 => 0.49, _ => 1.0 };
+                e.max_hp = e.hp;
+                if guardian(self.floor) {
+                    e.dmg *= 0.73;
+                }
                 self.boss = Some(i);
                 self.ev.boss_spawned = true;
                 e.cd = 45;
+            } else {
+                // A player can rush here with every enemy slot occupied. Retry as slots free up.
+                self.rooms[r].active = false;
             }
             return;
         }
@@ -1693,6 +1746,7 @@ impl Relic {
             self.slam_land();
         }
 
+        self.check_traps();
         self.update_rooms();
         self.update_enemies();
         self.body_block();
@@ -1784,6 +1838,9 @@ impl Relic {
             let h = self.hazards[i];
             self.hazards[i].alive = false;
             self.push_ring(RingKind::Blast, h.pos, 0.0, 0.0, h.radius, 10);
+            if !self.ev.blast || dist(self.player.pos,h.pos) < dist(self.player.pos,self.ev.blast_pos) {
+                self.ev.blast_pos = h.pos;
+            }
             self.ev.blast = true;
             if dist(h.pos, self.player.pos) < h.radius + PLAYER_RADIUS {
                 self.hurt_player(h.dmg);
@@ -1797,7 +1854,7 @@ impl Relic {
             // On a real dungeon floor the way down opens once the exit room's guards are beaten (a real room can sit
             // close to the entrance; this keeps a fight between the player and every exit).
             let exit = self.dungeon.exit;
-            if self.dungeon.real.is_some() && !self.rooms[exit].cleared {
+            if (self.dungeon.real.is_some() || guardian(self.floor)) && !self.rooms[exit].cleared {
                 if self.stairs_t == 0 {
                     self.ev.stairs_locked = true;
                 }
@@ -1818,9 +1875,20 @@ impl Relic {
         if self.floor >= FLOORS {
             return;
         }
-        self.floor += 1;
-        self.dungeon = Self::floor_dungeon(self.seed, self.floor, &self.plan);
-        self.setup_floor();
+        if self.secrets.seal == Seal::Solved && !self.secrets.in_vault {
+            self.dungeon = vault();
+            self.setup_floor();
+            self.secrets = Secrets { in_vault: true, ..Secrets::default() };
+            self.rooms.fill(RoomState { active: true, visited: true, cleared: true });
+            let [x, z] = self.start_pos();
+            for (n, dx) in [-440., 440.].into_iter().enumerate() {
+                self.chests[n] = Some(Chest { pos: [x + dx, z + 660.], opened: false, boss: true });
+            }
+        } else {
+            self.floor += 1;
+            self.dungeon = Self::floor_dungeon(self.seed, self.floor, &self.plan);
+            self.setup_floor();
+        }
         self.ev.descended = true;
         self.player.iframes = 45;
     }
@@ -1881,7 +1949,7 @@ impl Relic {
             let n = if ch.boss { 2 } else { 2 + self.rng.below(2) };
             for k in 0..n {
                 let a = k as f32 * 1.9 + 0.4;
-                let p = [ch.pos[0] + a.sin() * 200.0, ch.pos[1] + a.cos() * 200.0];
+                let p = self.nudge(ch.pos, [a.sin() * 200.0, a.cos() * 200.0]);
                 self.drop_item(p, if ch.boss { DropSource::Boss } else { DropSource::Chest }, floor, level);
             }
             let g = ((30 + 20 * floor) as f32 * if self.stats.magpie { 1.5 } else { 1.0 }) as u32;
@@ -2222,6 +2290,10 @@ impl Relic {
 
     fn ai_king(&mut self, i: usize, me: [f32; 2], dir: [f32; 2], d: f32) {
         let e = self.enemies[i];
+        if guardian(self.floor) {
+            self.guardian_attack(i, me, dir, d);
+            return;
+        }
         let enraged = e.phase >= 2;
         let speed = e.speed * if enraged { 1.35 } else { 1.0 };
         match e.state {
@@ -2577,7 +2649,7 @@ mod tests {
         assert_eq!(boss_phase(0.5, 0), 1);
         assert_eq!(boss_phase(0.33, 0), 2);
         assert_eq!(boss_phase(0.9, 2), 2, "never goes back");
-        let mut r = Relic::new(9, Hero::Mario, 3, 0);
+        let mut r = Relic::new(9, Hero::Mario, FLOORS, 0);
         r.freeze = true;
         let i = r.spawn_enemy(EnemyKind::King, r.start_pos(), 0, 0).unwrap();
         r.boss = Some(i);
@@ -2601,7 +2673,7 @@ mod tests {
 
     #[test]
     fn boss_dies_into_victory_with_guaranteed_loot() {
-        let mut r = Relic::new(10, Hero::Mario, 3, 0);
+        let mut r = Relic::new(10, Hero::Mario, FLOORS, 0);
         r.freeze = true;
         let i = r.spawn_enemy(EnemyKind::King, r.start_pos(), 0, 0).unwrap();
         r.boss = Some(i);
@@ -2631,7 +2703,7 @@ mod tests {
         assert!(r.alive_enemies >= 5, "{}", r.alive_enemies);
         assert!(r.rooms[target].active);
         assert!(r.enemies.iter().filter(|e| e.alive).all(|e| e.room as usize == target));
-        let mut b = Relic::new(11, Hero::Mario, 3, 0);
+        let mut b = Relic::new(11, Hero::Mario, FLOORS, 0);
         f.pos = b.dungeon.rooms[b.dungeon.exit].center();
         b.tick(&f, &Intent::default());
         assert!(b.ev.boss_spawned && b.boss_enemy().is_some_and(|e| e.kind == EnemyKind::King));
@@ -2927,6 +2999,7 @@ mod tests {
         let mut seen_windup = vec![false; ENEMY_SLOTS];
         let mut windups = 0u32;
         let mut floor = r.floor;
+        let mut in_vault = r.secrets.in_vault;
         let mut visit: Vec<usize> = vec![];
         let mut last_pos = r.player.pos;
         let mut still = 0u32;
@@ -2940,7 +3013,10 @@ mod tests {
             if r.floor != floor {
                 log.floor_ends.push(log.ticks);
             }
-            if r.floor != floor || visit.is_empty() && log.ticks == 0 {
+            if r.floor != floor || r.secrets.in_vault != in_vault || log.ticks == 0 {
+                in_vault = r.secrets.in_vault;
+                ignored.clear();
+                chasing = None;
                 floor = r.floor;
                 log.floors_seen = log.floors_seen.max(floor);
                 // Everything but the start, nearest first; the exit (stairs / boss) last.
@@ -3080,10 +3156,10 @@ mod tests {
         log
     }
 
-    /// The goal is reachable: a scripted player clears all three floors, takes the stairs and
+    /// The goal is reachable: a scripted player clears all five floors, takes the stairs and
     /// kills the Bomb King, on every seed, and the run ends as a victory.
     #[test]
-    fn a_scripted_player_clears_three_floors_and_beats_the_bomb_king() {
+    fn a_scripted_player_clears_five_floors_and_beats_the_bomb_king() {
         for seed in 1..=6u64 {
             let mut r = Relic::new(seed, Hero::Mario, 1, 0);
             r.filter_commons = false;

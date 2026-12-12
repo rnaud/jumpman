@@ -1,6 +1,6 @@
 //! Relic Descent: an original action-RPG "looter dungeon crawler" on Mario's real physics.
 //!
-//! You (Mario, Link, Young Link or Banjo) descend three floors of linked rooms (stretches of Ocarina
+//! You (Mario, Link, Young Link or Banjo) descend five floors of linked rooms (stretches of Ocarina
 //! of Time's real dungeons when the player has imported them, `relic_real.rs`; generated ones
 //! otherwise), wake packs of SM64 critters, dodge with the dive (its i-frames are the dodge), slam the
 //! ground with the ground pound, fight a three-phase Bomb King on the last floor and fill your
@@ -60,12 +60,12 @@ pub fn world_on_floor(w: &CollisionWorld, d: &Dungeon, p: [f32; 2], lift: f32) -
 }
 
 /// How high a drop's centre floats over the floor: its half height (a coin on edge stands 30 tall each side, a potion is a
-/// ball of 36, an item a tilted 46 cube reaching 32 at scale 1) plus a hover, so it clears the floor through its bob.
+/// flask reaching 42, gear at most 55 at scale 1) plus a hover, so it clears the floor through its bob.
 pub fn drop_lift(kind: DropKind, scale: f32, t: f32) -> f32 {
     match kind {
         DropKind::Gold => 35.0,
-        DropKind::Potion => 36.0 * scale + 6.0 + (t.sin() + 1.0) * 4.0,
-        DropKind::Item => 32.0 * scale + 6.0 + (t.sin() + 1.0) * 4.0,
+        DropKind::Potion => 46.0 * scale + 6.0 + (t.sin() + 1.0) * 4.0,
+        DropKind::Item => 58.0 * scale + 6.0 + (t.sin() + 1.0) * 4.0,
     }
 }
 
@@ -103,6 +103,8 @@ const INTRO_SECS: f64 = 4.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Meta {
+    /// Highest guardian boon earned on an unassisted run. Old saves start at zero.
+    pub boons: u8,
     pub stash: u32,
     pub best_floor: u32,
     pub victories: u32,
@@ -113,7 +115,21 @@ pub struct Meta {
 
 impl Default for Meta {
     fn default() -> Self {
-        Self { stash: 0, best_floor: 0, victories: 0, filter_commons: true, heirloom: None }
+        Self { boons: 0, stash: 0, best_floor: 0, victories: 0, filter_commons: true, heirloom: None }
+    }
+}
+
+impl Meta {
+    fn apply_boons(&self, run: &mut Relic) {
+        if self.boons >= 1 { run.player.potions = START_POTIONS + 1; }
+        if self.boons >= 2 { run.tree.points += 1; }
+    }
+
+    fn award(&mut self, floor: u32) -> bool {
+        let rank = match floor { 2 => 1, 4 => 2, _ => return false };
+        if rank <= self.boons { return false; }
+        self.boons = rank;
+        true
     }
 }
 
@@ -122,16 +138,23 @@ fn meta_path() -> std::path::PathBuf {
 }
 
 pub fn load_meta() -> Meta {
-    let Some(v) = std::fs::read_to_string(meta_path()).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()) else { return Meta::default() };
-    Meta { stash: v["stash"].as_u64().unwrap_or(0) as u32, best_floor: v["best_floor"].as_u64().unwrap_or(0) as u32, victories: v["victories"].as_u64().unwrap_or(0) as u32, filter_commons: v["filter_commons"].as_bool().unwrap_or(true), heirloom: heirloom_from_json(&v["heirloom"]) }
+    read_meta(&meta_path())
+}
+
+fn read_meta(path: &std::path::Path) -> Meta {
+    let Some(v) = std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()) else { return Meta::default() };
+    Meta { boons: v["boons"].as_u64().unwrap_or(0).min(2) as u8, stash: v["stash"].as_u64().unwrap_or(0) as u32, best_floor: v["best_floor"].as_u64().unwrap_or(0) as u32, victories: v["victories"].as_u64().unwrap_or(0) as u32, filter_commons: v["filter_commons"].as_bool().unwrap_or(true), heirloom: heirloom_from_json(&v["heirloom"]) }
 }
 
 pub fn save_meta(m: &Meta) {
-    let path = meta_path();
+    write_meta(&meta_path(), m);
+}
+
+fn write_meta(path: &std::path::Path, m: &Meta) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let _ = std::fs::write(path, serde_json::json!({ "stash": m.stash, "best_floor": m.best_floor, "victories": m.victories, "filter_commons": m.filter_commons, "heirloom": m.heirloom.as_ref().map(heirloom_to_json) }).to_string());
+    let _ = std::fs::write(path, serde_json::json!({ "boons": m.boons, "stash": m.stash, "best_floor": m.best_floor, "victories": m.victories, "filter_commons": m.filter_commons, "heirloom": m.heirloom.as_ref().map(heirloom_to_json) }).to_string());
 }
 
 /// What the first run teaches, one lesson at a time, when the situation first calls for it (a contextual
@@ -169,11 +192,17 @@ fn run_seed() -> u64 {
 
 /// Runs started with a cheat or capture hook never touch the saved meta.
 fn hooked_run() -> bool {
-    ["JUMPMAN_RELIC_GOD", "JUMPMAN_RELIC_LEVEL", "JUMPMAN_RELIC_GIVE", "JUMPMAN_RELIC_END", "JUMPMAN_RELIC_FLOOR", "JUMPMAN_RELIC_TELEPORT"].iter().any(|k| env_flag(k))
+    ["JUMPMAN_RELIC_GOD", "JUMPMAN_RELIC_LEVEL", "JUMPMAN_RELIC_GIVE", "JUMPMAN_RELIC_END", "JUMPMAN_RELIC_FLOOR", "JUMPMAN_RELIC_TELEPORT", "JUMPMAN_RELIC_BAG", "JUMPMAN_RELIC_DROPS",
+     "JUMPMAN_RELIC_BOT", "JUMPMAN_RELIC_VAULT", "JUMPMAN_RELIC_POINTS", "JUMPMAN_RELIC_TREE",
+     "JUMPMAN_RELIC_SHOWCASE", "JUMPMAN_RELIC_FOES", "JUMPMAN_RELIC_HORDE"].iter().any(|k| env_flag(k))
 }
 
 fn env_flag(name: &str) -> bool {
     std::env::var_os(name).is_some()
+}
+
+fn tint(rgb: u32) -> Color {
+    Color::srgb_u8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
 
 /// Per-kind display: model scale and hover height.
@@ -310,6 +339,8 @@ pub fn hitstop_for(ev: &Events) -> f64 {
     } else if ev.boss_phase.is_some() {
         0.18
     } else if ev.hurt {
+        3.0 * tick
+    } else if ev.finisher.is_some() {
         3.0 * tick
     } else if ev.kills > 0 || ev.crit {
         2.0 * tick
@@ -518,9 +549,17 @@ impl RelicDescentExperiment {
                 buf.push_floor(bx0, bz0, bx1, bz1, (org[1] as f32 + 0.6) * SCALE, 3.6);
             }
         }
-        let wall_mat = textured(host, "brick", Color::srgb(0.42, 0.34, 0.52));
-        let floor_mat = textured(host, "flagstone", Color::srgb(0.55, 0.52, 0.72));
-        let corr_mat = textured(host, "stone", Color::srgb(0.5, 0.48, 0.62));
+        let (stone, paving) = match (self.core.secrets.in_vault, self.core.floor) {
+            (true, _) => (0x874027, 0xffd87b),
+            (_, 1) => (0x326859, 0x92be93),
+            (_, 2) => (0x614737, 0x9bb672),
+            (_, 3) => (0x913e32, 0xf0ac6d),
+            (_, 4) => (0x544191, 0x84bfd9),
+            _ => (0x48283d, 0xa6525b),
+        };
+        let wall_mat = textured(host, "brick", tint(stone));
+        let floor_mat = textured(host, if self.core.secrets.in_vault { "checker" } else { "flagstone" }, tint(paving));
+        let corr_mat = textured(host, "stone", tint(paving));
         let boss_mat = textured(host, "checker", Color::srgb(0.55, 0.32, 0.5));
         for (buf, mat) in [(walls, wall_mat), (rooms_f, floor_mat), (corr_f, corr_mat), (boss_f, boss_mat)] {
             if buf.is_empty() {
@@ -541,10 +580,20 @@ impl RelicDescentExperiment {
     }
 
     fn mood(&self, host: &mut Host) {
-        let boss = self.core.dungeon.boss_floor;
-        host.set_clear(if boss { Color::srgb(0.12, 0.03, 0.06) } else { Color::srgb(0.05, 0.05, 0.12) });
-        host.set_sky(crate::fx::sky::SkyPalette::from_hex(if boss { 0x1a0610 } else { 0x0a0c20 }, if boss { 0x40101e } else { 0x1a2050 }, if boss { 0x70283a } else { 0x30386a }).with_clouds(0.1));
-        host.cam.fog = Some((if boss { Color::srgb(0.16, 0.04, 0.08) } else { Color::srgb(0.06, 0.07, 0.16) }, 2600.0, 7800.0));
+        let (sky, fog, light) = match (self.core.secrets.in_vault, self.core.floor) {
+            (true, _) => (0x210c37, 0x833446, 0xffdf89),
+            (_, 1) => (0x062134, 0x165956, 0xc6ffdb),
+            (_, 2) => (0x15151b, 0x364526, 0xffcd78),
+            (_, 3) => (0x2d1018, 0x702926, 0xffa06a),
+            (_, 4) => (0x170e38, 0x463893, 0xacdaff),
+            _ => (0x1a0610, 0x70283a, 0xff866c),
+        };
+        host.set_clear(tint(sky));
+        host.set_sky(crate::fx::sky::SkyPalette::from_hex(sky, sky, fog).with_clouds(0.1));
+        host.cam.fog = Some((tint(fog), 1800.0, 6800.0));
+        if let Some(l) = self.light {
+            host.commands.entity(l).insert(PointLight { intensity: 4_000_000., range: 28., color: tint(light), shadow_maps_enabled: false, ..default() });
+        }
     }
 
     fn apply_test_hooks(&mut self, host: &mut Host) {
@@ -686,6 +735,7 @@ impl RelicDescentExperiment {
         let plan = self.real_plan(host, seed);
         self.core = Relic::with_plan(seed, hero, start_floor, self.meta.stash, plan);
         self.core.filter_commons = self.meta.filter_commons;
+        self.meta.apply_boons(&mut self.core);
         // Last run's heirloom waits in the pack (worn if its slot is empty); it is used up, the next run's end keeps a new one.
         self.inherited = None;
         if let Some(mut h) = self.meta.heirloom.take() {
@@ -696,6 +746,10 @@ impl RelicDescentExperiment {
             if !hooked_run() {
                 save_meta(&self.meta);
             }
+        }
+        if env_flag("JUMPMAN_RELIC_VAULT") && self.core.floor < FLOORS {
+            self.core.secrets.seal = Seal::Solved;
+            self.core.descend();
         }
         self.enter_world(host);
         self.mood(host);
@@ -738,17 +792,23 @@ impl RelicDescentExperiment {
         // The opening card names the place and the goal (the arrival lines wait until it has gone).
         let place = match &self.core.dungeon.real {
             Some(src) => src.title.clone(),
-            None => format!("FLOOR {}", self.core.floor),
+            None if self.core.secrets.in_vault => "THE SUNKEN TREASURY".into(),
+            None => format!("FLOOR {}  -  {}", self.core.floor, theme_name(self.core.floor)),
         };
-        let goal = if self.core.dungeon.boss_floor { "THE BOMB KING HOLDS THE RELIC" } else if self.first_run { "DESCEND, FIND THE GOLDEN LIGHT" } else { "ONCE MORE INTO THE DEEP" };
+        let goal = if self.core.secrets.in_vault { "OPEN BOTH CHESTS, THEN TAKE THE STAIRS" }
+            else if self.core.dungeon.boss_floor { "THE BOMB KING HOLDS THE RELIC" }
+            else { "FIND THE GOLDEN LIGHT TO DESCEND" };
         host.relic.intro = Some(IntroView {
             place,
             goal: goal.into(),
+            boons: self.meta.boons,
+            puzzle: self.core.secrets.urns[0].is_some(),
             hero: self.core.hero.label().to_uppercase(),
             stash_pct: (legacy_bonus(self.meta.stash) * 100.0).round() as u32,
             best_floor: self.meta.best_floor,
             heirloom: self.inherited.map(|h| (h.name(), h.rarity as u8)),
         });
+        host.toast.timer = 0.;
         self.intro_until = self.t + INTRO_SECS;
         self.queued.clear();
         self.queue_at = self.t + INTRO_SECS;
@@ -840,13 +900,13 @@ impl RelicDescentExperiment {
         host.relic.floor_gen = host.relic.floor_gen.wrapping_add(1);
         self.queued.clear();
         self.queue_at = self.t;
-        if self.core.dungeon.real.is_some() {
+        if self.core.secrets.in_vault {
+            self.queue("SECRET VAULT  -  TWO TREASURE CHESTS", 2.0);
+            host.fx("star_sound", host.sim.mario.pos);
+        } else if self.core.dungeon.real.is_some() {
             self.announce();
         } else {
-            self.queue(&format!("FLOOR {}", self.core.floor), 1.6);
-        }
-        if self.core.dungeon.boss_floor {
-            self.queue("THE BOMB KING WAITS BELOW...", 2.4);
+            self.queue(&format!("FLOOR {}  -  {}", self.core.floor, theme_name(self.core.floor)), 1.6);
         }
         self.pump_toasts(host);
     }
@@ -1090,10 +1150,24 @@ impl RelicDescentExperiment {
             self.hurt_pop.hit();
             host.particles.burst(at_hero, BurstOptions { color: 0xff5a4a, count: 9, speed: 240.0, life: 0.35, gravity: 380.0, size: 37.4, upward: 130.0, ..Default::default() });
         }
+        if let Some(p) = ev.finisher {
+            self.shake.add(0.28);
+            host.particles.burst(lift(p,140.), BurstOptions { color: 0xffda54, count: 18, speed: 350., life: 0.52, gravity: 480., size: 37., upward: 145., ..default() });
+        }
+        if let Some((p,seal)) = ev.urn {
+            let color = if seal == Seal::First { 0xff9b25 } else { 0x5acbff };
+            host.particles.burst(lift(p,80.), BurstOptions { color, count: 15, speed: 240., life: 0.45, gravity: 480., size: 26., upward: 150., ..default() });
+        }
         if ev.dodged {
             host.particles.burst(at_hero, BurstOptions { color: 0x9fe8ff, count: 5, speed: 150.0, life: 0.3, gravity: 0.0, size: 33.0, upward: 40.0, ..Default::default() });
         }
-        if ev.slam || ev.blast {
+        if ev.blast {
+            // A missed blast belongs to its warning circle. Avoid shaking the camera for far-away impacts.
+            let proximity = (1. - dist(self.core.player.pos, ev.blast_pos) / 850.).clamp(0., 1.);
+            self.shake.add(0.35 * proximity);
+            host.particles.burst(lift(ev.blast_pos, 20.), BurstOptions { color: 0xff8044, count: 14, speed: 300., life: 0.4, gravity: 450., size: 34., upward: 170., ..default() });
+        }
+        if ev.slam {
             self.shake.add(0.45);
             host.particles.burst(mario_pos, BurstOptions { color: 0xd8d2c4, count: 12, speed: 260.0, life: 0.5, gravity: 60.0, size: 52.0, upward: 50.0, ..Default::default() });
         }
@@ -1172,7 +1246,7 @@ impl RelicDescentExperiment {
                 UiCmd::ToggleFilter => {
                     self.core.filter_commons = !self.core.filter_commons;
                     self.meta.filter_commons = self.core.filter_commons;
-                    save_meta(&self.meta);
+                    if !hooked_run() { save_meta(&self.meta); }
                     host.toast(if self.core.filter_commons { "HIDING COMMON LOOT (SOLD FOR GOLD)" } else { "SHOWING ALL LOOT" }, 1.4);
                 }
                 UiCmd::Open(s) => host.relic.screen = s,
@@ -1214,6 +1288,22 @@ impl RelicDescentExperiment {
         let lerp =|p: [f32; 2], q: [f32; 2]| [p[0] + (q[0] - p[0]) * a, p[1] + (q[1] - p[1]) * a];
         let b = &mut *host.relic;
         b.time = t;
+        let eye = host.rig.yaw as f32;
+        b.props.clear();
+        for (i, urn) in core.secrets.urns.iter().enumerate() {
+            let Some(p) = *urn else { continue };
+            if core.secrets.seal == Seal::Solved || (i == 0 && core.secrets.seal == Seal::First) { continue; }
+            b.props.push(RItem { kind: 1+i as u8, pos: at_floor(w,dg,p,0.), yaw: eye, scale: 1.1, aux: 0. });
+            if i == (core.secrets.seal == Seal::First) as usize {
+                b.props.push(RItem { kind: 4, pos: at_floor(w,dg,p,80.), yaw: t*2., scale: 1.1, aux: 0. });
+            }
+        }
+        for &(p, cd) in &core.secrets.plates {
+            b.props.push(RItem { kind: 3, pos: at_floor(w,dg,p,6.), yaw: 0., scale: if cd>0 {0.58} else {1.}, aux: 0. });
+        }
+        if core.player.dodge_t > 0 {
+            b.props.push(RItem { kind: 4, pos: at_floor(w,dg,me,45.+core.player.height), yaw: t*10., scale: 1.4, aux: 0. });
+        }
         let mut nbars = 0;
         b.bars.iter_mut().for_each(|x| x.kind = 0);
         b.foes.clear();
@@ -1223,7 +1313,16 @@ impl RelicDescentExperiment {
                 item.kind = 0;
                 continue;
             }
-            let (scale, lift) = look(e.kind);
+            let (scale, lift) = match (e.kind, core.floor) {
+                (EnemyKind::King, 2) => (1.1, 0.),
+                (EnemyKind::King, 4) => (1., 215.),
+                _ => look(e.kind),
+            };
+            if e.winding_up() && dist(me,e.pos) < 1500. {
+                let h = if e.kind == EnemyKind::King { 455. } else { e.radius*2. + 135. };
+                let size = 1.1 + 0.35 * (1.-(e.timer as f32 / 24.).min(1.));
+                b.props.push(RItem { kind: 5, pos: at_floor(w,dg,e.pos,h), yaw: eye, scale: size, aux: 0. });
+            }
             let p = lerp(e.prev, e.pos);
             if let Some(sp) = e.kind.species() {
                 // Ported OoT / BK foe: face the way it moves (or the hero), pose from its state.
@@ -1249,7 +1348,7 @@ impl RelicDescentExperiment {
                     });
                 }
                 // The elite ring and health bar still come from the common path.
-                item.kind = if hidden || (e.state == EState::Hidden) { 0 } else { e.kind as u8 };
+                item.kind = if hidden || e.state == EState::Hidden { 0 } else { RING_ONLY };
                 item.pos = at(dg, p, 0.0);
                 item.yaw = 0.0;
                 item.scale = e.radius / 27.0 / if e.mods != 0 { 1.2 } else { 1.0 };
@@ -1273,13 +1372,22 @@ impl RelicDescentExperiment {
             let bob = if matches!(e.kind, EnemyKind::Wraith | EnemyKind::Seer) { (t * 2.5 + i as f32).sin() * 16.0 } else { 0.0 };
             let shake = if e.winding_up() { (t * 70.0).sin() * 12.0 } else { 0.0 };
             let pulse = if e.state == EState::Fuse { 1.0 + 0.2 * (t * 30.0).sin().abs() } else { 1.0 };
-            item.kind = e.kind as u8;
+            item.kind = match (e.kind, core.floor) {
+                (EnemyKind::King, 2) => ROOT_WARDEN,
+                (EnemyKind::King, 4) => 0, // Draw the floating crystal below.
+                _ => e.kind as u8,
+            };
             item.scale = scale * pulse * (1.0 + 0.12 * e.flash as f32 / 4.0) * if e.mods != 0 { 1.2 } else { 1.0 } * (e.radius / enemy_stats(e.kind).radius / if e.mods != 0 { 1.2 } else { 1.0 });
             // A Wraith is a Boo centred on its origin: it floats clear of the floor whatever its size.
             let lift = if e.kind == EnemyKind::Wraith { super::ground_fit::BOO_FOOT * item.scale + WRAITH_FLOAT } else { lift };
             item.pos = at_floor(w, dg, [p[0] + shake, p[1]], lift + hop + bob);
-            item.yaw = self.yaws[i];
+            item.yaw = if e.winding_up() && (e.kind == EnemyKind::Lancer || e.kind == EnemyKind::King) {
+                e.dir[0].atan2(e.dir[1])
+            } else { self.yaws[i] };
             item.aux = e.mods as f32;
+            if e.kind == EnemyKind::King && core.floor == 4 {
+                b.props.push(RItem { kind: 6, pos: item.pos + Vec3::Y * (0.18 * (t*3.).sin()), ..*item });
+            }
             // Health bar for hurt, elite and boss foes within view range.
             if nbars < b.bars.len() && (e.hp < e.max_hp || e.is_elite() || e.kind == EnemyKind::King) && e.kind != EnemyKind::King {
                 let d2 = (p[0] - me[0]).powi(2) + (p[1] - me[1]).powi(2);
@@ -1327,12 +1435,15 @@ impl RelicDescentExperiment {
                 continue;
             }
             let pop = (1.0 - d.age as f32 / 10.0).max(0.0) * 80.0;
-            let scale = if d.kind == DropKind::Item { 1.0 + 0.1 * d.item.rarity as u8 as f32 } else { 1.0 };
+            let scale = if d.kind == DropKind::Item { 1.28 + 0.11 * d.item.rarity as u8 as f32 } else { 1.0 };
+            if d.kind == DropKind::Item && d.item.rarity == Rarity::Legendary {
+                b.props.push(RItem { kind: 4, pos: at_floor(w,dg,d.pos,48.), yaw: t*2.7, scale, aux: 0. });
+            }
             let bob = drop_lift(d.kind, scale, t * 3.0 + i as f32);
             match d.kind {
-                DropKind::Gold => *item = RItem { kind: 1, pos: at_floor(w, dg, d.pos, bob + pop), yaw: 0.0, scale, aux: 0.0 },
-                DropKind::Potion => *item = RItem { kind: 2, pos: at_floor(w, dg, d.pos, bob + pop), yaw: 0.0, scale, aux: 0.0 },
-                DropKind::Item => *item = RItem { kind: 3, pos: at_floor(w, dg, d.pos, bob + pop), yaw: 0.0, scale, aux: d.item.rarity as u8 as f32 },
+                DropKind::Gold => *item = RItem { kind: 1, pos: at_floor(w, dg, d.pos, bob + pop), yaw: eye, scale, aux: 0.0 },
+                DropKind::Potion => *item = RItem { kind: 2, pos: at_floor(w, dg, d.pos, bob + pop), yaw: eye, scale, aux: 0.0 },
+                DropKind::Item => *item = RItem { kind: 3 + d.item.slot as u8, pos: at_floor(w, dg, d.pos, bob + pop), yaw: eye, scale, aux: d.item.rarity as u8 as f32 },
             }
             let worth_label = match d.kind {
                 DropKind::Gold => d.amount >= 40,
@@ -1634,7 +1745,7 @@ impl Experiment for RelicDescentExperiment {
             host.fx("teleport", mario_pos);
         }
         if ev.blast {
-            host.fx("bonk", mario_pos);
+            host.fx("explosion", world_pos(&self.core.dungeon, ev.blast_pos));
         }
         if ev.pickup_gold > 0 {
             host.fx("coin", mario_pos);
@@ -1663,13 +1774,13 @@ impl Experiment for RelicDescentExperiment {
             host.fx("star_sound", mario_pos);
             self.say(host, "CHEST OPENED!", 1.6);
         }
-        if ev.room_cleared {
+        if ev.room_cleared && !ev.boss_killed {
             let exit = self.core.dungeon.exit;
             let opened = self.core.dungeon.real.is_some() && !self.core.dungeon.boss_floor && self.core.rooms[exit].cleared && self.core.rooms[exit].active;
             let text = if opened && self.core.room_at_player() == Some(exit) { "THE WAY DOWN IS OPEN" } else { "ROOM CLEARED" };
             self.say(host, text, 1.4);
         }
-        if ev.stairs_locked {
+        if ev.stairs_locked && !ev.boss_spawned {
             self.say(host, "BEAT THIS ROOM'S GUARDS TO OPEN THE WAY", 1.8);
         }
         if ev.token {
@@ -1679,14 +1790,40 @@ impl Experiment for RelicDescentExperiment {
         if ev.reflected {
             host.fx("bonk", mario_pos);
         }
+        if ev.dodged { host.fx("coin_bounce", mario_pos); }
+        if ev.flow { self.say(host, "FLOW  +16 SPARK", 0.9); }
+        if ev.trap { host.fx("bonk", mario_pos); }
+        if ev.finisher.is_some() { host.fx("star_sound", mario_pos); }
+        if let Some((p, seal)) = ev.urn {
+            host.fx(if seal == Seal::Solved { "star_sound" } else { "break_box" }, world_pos(&self.core.dungeon,p));
+            host.toast(match seal {
+                Seal::Start => "SUN FIRST  -  TRY AGAIN",
+                Seal::First => "SUN BROKEN  -  FIND THE MOON URN",
+                Seal::Solved => "SECRET VAULT OPEN AT THE STAIRS",
+            }, 2.2);
+            self.queue_at = self.t + 2.2;
+        }
         if ev.boss_spawned {
-            host.toast("THE BOMB KING AWAKENS!", 2.4);
+            let call = match self.core.floor {
+                2 => "ROOT WARDEN  -  SIDESTEP THE ROOTS",
+                4 => "PRISM EYE  -  DODGE THE FAN",
+                _ => "THE BOMB KING AWAKENS!",
+            };
+            host.toast(call, 2.4);
+            self.queue_at = self.t + 2.4;
         }
         if let Some(p) = ev.boss_phase {
-            host.toast(if p == 1 { "HE CALLS FOR HELP!" } else { "HE IS ENRAGED!" }, 2.0);
+            host.toast(if p == 1 && guardian(self.core.floor) { "ATTACK PATTERN WIDENS!" } else if p == 1 { "HE CALLS FOR HELP!" } else { "HE IS ENRAGED!" }, 2.0);
         }
         if ev.boss_killed {
-            host.toast("THE BOMB KING FALLS!", 2.4);
+            let floor = self.core.floor;
+            if !hooked_run() && self.meta.award(floor) {
+                save_meta(&self.meta);
+                host.toast(if floor == 2 { "ROOT BOON  -  EXTRA STARTING POTION" } else { "PRISM BOON  -  EXTRA SKILL POINT" }, 3.0);
+            } else {
+                host.toast(&format!("{} DEFEATED!", boss_name(floor)), 2.4);
+            }
+            self.queue_at = self.t + 3.;
         }
         if ev.lastlight {
             self.say(host, "SECOND CHANCE!", 2.0);
@@ -1804,7 +1941,7 @@ mod tests {
             assert!(low > 5.0, "a Wraith dips into the floor at scale {scale}");
         }
         // Drops: the lowest point of each clears the floor through its bob, a little over it.
-        for (kind, half) in [(DropKind::Gold, 30.0f32), (DropKind::Potion, 36.0), (DropKind::Item, 32.0)] {
+        for (kind, half) in [(DropKind::Gold, 30.0f32), (DropKind::Potion, 46.0), (DropKind::Item, 58.0)] {
             for scale in [1.0f32, 1.2, 1.4] {
                 for ph in 0..32 {
                     let s = if kind == DropKind::Item { scale } else { 1.0 };
@@ -1892,8 +2029,27 @@ mod tests {
     }
 
     #[test]
+    fn guardian_boons_are_permanent_but_never_stack() {
+        let path = std::env::temp_dir().join(format!("relic-boons-{}.json", std::process::id()));
+        std::fs::write(&path, br#"{"best_floor":3, "stash":541, "victories":2}"#).unwrap();
+        let mut meta = read_meta(&path);
+        assert_eq!((meta.boons,meta.best_floor,meta.stash,meta.victories), (0,3,541,2));
+        assert!(!meta.award(1));
+        assert!(meta.award(2));
+        assert!(!meta.award(2));
+        assert!(meta.award(4));
+        assert!(!meta.award(2));
+        write_meta(&path, &meta);
+        assert_eq!(meta,read_meta(&path));
+        std::fs::remove_file(path).unwrap();
+        let mut run = Relic::new(12, Hero::Mario, 1, 0);
+        meta.apply_boons(&mut run);
+        assert_eq!((run.player.potions,run.tree.points), (START_POTIONS+1,3));
+    }
+
+    #[test]
     fn every_model_exists_for_every_enemy_kind() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets");
+        let root = std::env::var_os("JUMPMAN_ASSETS").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets"));
         if !root.exists() {
             return;
         }
@@ -1901,6 +2057,8 @@ mod tests {
             assert!(EnemyKind::from_u8(k).is_some());
             assert!(root.join(MODELS[k as usize]).exists(), "{}", MODELS[k as usize]);
         }
-        assert!(root.join(CHEST_BASE).exists() && root.join(CHEST_LID).exists() && root.join(FLAME).exists());
+        assert!(root.join(MODELS[ROOT_WARDEN as usize]).exists());
+        assert!(RING_ONLY as usize >= MODELS.len());
+        assert!(root.join(FLAME).exists());
     }
 }

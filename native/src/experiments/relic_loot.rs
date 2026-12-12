@@ -405,6 +405,15 @@ impl Totals {
 }
 
 impl Equipment {
+    fn ready(&self, slot: usize, rarity: Rarity) -> bool {
+        self.slots[slot].is_some_and(|item| item.rarity >= rarity)
+    }
+    pub fn flow(&self) -> bool {
+        self.ready(2, Rarity::Uncommon) && (self.ready(3, Rarity::Uncommon) || self.ready(4, Rarity::Uncommon))
+    }
+    pub fn forge(&self) -> bool {
+        self.ready(0, Rarity::Rare) && self.ready(1, Rarity::Rare)
+    }
     /// Which equipment slot an item of `slot` would take (an empty charm slot first, else the weaker charm).
     pub fn target(&self, slot: Slot) -> usize {
         match slot {

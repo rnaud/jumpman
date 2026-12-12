@@ -257,15 +257,6 @@ fn page_root(commands: &mut Commands, area: &SafeArea, title: &str, a: &UiAssets
     root
 }
 
-fn slot_letter(s: Slot) -> &'static str {
-    match s {
-        Slot::Weapon => "W",
-        Slot::Armor => "A",
-        Slot::Boots => "B",
-        Slot::Charm => "C",
-    }
-}
-
 fn delta_color(d: f32) -> Color {
     if d > 0.0 { hex(0x6fe07a) } else if d < 0.0 { hex(0xff7a62) } else { CREAM }
 }
@@ -310,12 +301,13 @@ fn item_card(p: &mut ChildSpawnerCommands, a: &UiAssets, snap: &Snap, item: &Ite
 }
 
 /// `touch`: the round pause button floats over the top-right of a page, so keep content clear of it.
-fn spawn_pack(commands: &mut Commands, a: &UiAssets, area: &SafeArea, snap: &Snap, sel: Sel, touch: bool) -> Entity {
+fn spawn_pack(icons: &[Handle<Image>], commands: &mut Commands, a: &UiAssets, area: &SafeArea, snap: &Snap, sel: Sel, touch: bool) -> Entity {
     let root = page_root(commands, area, "PACK", a, snap.gold, &format!("{} - {} | {} / {} items", snap.hero, snap.attack, snap.bag.len(), BAG_CAP));
     commands.entity(root).with_children(|p| {
         p.spawn(Node { width: Val::Percent(100.0), flex_grow: 1.0, column_gap: Val::Px(10.0), ..default() }).with_children(|row| {
             // Equipped.
             row.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(4.0), width: Val::Px(176.0), ..default() }).with_children(|col| {
+                let kit = Equipment { slots: snap.equip };
                 col.spawn(text(a, "WORN", 11.0, GOLD));
                 for i in 0..EQUIP_SLOTS {
                     let it = snap.equip[i];
@@ -329,6 +321,10 @@ fn spawn_pack(commands: &mut Commands, a: &UiAssets, area: &SafeArea, snap: &Sna
                     });
                 }
                 col.spawn(text(a, &format!("HP {:.0}  DMG {:.0}  DEF {:.0}", snap.stats.max_hp, snap.stats.base_damage * snap.stats.dmg_mult, snap.stats.defence), 10.0, CREAM));
+                col.spawn(text(a, "Green boots + charm", 9.0, if kit.flow() { hex(0x62ffcd) } else { hex(0xa7b8dd) }));
+                col.spawn(text(a, "Dodge a hit for +16 spark", 9.0, CREAM));
+                col.spawn(text(a, "Blue weapon + armor", 9.0, if kit.forge() { hex(0x62ffcd) } else { hex(0xa7b8dd) }));
+                col.spawn(text(a, "Finisher grants 18 shield", 9.0, CREAM));
                 col.spawn(text(a, &format!("CRIT {:.0}%  SPD +{:.0}%", snap.stats.crit * 100.0, snap.stats.move_bonus * 100.0), 10.0, CREAM));
             });
             // Bag grid.
@@ -342,7 +338,8 @@ fn spawn_pack(commands: &mut Commands, a: &UiAssets, area: &SafeArea, snap: &Sna
                         if let Some(x) = it {
                             cell.insert((Button, Act::SelectBag(x.id), Selectable));
                             cell.with_children(|c| {
-                                c.spawn((Text::new(slot_letter(x.slot)), font(&a.display, 16.0), TextColor(rar(x.rarity))));
+                                let icon = icons[x.slot as usize * 5 + x.rarity as usize].clone();
+                                c.spawn((ImageNode::new(icon), Node {width: Val::Px(31.), height: Val::Px(29.), ..default()}));
                                 c.spawn(text(a, &format!("i{}", x.ilvl), 9.0, Color::srgba(1.0, 1.0, 1.0, 0.6)));
                             });
                         }
@@ -453,7 +450,7 @@ fn spawn_intro(commands: &mut Commands, a: &UiAssets, area: &SafeArea, v: &Intro
             kicker(c, a, "RELIC DESCENT");
             outlined(c, a, &clean(v.place.clone()), 24.0, GOLD);
             c.spawn((Text::new(clean(v.goal.clone())), font(&a.display, 15.0), TextColor(CREAM), TextShadow { offset: Vec2::new(0.0, 2.0), color: NAVY }));
-            let mut carried = format!("{}  -  3 FLOORS, ONE RELIC", v.hero);
+            let mut carried = format!("{}  -  {FLOORS} FLOORS, ONE RELIC", v.hero);
             if v.stash_pct > 0 {
                 carried += &format!("  -  STASH +{}% POWER", v.stash_pct);
             }
@@ -461,6 +458,13 @@ fn spawn_intro(commands: &mut Commands, a: &UiAssets, area: &SafeArea, v: &Intro
                 carried += &format!("  -  DEEPEST {}", v.best_floor);
             }
             c.spawn((Text::new(clean(carried)), font(&a.body, 11.0), TextColor(Color::srgba(1.0, 1.0, 1.0, 0.75))));
+            if v.puzzle {
+                c.spawn(text(a, "Vault   /   Smash sun, then moon", 13., GOLD_HI));
+            }
+            if v.boons > 0 {
+                let bonus = if v.boons > 1 { "Extra potion and extra skill point" } else { "Extra starting potion" };
+                c.spawn(text(a, bonus, 12., hex(0x62ffcd)));
+            }
             if let Some((name, r)) = &v.heirloom {
                 c.spawn((Text::new(clean(format!("HEIRLOOM IN YOUR PACK: {name}"))), font(&a.display, 13.0), TextColor(rarity_color(*r)), TextShadow { offset: Vec2::new(0.0, 2.0), color: NAVY }));
             }
@@ -514,7 +518,7 @@ fn spawn_summary(commands: &mut Commands, a: &UiAssets, area: &SafeArea, s: &Sum
 }
 
 #[allow(clippy::too_many_arguments)]
-fn manage_ui(mut commands: Commands, bridge: Res<RelicBridge>, assets: Option<Res<UiAssets>>, area: Res<SafeArea>, touch: Res<crate::touch::TouchControls>, mut ui: ResMut<UiState>) {
+fn manage_ui(mut icons: Local<Vec<Handle<Image>>>, mut images: ResMut<Assets<Image>>, mut commands: Commands, bridge: Res<RelicBridge>, assets: Option<Res<UiAssets>>, area: Res<SafeArea>, touch: Res<crate::touch::TouchControls>, mut ui: ResMut<UiState>) {
     let Some(a) = assets else { return };
     if ui.hud.is_none() {
         let (root, refs) = spawn_hud(&mut commands, &a, &area);
@@ -540,7 +544,16 @@ fn manage_ui(mut commands: Commands, bridge: Res<RelicBridge>, assets: Option<Re
         }
         let e = match bridge.screen {
             Screen::None => None,
-            Screen::Bag => Some(spawn_pack(&mut commands, &a, &area, &bridge.snap, ui.sel, touch.visible)),
+            Screen::Bag => {
+                if icons.is_empty() {
+                    for slot in [Slot::Weapon, Slot::Armor, Slot::Boots, Slot::Charm] {
+                        for tier in 0..5 {
+                            icons.push(images.add(super::relic_art::gear(slot, tier).icon()));
+                        }
+                    }
+                }
+                Some(spawn_pack(&icons, &mut commands, &a, &area, &bridge.snap, ui.sel, touch.visible))
+            },
             Screen::Tree => Some(spawn_tree(&mut commands, &a, &area, &bridge.snap, touch.visible, ui.sel)),
         };
         ui.screen = e.map(|e| (e, bridge.screen, bridge.snap_gen, ui.sel));
@@ -598,7 +611,16 @@ fn set_display(nodes: &mut Query<&mut Node>, e: Option<Entity>, on: bool) {
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_arguments)]
 fn update_hud(bridge: Res<RelicBridge>, ui: Res<UiState>, tc: Res<TouchControls>, time: Res<Time<Real>>, mut ghost: Local<f32>, mut texts: Query<&mut Text>, mut nodes: Query<&mut Node>, mut colors: Query<&mut BackgroundColor>, mut tints: Query<&mut TextColor>) {
+    let playing = bridge.screen == Screen::None && bridge.summary.is_none() && bridge.intro.is_none();
     let r = ui.refs;
+    set_display(&mut nodes, ui.hud, playing);
+    set_display(&mut nodes, r.minimap, playing);
+    if !playing {
+        for e in [r.skillbar, r.boss_root, r.stairs_root, r.vignette] {
+            set_display(&mut nodes, e, false);
+        }
+        return;
+    }
     let h = bridge.hud;
     {
         let frac = if h.max_hp > 0.0 { (h.hp / h.max_hp).clamp(0.0, 1.0) } else { 0.0 };
@@ -633,7 +655,7 @@ fn update_hud(bridge: Res<RelicBridge>, ui: Res<UiState>, tc: Res<TouchControls>
     set_display(&mut nodes, r.boss_root, h.boss.is_some());
     if let Some(b) = h.boss {
         set_width(&mut nodes, r.boss_fill, b.frac);
-        set_text(&mut texts, r.boss_name, format!("BOMB KING{}", ["", "  - ENRAGED SOON", "  - ENRAGED"][b.phase.min(2) as usize]));
+        set_text(&mut texts, r.boss_name, format!("{}{}", boss_name(h.floor), ["", "  - ENRAGED SOON", "  - ENRAGED"][b.phase.min(2) as usize]));
     }
     set_display(&mut nodes, r.stairs_root, h.stairs > 0.0);
     set_width(&mut nodes, r.stairs_fill, h.stairs);

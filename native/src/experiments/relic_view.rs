@@ -8,6 +8,7 @@
 //! or a pickup costs no scene instantiation. Identical mesh + material pairs batch in Bevy.
 use super::relic_core::*;
 use super::relic_loot::*;
+use super::relic_art;
 use super::swarm_view::RItem;
 use super::XpEntity;
 use crate::characters::Character;
@@ -17,9 +18,11 @@ use crate::touch::TouchControls;
 use bevy::prelude::*;
 
 /// Actor model per enemy kind (index = `EnemyKind as u8`, 0 unused).
-pub const MODELS: [&str; 8] = ["", "actors/goomba/goomba_geo.glb", "actors/bully/bully_geo.glb", "actors/spiny/spiny_geo.glb", "actors/boo/boo_geo.glb", "actors/bobomb/black_bobomb_geo.glb", "actors/mr_i_eyeball/mr_i_geo.glb", "actors/king_bobomb/king_bobomb_geo.glb"];
-pub const CHEST_BASE: &str = "actors/treasure_chest/treasure_chest_base_geo.glb";
-pub const CHEST_LID: &str = "actors/treasure_chest/treasure_chest_lid_geo.glb";
+pub const MODELS: [&str; 9] = ["", "actors/goomba/goomba_geo.glb", "actors/bully/bully_geo.glb", "actors/spiny/spiny_geo.glb", "actors/boo/boo_geo.glb", "actors/bobomb/black_bobomb_geo.glb", "actors/mr_i_eyeball/mr_i_geo.glb", "actors/king_bobomb/king_bobomb_geo.glb", "actors/whomp/whomp_geo.glb"];
+
+/// Imported foes are rendered by foes_view. Keep their elite rings without claiming a model slot.
+pub const RING_ONLY: u8 = u8::MAX;
+pub const ROOT_WARDEN: u8 = 8;
 
 /// Which full-screen page is open over the game.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -149,6 +152,8 @@ pub struct Snap {
 /// The run's opening card: where you are, what to do, what you carry in from earlier runs.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct IntroView {
+    pub boons: u8,
+    pub puzzle: bool,
     pub place: String,
     pub goal: String,
     pub hero: String,
@@ -202,6 +207,7 @@ pub struct RelicBridge {
     pub hazards: Vec<RItem>,
     pub rings: Vec<RingView>,
     pub drops: Vec<RItem>,
+    pub props: Vec<RItem>,
     pub chests: Vec<RItem>,
     pub bars: [BarView; 20],
     pub floaters: [FloaterView; 24],
@@ -221,6 +227,7 @@ impl RelicBridge {
             v.resize(n, RItem::default());
         };
         self.foes.clear();
+        self.props.clear();
         self.rings.clear();
         self.rings.resize(RING_SLOTS, RingView::default());
         fill(&mut self.enemies, ENEMY_SLOTS);
@@ -307,6 +314,7 @@ fn drive_touch_flags(bridge: Res<RelicBridge>, mut tc: ResMut<TouchControls>) {
     if tc.extra_active == menu {
         tc.extra_active = !menu;
     }
+    if tc.hide_pad != menu { tc.hide_pad = menu; }
     if tc.suppress != menu {
         tc.suppress = menu;
     }
@@ -332,9 +340,11 @@ struct Shared {
     shot_enemy: (Handle<Mesh>, Handle<StandardMaterial>),
     shot_wave: (Handle<Mesh>, Handle<StandardMaterial>),
     coin: (Handle<Mesh>, Handle<StandardMaterial>),
-    potion: (Handle<Mesh>, Handle<StandardMaterial>),
-    gem: Handle<Mesh>,
-    gem_mats: [Handle<StandardMaterial>; 5],
+    potion: Handle<Mesh>,
+    paint: Handle<StandardMaterial>,
+    gear: [[Handle<Mesh>; 5]; 4],
+    props: [Handle<Mesh>; 6],
+    chest: [Handle<Mesh>; 2],
     beam: Handle<Mesh>,
     beam_mats: [Handle<StandardMaterial>; 5],
     ring: Handle<Mesh>,
@@ -349,13 +359,14 @@ struct Shared {
 struct Pools {
     shared: Option<Shared>,
     enemy_slot: Vec<Option<(u8, Entity)>>,
-    enemy_free: [Vec<Entity>; 8],
+    enemy_free: [Vec<Entity>; MODELS.len()],
     elite: Vec<Option<Entity>>,
     shot: Vec<Option<(Entity, u8)>>,
     hazard_fill: Vec<Option<Entity>>,
     hazard_edge: Vec<Option<Entity>>,
     ring: Vec<Option<(Entity, Handle<StandardMaterial>, i32)>>,
     drop: Vec<Option<(Entity, u8)>>,
+    props: Vec<(Entity, u8)>,
     beam: Vec<Option<Entity>>,
     chest: Vec<Option<(Entity, Entity)>>,
 }
@@ -403,9 +414,13 @@ fn build_shared(meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMateri
         shot_enemy: (sphere(meshes, 30.0), unlit(materials, Color::srgb(0.85, 0.35, 1.0))),
         shot_wave: (sphere(meshes, 70.0), glow(materials, Color::srgba(1.0, 0.8, 0.35, 0.7))),
         coin: (meshes.add(Cylinder::new(30.0 * SCALE, 8.0 * SCALE)), unlit(materials, Color::srgb(1.0, 0.85, 0.1))),
-        potion: (sphere(meshes, 36.0), unlit(materials, Color::srgb(1.0, 0.25, 0.3))),
-        gem: meshes.add(Cuboid::new(46.0 * SCALE, 46.0 * SCALE, 46.0 * SCALE)),
-        gem_mats: std::array::from_fn(|i| unlit(materials, rar[i])),
+        potion: meshes.add(relic_art::bottle().mesh()),
+        paint: unlit(materials, Color::WHITE),
+        gear: [Slot::Weapon, Slot::Armor, Slot::Boots, Slot::Charm].map(|slot|
+            std::array::from_fn(|tier| meshes.add(relic_art::gear(slot, tier).mesh()))),
+        props: [relic_art::urn(true), relic_art::urn(false), relic_art::plate(), relic_art::halo(), relic_art::warning(), relic_art::prism()]
+            .map(|m| meshes.add(m.mesh())),
+        chest: [false,true].map(|lid| meshes.add(super::pickup_model::chest(lid).mesh())),
         beam: meshes.add(Cylinder::new(9.0 * SCALE, 420.0 * SCALE)),
         beam_mats: std::array::from_fn(|i| glow(materials, rar[i].with_alpha(0.28))),
         ring: meshes.add(Annulus::new(0.9, 1.0)),
@@ -628,7 +643,24 @@ fn sync_render(
         place(&mut q, e, &RItem { aux: 0.0, ..*item }, rot);
     }
 
-    // Drops: coins spin, potions bob, items are rarity-coloured cubes with a beam from uncommon up.
+    // Floor props and short-lived tells share a high-water pool, including the halo on legendary drops.
+    for (i, item) in bridge.props.iter().enumerate() {
+        let mesh = &shared.props[item.kind as usize - 1];
+        if i == pools.props.len() {
+            pools.props.push((hidden(&mut commands, (Mesh3d(mesh.clone()), MeshMaterial3d(shared.paint.clone()))), item.kind));
+        }
+        let (e, k) = &mut pools.props[i];
+        if *k != item.kind {
+            commands.entity(*e).insert(Mesh3d(mesh.clone()));
+            *k = item.kind;
+        }
+        place(&mut q, *e, item, Quat::from_rotation_y(item.yaw));
+    }
+    for &(e, _) in pools.props.iter().skip(bridge.props.len()) {
+        if let Ok((_, mut vis)) = q.get_mut(e) { *vis = Visibility::Hidden; }
+    }
+
+    // Kinds 1/2 are gold and potions, 3..=6 encode the four equipment slots.
     let flat = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
     for (i, item) in bridge.drops.iter().enumerate() {
         if item.kind == 0 && pools.drop[i].is_none() {
@@ -642,20 +674,20 @@ fn sync_render(
         if item.kind != 0 && k != want + (item.aux as u8) * 8 {
             let (mesh, mat) = match item.kind {
                 1 => (shared.coin.0.clone(), shared.coin.1.clone()),
-                2 => (shared.potion.0.clone(), shared.potion.1.clone()),
-                _ => (shared.gem.clone(), shared.gem_mats[(item.aux as usize).min(4)].clone()),
+                2 => (shared.potion.clone(), shared.paint.clone()),
+                _ => (shared.gear[item.kind as usize - 3][item.aux as usize].clone(), shared.paint.clone()),
             };
             commands.entity(e).insert((Mesh3d(mesh), MeshMaterial3d(mat)));
         }
         pools.drop[i] = Some((e, if item.kind != 0 { want + (item.aux as u8) * 8 } else { k }));
         let rot = match item.kind {
             1 => Quat::from_rotation_y(bridge.time * 4.0 + i as f32) * flat,
-            3 => Quat::from_rotation_y(bridge.time * 2.0 + i as f32) * Quat::from_rotation_x(0.5),
+            2..=6 => Quat::from_rotation_y(item.yaw + 0.45 * (bridge.time * 2.0 + i as f32).sin()) * Quat::from_rotation_x(-0.55),
             _ => Quat::IDENTITY,
         };
         place(&mut q, e, item, rot);
         // Beam: from uncommon up, taller and wider with the rarity (a legendary reads across the room).
-        let lit = item.kind == 3 && item.aux >= 1.0;
+        let lit = item.kind >= 3 && item.aux >= 1.0;
         if lit || pools.beam[i].is_some() {
             let r = (item.aux as usize).min(4);
             let b = *pools.beam[i].get_or_insert_with(|| hidden(&mut commands, (Mesh3d(shared.beam.clone()), MeshMaterial3d(shared.beam_mats[r].clone()))));
@@ -678,29 +710,20 @@ fn sync_render(
         }
     }
 
-    // Chests: base + lid models; the lid is hidden once opened.
+    // The lid turns around the rear edge so that unopened and looted coffers read from above.
     for (i, item) in bridge.chests.iter().enumerate() {
-        if item.kind == 0 && pools.chest[i].is_none() {
-            continue;
-        }
+        if item.kind == 0 && pools.chest[i].is_none() { continue; }
         let (base, lid) = *pools.chest[i].get_or_insert_with(|| {
-            let mut spawn_model = |commands: &mut Commands, path: &str| {
-                if root.exists(path) {
-                    commands.spawn((XpEntity, Pooled, crate::render::scene(&assets, path), Transform::default(), Visibility::Hidden)).id()
-                } else {
-                    let mesh = meshes.add(Cuboid::new(120.0 * SCALE, 80.0 * SCALE, 90.0 * SCALE));
-                    let mat = materials.add(StandardMaterial { base_color: Color::srgb(0.6, 0.38, 0.12), ..default() });
-                    commands.spawn((XpEntity, Pooled, Mesh3d(mesh), MeshMaterial3d(mat), Transform::default(), Visibility::Hidden)).id()
-                }
-            };
-            (spawn_model(&mut commands, CHEST_BASE), spawn_model(&mut commands, CHEST_LID))
+            let [body, top] = shared.chest.each_ref().map(|mesh|
+                hidden(&mut commands, (Mesh3d(mesh.clone()), MeshMaterial3d(shared.paint.clone()))));
+            (body, top)
         });
-        place(&mut q, base, item, Quat::from_rotation_y(item.yaw));
-        let mut l = *item;
-        if item.aux > 0.5 {
-            l.kind = 0;
-        }
-        place(&mut q, lid, &l, Quat::from_rotation_y(item.yaw));
+        let yaw = Quat::from_rotation_y(item.yaw);
+        let mut part = *item;
+        part.pos += Vec3::Y * (31. * SCALE * item.scale);
+        place(&mut q, base, &part, yaw);
+        part.pos = item.pos + yaw * (Vec3::new(0.,62.,-42.) * SCALE * item.scale);
+        place(&mut q, lid, &part, yaw * Quat::from_rotation_x(-1.95 * item.aux));
     }
 }
 
@@ -733,6 +756,7 @@ fn cleanup(mut pools: ResMut<Pools>, mut minimal: ResMut<crate::hud::HudMinimal>
         if tc.extra_active || tc.suppress {
             tc.extra_active = false;
             tc.suppress = false;
+            tc.hide_pad = false;
             tc.extra_fill = [0.0; 9];
         }
     }
@@ -755,6 +779,18 @@ mod cleanup_tests {
     }
 
     #[test]
+    fn pad_disappears_under_menus_and_returns_on_close() {
+        let mut app = App::new();
+        app.init_resource::<RelicBridge>().init_resource::<TouchControls>().add_systems(Update, drive_touch_flags);
+        for screen in [Screen::Bag, Screen::Tree, Screen::None] {
+            app.world_mut().resource_mut::<RelicBridge>().screen = screen;
+            app.update();
+            let tc = app.world().resource::<TouchControls>();
+            assert_eq!((tc.hide_pad,tc.suppress,tc.extra_active), (screen != Screen::None, screen != Screen::None, screen == Screen::None));
+        }
+    }
+
+    #[test]
     fn the_cleanup_still_releases_the_touch_layer_when_relic_descent_ends() {
         let mut app = App::new();
         app.init_resource::<Pools>().init_resource::<crate::hud::HudMinimal>().init_resource::<TouchControls>().add_systems(Update, cleanup);
@@ -762,11 +798,12 @@ mod cleanup_tests {
         {
             let mut tc = app.world_mut().resource_mut::<TouchControls>();
             tc.suppress = true;
+            tc.hide_pad = true;
             tc.extra_active = true;
         }
         app.update();
         let tc = app.world().resource::<TouchControls>();
-        assert!(!tc.suppress && !tc.extra_active);
+        assert!(!tc.suppress && !tc.extra_active && !tc.hide_pad);
     }
 }
 
@@ -791,7 +828,8 @@ fn overlays(
     mut fills: Query<(&BarFill, &mut Node, &mut BackgroundColor), (Without<FloaterNode>, Without<LabelNode>, Without<BarNode>)>,
 ) {
     let Ok((cam, gt)) = camera.single() else { return };
-    let project = |p: Vec3| cam.world_to_viewport(gt, p).ok();
+    let visible = bridge.screen == Screen::None && bridge.summary.is_none() && bridge.intro.is_none();
+    let project = |p: Vec3| if visible { cam.world_to_viewport(gt, p).ok() } else { None };
     for (f, mut node, mut text, mut color, mut vis, mut xf) in &mut floaters {
         let v = bridge.floaters[f.0];
         let screen = if v.on { project(v.pos + Vec3::Y * (0.6 + v.age * 0.9)) } else { None };
@@ -807,6 +845,9 @@ fn overlays(
                 1 => (format!("{}!", v.value), Color::srgb(1.0, 0.85, 0.2)),
                 2 => (if v.value == 0 { "BLOCK".into() } else { format!("-{}", v.value) }, Color::srgb(1.0, 0.35, 0.3)),
                 3 => (format!("+{}", v.value), Color::srgb(0.45, 1.0, 0.5)),
+                5 => ("BLOCK".into(), Color::srgb(0.4, 0.85, 1.)),
+                6 => ("EVADE".into(), Color::srgb(0.3, 1., 0.95)),
+                7 => ("FINISH!".into(), Color::srgb(1., 0.82, 0.28)),
                 _ => (format!("+{}g", v.value), Color::srgb(1.0, 0.88, 0.3)),
             };
             if text.0 != s_text {

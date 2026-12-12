@@ -112,6 +112,8 @@ pub mod relic_dungeon;
 pub mod relic_loot;
 pub mod relic_real;
 pub mod relic_ui;
+mod pickup_model;
+mod relic_art;
 pub mod relic_view;
 pub mod rail_path;
 pub mod records;

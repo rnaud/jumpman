@@ -377,7 +377,7 @@ impl ExperimentId {
             ExperimentId::Swarm => "Survive the swarm on a real course. Your weapons fire on their own: pick upgrades and evolutions, open chests, stay inside the closing storm and slay the Star Tyrant.",
             ExperimentId::Kart => "Drive Luigi Raceway, park your kart, and explore on foot as Mario.",
             ExperimentId::LastStar => "Choose your drop, dodge arena hazards and outlast the closing Blight.",
-            ExperimentId::Relic => "Descend three dungeon floors, dive-dodge, ground-pound, loot gear and slay the Bomb King.",
+            ExperimentId::Relic => "Descend five floors, unlock secret vaults and defeat three bosses.",
             ExperimentId::Gate => "Build towers, fight beside them, and hold the castle gate through 15 waves.",
             ExperimentId::Deck => "A deckbuilder roguelike: chain Mario moves for momentum, pick a route, and topple the Fuse King.",
             ExperimentId::Brawl => "Arena brawler: grab anything, snatch the three gems, go giant and be last one standing. Versus bots or the Gauntlet.",

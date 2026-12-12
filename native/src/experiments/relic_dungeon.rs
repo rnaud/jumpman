@@ -449,6 +449,16 @@ pub fn generate(seed: u64, floor: u32, boss_floor: bool) -> Dungeon {
     Dungeon { tiles, rooms, start: 0, exit, boss_floor, w: W, h: H, tile: TILE, origin: GEN_ORIGIN, heights: vec![], zones: vec![], real: None }
 }
 
+/// A quiet detour outside the normal floor graph. The entrance faces the two coffers and exit.
+pub fn vault() -> Dungeon {
+    let mut tiles = vec![Tile::Void; W * H];
+    carve_rect(&mut tiles, 25, 16, 9, 9, Tile::Room);
+    let rooms = vec![Room::boxed(25, 16, 9, 3, RoomKind::Start, (0,0)),
+                     Room::boxed(25, 19, 9, 3, RoomKind::Treasure, (0,1)),
+                     Room::boxed(25, 22, 9, 3, RoomKind::Stairs, (0,2))];
+    Dungeon { tiles, rooms, start: 0, exit: 2, boss_floor: false, w: W, h: H, tile: TILE, origin: GEN_ORIGIN, heights: vec![], zones: vec![], real: None }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -469,8 +479,8 @@ mod tests {
     #[test]
     fn every_floor_is_connected_for_many_seeds() {
         for seed in 0..120u64 {
-            for floor in 1..=3 {
-                let d = generate(seed, floor, floor == 3);
+            for floor in 1..=super::super::relic_core::FLOORS {
+                let d = generate(seed, floor, floor == super::super::relic_core::FLOORS);
                 let c = d.rooms[d.start].center();
                 let seen = flood(&d, d.tile_of(c));
                 for (i, r) in d.rooms.iter().enumerate() {

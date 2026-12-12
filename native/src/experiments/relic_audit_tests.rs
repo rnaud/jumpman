@@ -12,7 +12,7 @@ const T: f32 = TICKS_PER_SEC as f32;
 const NOVICE: BotStyle = BotStyle { dodge_every: 4, skills: false, potions: false, stop_after_first_clear: false };
 
 fn assets() -> std::path::PathBuf {
-    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../assets")
+    std::env::var_os("JUMPMAN_ASSETS").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../assets"))
 }
 
 /// The real floors of a run on the imported data, if any.

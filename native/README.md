@@ -275,11 +275,16 @@ An original action-RPG "looter dungeon crawler", native-only. Pick **Relic Desce
 on the title or pause menu, or run `cargo run --release -- bob --experiment relic`. It plays as whichever character you
 picked (Mario, Link, Young Link, Banjo) on that character's real physics.
 
-* **Dungeon**: three seeded floors of 6-8 rooms joined by three-tile corridors on a tile grid (walls are merged boxes: one
-  wall mesh + a few floor meshes per floor), low brick walls so the camera sees over them, torches, a fog/point-light mood,
-  a minimap (rooms light up as you visit them, treasure gold, stairs, boss red) and a stairs ring. Packs sleep until you
-  enter their room (so only one pack is ever awake; cap 80 live foes, 64 on iOS). The farthest room holds the stairs; floor 3
-  ends in the **Bomb King** (three phases: stomp rings, then a call for help and bomb volleys, then enraged charges).
+* **Five floors.** Each seed picks two Deku Tree sites, two deeper halls and a boss lair when you have
+  imported the relevant dungeons. Otherwise the game generates rooms and corridors. Each floor has its own
+  lighting and atmosphere. The minimap tracks your rooms. The gold column marks the stairs.
+* **Secrets and traps.** Look near the entrance for two urns. Smash the sun first, then the moon, with
+  attacks or slams. Stars circle the next urn. A wrong guess lets you try again. The stairs now lead through
+  a quiet vault with two chests before you continue to the next floor. Jump over red pressure plates, or
+  escape their blast circle within a second of stepping on one.
+* **Guardians.** On floor 2, sidestep the Root Warden's advancing line of eruptions. On floor 4, watch
+  where the Prism Eye faces as it winds up and dodge its spreading volley. Both guard the stairs, heal
+  you on defeat and leave rare or better gear. Defeat the Bomb King on floor 5 to win.
 * **Combat on Mario's moves**: B (or the touch ATK button, `Enter` held) swings (cone in front: Mario's punch combo is wide and
   quick, Link's slash long, Young Link jabs fast, Banjo's claw heavy); **running + B is the dive = the dodge, with i-frames**
   (touch DODGE / `B` key forces a dive from standing); the ground-pound landing is the **Quake Slam** shockwave (the SLAM
@@ -290,7 +295,7 @@ picked (Mario, Link, Young Link, Banjo) on that character's real physics.
   Leeching, Volatile, Warded) with a ring under them. Hit numbers, crit gold numbers, flashes, knockback, health bars.
 * **Ported cast** (`relic_foes.rs`, a child module of `relic_core.rs`; models from `assets/levels/oot_enemies/*.glb` and
   `public/models/bk/enemies/*.json` through the shared `foes.rs` / `foes_view.rs`): 18 Ocarina of Time / Banjo-Kazooie enemies
-  join the packs by **floor theme** (1 Overgrown Vaults, 2 Frostbound Halls, 3 Ashen Crypt). Stat blocks come from the decomp
+  join the packs as you descend. Stat blocks come from the decomp
   tables: hit points `decomp hp x 16` (min 28), touch damage `hearts x 22`, then the floor multipliers. Deku Baba (anchored
   lunger), Skulltula (hangs untouchable on the ceiling and drops with a red shadow; the Gold Skulltula's token pays a guaranteed
   elite item), Octorok and Mad Scrub (rocks that a swing sends back at the shooter; the scrub burrows and re-emerges), Tektite
@@ -298,15 +303,19 @@ picked (Mario, Link, Young Link, Banjo) on that character's real physics.
   backflips), Guay and Bat (orbit, then dive through you), Grublin / Ticker / Snippet / Mutie Snippet (swarmers; snippets
   scuttle off after a pinch), Limbo (falls apart once, rebuilds 2 s later), Shrapnel (fused mine), Sir Slush (lobs snowball
   discs onto where you are heading) and **Bigbutt** (a telegraphed charge down a line that stuns itself on walls: always an elite
-  mini-boss on floors 2-3, 380 hp, two loot drops). Kills pay the course drops mapped onto Relic loot (coins to gold,
-  heart tables to potions). The Bomb King stays the final boss; the scripted player still clears all three floors (6/6 seeds;
-  29/30 on a wider sweep against 28/30 before). `JUMPMAN_RELIC_FOES=1|2|3|all` lines the cast up for screenshots.
+  mini-boss from floor 2, 380 hp, two loot drops). Kills pay the course drops mapped onto Relic loot (coins to gold,
+  heart tables to potions). `JUMPMAN_RELIC_FOES=1|2|3|all` lines the cast up for screenshots.
 * **Loot**: kills and chests drop gear (weapon, armor, boots, two charms) in five rarity tiers with random affixes (damage, crit,
   attack speed, move speed, life steal, max health, cooldown cut, dodge frames, pickup radius, thorns; no duplicates), item
   level from floor and character level, six legendary effects (Sunsplit Blade, Quakebrand, Mantle of Ten Thorns, Skiff
   Treads, Lantern of Second Chances, Magpie's Knot), gold, potions. Auto-pickup; ground labels in rarity colours with
-  beams from epic up; the loot filter (default on) turns commons into gold on the spot. The pack page (BAG button / `I`)
+  beams from uncommon up and circling stars for legendary drops; the loot filter (default on) turns commons into gold on the spot. The pack page (BAG button / `I`)
   shows worn gear, the bag, and a compare card with green/red deltas, EQUIP / SELL, SELL COMMONS and the filter toggle.
+* **Equipment pairs.** Wear uncommon or better boots and a charm to restore 16 spark once per successful
+  dodge. Wear a rare or better weapon and armor to gain an 18-point shield for three seconds on a finishing
+  blow (a critical kill or a defeated elite or boss). Both bonuses can be active together.
+* **Starting bonuses.** The first Root Warden defeat adds one potion to future runs. The first Prism Eye
+  defeat adds a third starting skill point. Both rewards persist in the save, including if you lose later.
 * **Meta**: gold from a run is banked in `relic.json` beside the save files (`progress::save::data_dir`, so it works in the
   iOS container): 60% on death, 100% on victory; every 500 banked gold gives +2% damage and health (max +20%). Also the
   deepest floor and the loot-filter choice.
@@ -322,7 +331,7 @@ full crowd), `relic_loot.rs` (rarity weights, affixes, item-level scaling, compa
 `relic_view.rs` (bridge, pooled models, overlays, input) and `relic_ui.rs` (HUD, pack, skill tree, summary on `bevy_ui`).
 The touch layer has mode buttons (`touch.rs`: `Control::Extra`, `extra_layout`).
 Env hooks: `JUMPMAN_RELIC_SEED`, `_FLOOR` (start floor), `_LEVEL`, `_GOD=1`, `_GIVE=legendary:weapon,epic:armor,...`, `_BAG=<n>`,
-`_DROPS=<n>` (loot on the floor), `_TREE=2:1,3:2` (perk index:ranks), `_POINTS`, `_SCREEN=bag|tree`, `_SELECT=<bag index>|worn<slot>`,
+`_VAULT=1` (preview the optional room), `_DROPS=<n>` (loot on the floor), `_TREE=2:1,3:2` (perk index:ranks), `_POINTS`, `_SCREEN=bag|tree`, `_SELECT=<bag index>|worn<slot>`,
 `_TELEPORT=boss|stairs|treasure|combat|<room>`, `_BOT=1` (walks at foes and swings), `_HORDE=<n>`, `_SHOWCASE=1`, `_END=win|lose`
 (summary screens). Runs using them never touch the banked gold / best floor.
 

@@ -79,18 +79,18 @@ pub struct Site {
 
 /// The hand-picked entrances, checked by the tests below (every one builds, is connected and has room for its fights).
 pub const SITES: &[Site] = &[
-    // ---- floor 1: the Deku Tree ----
+    // ---- floors 1 and 2: the Deku Tree ----
     Site { key: "deku_hollow", title: "DEKU TREE - THE GREAT HOLLOW", course: "deku_tree", area: 1, start: [4728.0, 60.0, 3364.0], reach: 4400.0, rooms: 2, tier: 1 },
     Site { key: "deku_basement", title: "DEKU TREE - THE ROOTS BELOW", course: "deku_tree", area: 1, start: [-345.0, -3548.0, 2633.0], reach: 5400.0, rooms: 3, tier: 1 },
     Site { key: "deku_halls", title: "DEKU TREE - THE LOWER HALLS", course: "deku_tree", area: 1, start: [2308.0, -3548.0, 1406.0], reach: 5400.0, rooms: 3, tier: 1 },
-    // ---- floor 2: Dodongo's Cavern, Jabu-Jabu's Belly, the Forest Temple ----
+    // ---- floors 3 and 4: Dodongo's Cavern, Jabu-Jabu's Belly, the Forest Temple ----
     Site { key: "dodongo_hall", title: "DODONGO'S CAVERN - THE GREAT HALL", course: "dodongos_cavern", area: 1, start: [-5110.0, 60.0, 10000.0], reach: 5400.0, rooms: 3, tier: 2 },
     Site { key: "dodongo_east", title: "DODONGO'S CAVERN - THE EAST CHAMBERS", course: "dodongos_cavern", area: 1, start: [10490.0, 236.0, 986.0], reach: 5400.0, rooms: 3, tier: 2 },
     Site { key: "jabu_belly", title: "JABU-JABU'S BELLY", course: "jabu_jabu", area: 1, start: [-1514.0, -1436.0, -1822.0], reach: 5400.0, rooms: 3, tier: 2 },
     Site { key: "jabu_tunnels", title: "JABU-JABU'S BELLY - THE DEEP PASSAGES", course: "jabu_jabu", area: 1, start: [-123.0, -1436.0, -8202.0], reach: 5400.0, rooms: 3, tier: 2 },
     Site { key: "forest_court", title: "FOREST TEMPLE - THE ENTRY HALL", course: "forest_temple", area: 1, start: [-40.0, 1420.0, 6000.0], reach: 5400.0, rooms: 3, tier: 2 },
     Site { key: "forest_cellar", title: "FOREST TEMPLE - THE CELLAR", course: "forest_temple", area: 1, start: [944.0, -3368.0, -4464.0], reach: 5400.0, rooms: 3, tier: 2 },
-    // ---- floor 3: a boss lair ----
+    // ---- floor 5: a boss lair ----
     Site { key: "gohma_lair", title: "GOHMA'S LAIR", course: "deku_tree", area: 2, start: [464.0, -2760.0, -499.0], reach: 4400.0, rooms: 2, tier: 3 },
     Site { key: "king_dodongo_lair", title: "KING DODONGO'S LAIR", course: "dodongos_cavern_boss", area: 1, start: [-22.0, -3210.0, 739.0], reach: 4400.0, rooms: 2, tier: 3 },
     Site { key: "barinade_lair", title: "BARINADE'S LAIR", course: "jabu_jabu_boss", area: 1, start: [59.0, 60.0, -1879.0], reach: 4400.0, rooms: 2, tier: 3 },
@@ -101,14 +101,19 @@ pub fn site(key: &str) -> Option<&'static Site> {
     SITES.iter().find(|s| s.key == key)
 }
 
-/// One site per floor for a run: tier 1, tier 2, then a lair, drawn from the seed among the sites whose scene is
+/// One site per floor for a run: two root halls, two deep halls, then a lair, drawn from the seed among the sites whose scene is
 /// imported (`have`). `force` (keys, `JUMPMAN_RELIC_SITES`) overrides the draw floor by floor.
 pub fn pick_sites(seed: u64, have: &dyn Fn(&Site) -> bool, force: &[&str]) -> Option<Vec<&'static Site>> {
     let mut rng = Rng::new(seed ^ 0x0C7A_51DE);
     let mut out = vec![];
-    for tier in 1..=3u8 {
-        let forced = force.get(tier as usize - 1).and_then(|k| site(k)).filter(|s| have(s));
-        let pool: Vec<&'static Site> = SITES.iter().filter(|s| s.tier == tier && have(s)).collect();
+    // Keep the original three-key debug route as anchors for the first, third and last floors.
+    for (i, tier) in [1, 1, 2, 2, 3].into_iter().enumerate() {
+        let key = if force.len() == 3 { (i % 2 == 0).then(|| force[i / 2]) } else { force.get(i).copied() };
+        let forced = key.and_then(site).filter(|s| have(s));
+        let mut pool: Vec<&'static Site> = SITES.iter().filter(|s| s.tier == tier && have(s)).collect();
+        if pool.len() > 1 {
+            pool.retain(|s| !out.iter().any(|prev: &&Site| prev.key == s.key));
+        }
         let pick = match forced {
             Some(s) => s,
             None if !pool.is_empty() => pool[rng.below(pool.len() as u32) as usize],
@@ -776,7 +781,7 @@ mod tests {
     #[test]
     fn a_real_floor_plays_in_the_rules_and_its_exit_waits_for_the_guards() {
         use super::super::relic_core::*;
-        let floors = vec![build(&toy(), &toy_site(8), false).unwrap(), build(&toy(), &toy_site(3), false).unwrap(), build(&toy(), &toy_site(8), true).unwrap()];
+        let floors = (1..=FLOORS).map(|i| build(&toy(), &toy_site(if i == 2 { 3 } else { 8 }), i == FLOORS).unwrap()).collect::<Vec<_>>();
         let mut r = Relic::with_plan(5, Hero::Mario, 1, 0, Some(Arc::new(floors.clone())));
         assert_eq!(r.dungeon.tiles, floors[0].tiles);
         r.hold_foes = true;
@@ -855,18 +860,19 @@ mod tests {
         let all = |_: &Site| true;
         let a = pick_sites(7, &all, &[]).unwrap();
         assert_eq!(a.iter().map(|s| s.key).collect::<Vec<_>>(), pick_sites(7, &all, &[]).unwrap().iter().map(|s| s.key).collect::<Vec<_>>());
-        assert_eq!(a.iter().map(|s| s.tier).collect::<Vec<_>>(), vec![1, 2, 3]);
+        assert_eq!(a.iter().map(|s| s.tier).collect::<Vec<_>>(), vec![1, 1, 2, 2, 3]);
+        assert!(a.windows(2).all(|pair| pair[0].key != pair[1].key));
         let keys: std::collections::BTreeSet<Vec<&str>> = (0..40).map(|s| pick_sites(s, &all, &[]).unwrap().iter().map(|x| x.key).collect()).collect();
         assert!(keys.len() > 4, "seeds vary the dungeons");
         // Only the Deku Tree imported: no tier-2 site, no plan.
         assert!(pick_sites(1, &|s: &Site| s.course == "deku_tree", &[]).is_none());
         assert!(pick_sites(1, &|_: &Site| false, &[]).is_none());
         let forced = pick_sites(3, &all, &["deku_basement", "forest_court", "phantom_lair"]).unwrap();
-        assert_eq!(forced.iter().map(|s| s.key).collect::<Vec<_>>(), vec!["deku_basement", "forest_court", "phantom_lair"]);
+        assert_eq!(forced.iter().step_by(2).map(|s| s.key).collect::<Vec<_>>(), vec!["deku_basement", "forest_court", "phantom_lair"]);
     }
 
     fn assets() -> std::path::PathBuf {
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../assets")
+        std::env::var_os("JUMPMAN_ASSETS").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../assets"))
     }
 
     /// Every site on the imported data: it builds, every floor tile is reachable, every room holds its pack (open spawn
@@ -890,6 +896,13 @@ mod tests {
             };
             let n = d.tiles.iter().filter(|t| **t != Tile::Void).count();
             eprintln!("{}: {} tiles, {} rooms, exit {} ({:?}), grid {}x{}", s.key, n, d.rooms.len(), d.exit, d.rooms[d.exit].kind, d.w, d.h);
+            if !boss {
+                let features = super::super::relic_core::Secrets::for_floor(&d, 1, 1);
+                assert!(features.urns.iter().all(Option::is_some), "missing urns in {}", s.key);
+                for p in features.urns.iter().flatten() {
+                    assert!(d.circle_free(*p, 65.) && !d.path(d.rooms[d.start].center(), *p).is_empty());
+                }
+            }
             if !connected(&d) {
                 failures.push(format!("{}: floor not connected", s.key));
             }
@@ -935,14 +948,14 @@ mod tests {
         assert!(failures.is_empty(), "{failures:#?}");
     }
 
-    /// A whole run plan on the imported data: three floors, the last a boss floor, deterministic for a seed.
+    /// A whole run plan on the imported data: five floors, the last a boss floor, deterministic for a seed.
     #[test]
     fn a_run_plan_on_real_dungeons_is_deterministic() {
         let root = assets();
         let Ok(a) = plan_run(&root, 99, &[]) else { return eprintln!("no OoT data imported; skipped") };
         let b = plan_run(&root, 99, &[]).unwrap();
-        assert_eq!(a.len(), 3);
-        assert!(a[2].boss_floor && !a[0].boss_floor && !a[1].boss_floor);
+        assert_eq!(a.len(), super::super::relic_core::FLOORS as usize);
+        assert!(a.last().unwrap().boss_floor && a[..a.len()-1].iter().all(|d| !d.boss_floor));
         for (x, y) in a.iter().zip(&b) {
             assert_eq!(x.real, y.real);
             assert_eq!(x.tiles, y.tiles);
