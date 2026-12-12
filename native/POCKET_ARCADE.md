@@ -45,9 +45,20 @@ Finish a run to save its mountain challenge and records. Previously earned board
 
 ## Dungeon Chain
 
-Find every key and reach the door in ten moves per floor. After the opening floor, the next seven layouts change each run. Trace horizontally, vertically or diagonally through foes of one color. Blast tiles clear nearby foes. Landing beside a surviving foe or in a guardian's marked attack costs a heart. Chains damage the guardians on floors 3, 6 and 8. Defeat them before entering the door.
+Tap **Runs** before your first dash to choose Descent (12 rooms), Hunt (four guardians) or Daily (one room per region, ending at The Eclipse). Daily uses the same layouts, colors and offers for everyone until midnight UTC. A retry stays in the same event. Rooms after Torch Hall can be mirrored and change enemy colors.
 
-Change colors between consecutive attacks to trigger a reaction. Red and blue grant a shield, blue and violet grant a move, and red and violet deal two extra damage and award 300 points. Defeating four enemies charges a character skill.
+Trace from your hero through adjacent squares, including diagonals. Pick one enemy color per dash. The triangle, circle and diamond mark fire, ice and storm. Trace back to undo. The preview shows kills, points, rewards or boss damage and the landing outcome. Lift to commit. Ending beside a surviving foe or on a guardian's red rim costs a heart unless blocked. The exit is safe from adjacent foes.
+
+Find every key, activate every green rune and defeat the guardian before leaving. Collect the room star for 750 points and two gold. Each room has three permanent marks for clearing it, taking the star and meeting par. Earn them on separate visits if needed. Five moves beyond par are available on a normal floor. Bonus moves extend survival without changing par.
+
+| Region | Route mechanic | Guardian |
+| --- | --- | --- |
+| Forge | Trace bombs to blast nearby foes, linked bombs and cracked walls. Continue through the gap in the same dash. | Cinder Jaw sweeps rows. A weakness hit gives two gold. |
+| Glacier | Cross the last green rune to lower the bars. | Twin Fang closes in with two columns. A weakness hit gives a ward. |
+| Hollow | End on a well to warp to its pair. Threats apply at the destination. | Wraith sweeps diagonals. A weakness hit restores a move. |
+| Tempest | Live bolts hurt anywhere along the trace, including on an escape dash. They switch every turn. | The Eclipse crosses rows and columns and takes triple damage from its weakness. |
+
+The guardian's weak color changes each turn. Match it for double chain damage in the first three regions. A dash costs at most one heart. Switching elements on consecutive attacks triggers a reaction. Red and blue grant a ward, blue and violet restore a move, and red and violet deal two extra damage and award 300 points. Four kills charge a skill.
 
 | Hero | Skill |
 | --- | --- |
@@ -58,7 +69,11 @@ Change colors between consecutive attacks to trigger a reaction. Red and blue gr
 | Banjo | Recover two hearts |
 | Smash fighters | Double damage and chain score for a dash |
 
-Between floors, rest for three hearts, take free equipment or spend six gold for the other offer and a heart. Prism allows one color change per dash, Ward protects chains of three kills, Boots add two moves per floor, Fang heals on four kills, Orb doubles charge and Crown doubles chain points. Equipment lasts until the run ends.
+At camp, rest for three hearts, take free gear, or pay six gold for the other offer and one heart. Tap the risk toggle before choosing a card to require the next room's star and play with two fewer moves. A risk clear pays 1,200 extra points, six gold and a ward. The setting carries forward until changed. Daily always uses risk.
+
+Gear lasts one run. Prism allows one color change per dash, Ward protects chains of three kills, Boots add two moves per room, Fang heals on four kills, Orb doubles charge and Crown doubles chain points. Magnet picks up adjacent gold on landing, Volt adds three damage to reactions, Cloak grants a ward each floor and Lens restores one move per key.
+
+The map saves the 36 marks and event records. At 6, 12 and 24 marks, new Descent runs start with a ward, a charged skill and six gold respectively. Hunt and Daily start without these bonuses. On desktop use the mouse to trace, Space to cast, 5 for the map, 1–3 to choose an event or camp card and 4 to toggle risk at camp.
 
 ## Echo Heist
 
@@ -94,7 +109,7 @@ From `native/`, launch a mode with `JUMPMAN_EXPERIMENT=echoheist cargo run --rel
 
 The game reads the player’s imports at runtime. Super Mario 64 supplies skyboxes, props and the base cast. Mario Kart 64 adds item graphics, floor tiles and Frappe Snowland scenery. Banjo-Kazooie and Ocarina of Time add enemies and playable characters. Imported Smash fighters use the roster and animation clips from the character picker. Check each game with the available imports, then use `JUMPMAN_MISSING_GAMES=oot,mk64,bk,ssb64` with the base character to exercise fallbacks. Never package imported data with the app.
 
-Run `cargo test --release --lib -- pocket:: experiments::foes:: mode_icons:: shell::retro:: shell::screens::tests:: shell::tests:: fresh_start_tests::` for race finishes, generated dungeon routes, vault gold targets, full wave clears, touch controls, pause and menu checks.
+Run `cargo test --release --lib -- pocket:: experiments::foes:: mode_icons:: shell::retro:: shell::screens::tests:: shell::tests:: fresh_start_tests::` for race finishes, seeded dungeon routes, vault gold targets, full wave clears, touch controls, pause and menu checks.
 
 ## Saved for later
 

@@ -404,7 +404,7 @@ impl ExperimentId {
             ExperimentId::Starbreaker => "Drag to aim, release to serve, then steer the paddle. Climb twelve waves, face four bosses or race the clock.",
             ExperimentId::EchoHeist => "Record your route and work with your echoes. Raid eighteen vaults or steal three shards in the daily heist.",
             ExperimentId::Avalanche => "Race five peaks, beat the clock or win a cup. Hold both sides to tuck, release to jump and steer in the air to spin.",
-            ExperimentId::DungeonChain => "Trace a route through matching foes. Grab keys, trigger blasts and reach the exit before the dungeon closes.",
+            ExperimentId::DungeonChain => "Trace through matching foes and lift to dash. Raid twelve rooms, hunt four guardians or chase the daily stars.",
             ExperimentId::Halls => "A metroidvania in Mario's moves: find wall kicks, ground pound and the power caps, open the gates, free the Heart.",
         }
     }

@@ -404,6 +404,34 @@ mod phone_tests {
         assert!(app.world().resource::<Session>().fx.score >= 250);
     }
     #[test]
+    fn dungeon_chain_reaches_camp_then_selects_a_risk_room_by_touch() {
+        let (mut app, w) = phone(ExperimentId::DungeonChain);
+        for trace in [&[16, 17, 18, 11, 4, 5, 6, 7][..], &[7, 15, 23, 31, 39]] {
+            let before = app.world().resource::<Session>().fx.score;
+            for (i, &tile) in trace.iter().enumerate() {
+                let x = (152 + 48 * (tile % 8)) as f32;
+                let y = (63 + 48 * (tile / 8)) as f32;
+                touch(&mut app, w, 9, if i == 0 { Started } else { Moved }, x, y);
+                if i == trace.len() - 1 {
+                    assert_eq!(app.world().resource::<Session>().fx.score, before);
+                    touch(&mut app, w, 9, Ended, x, y);
+                }
+            }
+            for _ in 0..24 {
+                app.update();
+            }
+            assert!(app.world().resource::<Session>().fx.score > before);
+        }
+        // The camp clears the board until a card is selected.
+        assert!(app.world().resource::<Session>().scene.hero.is_none());
+        for (x, y) in [(324., 257.), (320., 161.)] {
+            touch(&mut app, w, 10, Started, x, y);
+            touch(&mut app, w, 10, Ended, x, y);
+        }
+        let s = app.world().resource::<Session>();
+        assert!(s.scene.hero.is_some() && s.fx.end.is_none());
+    }
+    #[test]
     fn serve_and_pause_freeze_the_board() {
         let (mut app, w) = phone(ExperimentId::Starbreaker);
         touch(&mut app, w, 1, Started, 200., 186.);

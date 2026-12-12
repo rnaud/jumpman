@@ -116,7 +116,7 @@ impl Scene {
             Avalanche => &["ccm", "bitfs", "water", "bbh", "clouds"],
             EchoHeist => &["bbh", "wdw", "bits", "clouds", "bitfs", "bidw"],
             Starbreaker => &["bits", "clouds", "bitfs", "wdw"],
-            _ => &["bitfs", "bbh", "bidw"],
+            _ => &["bitfs", "ccm", "bbh", "bidw"],
         };
         for &sky in skies {
             add(sky, format!("extracted/textures/skyboxes/{sky}.png"));
@@ -145,7 +145,7 @@ impl Scene {
             add("stone", "extracted/actors/thwomp/thwomp_surface.rgba16.png".into());
             add("crate", "extracted/actors/breakable_box/cork_box_surface.rgba16.png".into());
             add("tile", "../public/mk64/gLRTextureCheckerboardBlueGray.png".into());
-            if id == EchoHeist {
+            if matches!(id, EchoHeist | DungeonChain) {
                 for (i, key) in ["flame0", "flame1", "flame2", "flame3"].into_iter().enumerate() {
                     add(key, format!("extracted/actors/flame/flame_{}.ia16.png", i * 2));
                 }
