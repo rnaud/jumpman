@@ -7,6 +7,9 @@
 //! other). Pickups, shots and rings are pooled entities that are only ever moved and hidden;
 //! far-away pickups are culled by the experiment.
 mod loot;
+mod feedback;
+mod sightline;
+pub use feedback::Impact;
 
 use crate::button_marker::{Button, BorderRadius};
 use super::lss_core::*;
@@ -139,6 +142,14 @@ pub struct LssBridge {
     pub names: Vec<String>,
     pub pickups: Vec<RItem>,
     pub viewer: Vec3,
+    pub stage: usize,
+    pub landmark: Option<Vec3>,
+    pub trail: Option<[Vec3;3]>,
+    pub vent: Option<f32>,
+    pub closing: bool,
+    pub victory: Option<f32>,
+    pub knockout: Option<(f32, String)>,
+    pub impacts: Vec<Impact>,
     pub preview: Preview,
     pub shots: Vec<RItem>,
     pub rings: Vec<RItem>,
@@ -180,6 +191,13 @@ impl LssBridge {
         self.names = names;
         self.feed.clear();
         self.preview = Preview::default();
+        self.impacts.clear();
+        self.victory = None;
+        self.knockout = None;
+        self.closing = false;
+        self.landmark = None;
+        self.trail = None;
+        self.vent = None;
         self.tags.clear();
         self.card = None;
         self.card_gen = self.card_gen.wrapping_add(1);
@@ -211,8 +229,10 @@ impl Plugin for LssViewPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<LssBridge>().init_resource::<Pools>().init_resource::<UiState>().add_systems(
             Update,
-            (sync_render, manage_ui, read_input, arena_controls, touch_actions, update_hud, loot_hud, update_map, update_spec, update_tags, card_input, overlay_display).chain().after(super::run_frame).run_if(|b: Res<LssBridge>| b.active),
+            (sync_render, manage_ui, read_input, arena_controls, touch_actions, update_hud, loot_hud, update_map, update_spec, update_tags, card_input, feedback::impacts, feedback::celebration, overlay_display).chain().after(super::run_frame).run_if(|b: Res<LssBridge>| b.active),
         );
+        app.add_systems(Update, feedback::lighting.after(super::run_frame));
+        app.add_systems(PostUpdate, sightline::clear_view.after(bevy::transform::TransformSystems::Propagate));
         app.add_systems(Update, cleanup.after(super::run_frame).run_if(|b: Res<LssBridge>| !b.active));
         app.add_systems(Update, super::lss_unlocks::dress_player.after(super::run_frame));
     }
@@ -303,6 +323,9 @@ struct Pools {
     ring: Vec<Option<(Entity, Handle<StandardMaterial>)>>,
     wall: Option<[Entity; 3]>,
     markers: [Option<[Entity; 2]>; 3],
+    beacon: Option<(usize,Entity)>,
+    trail: [Option<Entity>;3],
+    vent: Option<[Entity;2]>,
 }
 
 fn unlit(materials: &mut Assets<StandardMaterial>, c: Color) -> Handle<StandardMaterial> {
@@ -445,6 +468,43 @@ fn sync_render(
     }
     // Pickups.
     let ring_rot = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+    if let Some((map,e)) = pools.beacon {
+        if map != bridge.stage {
+            commands.entity(e).despawn();
+            pools.beacon = None;
+        }
+    }
+    let base = bridge.landmark.unwrap_or_default();
+    let (_,beacon) = *pools.beacon.get_or_insert_with(|| {
+        let mesh = meshes.add(loot::beacon(bridge.stage).mesh());
+        (bridge.stage,hidden(&mut commands,&mesh,&shared.item_mat))
+    });
+    let center = base + Vec3::Y * (730. + 20. * (t * 1.7).sin()) * SCALE;
+    let dir = eye - center;
+    let spin = match bridge.stage {
+        0 => Quat::from_rotation_z(t * 0.65),
+        1 => Quat::from_rotation_y(t * 0.55),
+        _ => Quat::from_rotation_z(-t * 0.4),
+    };
+    let show = bridge.landmark.is_some() && dir.length() > 550. * SCALE && (!bridge.hud.dropping || bridge.viewer.distance(center)>780.*SCALE);
+    place(&mut q, beacon, show, center, Quat::from_rotation_y(dir.x.atan2(dir.z))*spin, Vec3::ONE);
+    let [outline, charge] = *pools.vent.get_or_insert_with(|| {
+        let mat = translucent(&mut materials,hex(0xff3729).with_alpha(0.86));
+        [ring_at(&mut commands,&shared.ring,&mat,9.),ring_at(&mut commands,&shared.halo,&shared.ring_mat[0],13.)]
+    });
+    let warn = bridge.vent.is_some() && !bridge.intro;
+    let progress = 1. - bridge.vent.unwrap_or_default() / (VENT_WARNING as f32 * DT);
+    place(&mut q,outline,warn,base+Vec3::Y*9.*SCALE,ring_rot,Vec3::splat(VENT_RADIUS*SCALE));
+    place(&mut q,charge,warn,base+Vec3::Y*13.*SCALE,ring_rot,Vec3::splat(VENT_RADIUS*SCALE*(0.12+progress)));
+    for (i,e) in pools.trail.iter_mut().enumerate() {
+        let id = *e.get_or_insert_with(|| hidden(&mut commands,&shared.item_mesh[3],&shared.item_mat));
+        let at = bridge.trail.map(|path| path[i]).unwrap_or_default();
+        let show = bridge.trail.is_some() && at.distance(bridge.viewer)<1150.*SCALE && !bridge.hud.dropping;
+        let phase = t*3.6-i as f32*1.5;
+        let facing = (eye.x-at.x).atan2(eye.z-at.z);
+        place(&mut q,id,show,at+Vec3::Y*(57.+12.*phase.sin())*SCALE,Quat::from_rotation_y(facing),
+            Vec3::splat(0.39 + 0.09 * phase.sin() + if i==2 {0.18} else {0.}));
+    }
     for (i, point) in bridge.markers.iter().enumerate() {
         let point = point.filter(|_| !bridge.duel);
         if point.is_none() && pools.markers[i].is_none() { continue; }
@@ -736,6 +796,7 @@ fn dot(size: f32, color: Color) -> (Node, BackgroundColor, BorderRadius) {
 }
 
 fn spawn_hud(commands: &mut Commands, a: &UiAssets, area: &SafeArea) -> Entity {
+    feedback::spawn(commands, a.hud());
     let a = a.hud(); // in-game heads-up element: keeps the pre-v3 look
     let left = MARGIN_X.max(area.left);
     let right = MARGIN_X.max(area.right);
@@ -937,6 +998,7 @@ fn set_display(n: &mut Node, show: bool) {
 
 fn zone_line(h: &Hud) -> (String, Color) {
     let t = clock(h.zone_secs);
+    if h.phase as usize == PHASES.len() && h.stage < 3 { return (format!("FINAL CIRCLE   {t}"), GOLD_HI); }
     match h.stage {
         0 if !h.dropping => (format!("Blight begins in {t}"), CREAM),
         0 => (format!("DROP IN! Glide to your landing spot  {}", t), CREAM),
@@ -1076,7 +1138,7 @@ fn update_hud(
         let key = ["[1]", "[2]", "[3]"][l.0];
         set_text(&mut t, format!("{key}  {}", labels[l.0]));
     }
-    let want_touch = bridge.active && touch_ui && !dead && !bridge.intro && bridge.card.is_none();
+    let want_touch = bridge.active && bridge.victory.is_none() && touch_ui && !dead && !bridge.intro && bridge.card.is_none();
     if mode.active != want_touch {
         mode.active = want_touch;
     }
@@ -1381,7 +1443,7 @@ fn arena_controls(
     state: Res<AppState>, windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     area: Res<SafeArea>,
 ) {
-    let playing = *state == AppState::Playing && !bridge.intro && bridge.card.is_none() && bridge.spectate.is_none() && bridge.hud.hp > 0.0;
+    let playing = *state == AppState::Playing && bridge.victory.is_none() && !bridge.intro && bridge.card.is_none() && bridge.spectate.is_none() && bridge.hud.hp > 0.0;
     for mut t in &mut line {
         set_text(&mut t, if playing { [bridge.banner.as_str(), bridge.action.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n") } else { String::new() });
     }
@@ -1483,9 +1545,9 @@ fn card_input(mut bridge: ResMut<LssBridge>, buttons: Query<(&Interaction, &Card
 }
 
 /// Menus (pause, settings) draw over the game; hide ours meanwhile so it cannot take their taps.
-fn overlay_display(state: Res<AppState>, mut roots: Query<&mut Node, With<Overlay>>) {
-    let d = if *state == AppState::Playing { Display::Flex } else { Display::None };
-    for mut n in &mut roots {
+fn overlay_display(state: Res<AppState>, bridge: Res<LssBridge>, mut roots: Query<(&mut Node, Has<HudRoot>), With<Overlay>>) {
+    for (mut n, hud) in &mut roots {
+        let d = if *state == AppState::Playing && !(hud && (bridge.victory.is_some() || bridge.card.is_some())) { Display::Flex } else { Display::None };
         if n.display != d {
             n.display = d;
         }

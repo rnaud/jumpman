@@ -41,7 +41,9 @@ impl Model {
         }
     }
     fn oval(&mut self, c: u32, p: Vec3, r: Vec3, angle: f32) {
-        self.part(c, p, Quat::from_rotation_z(angle), |t| t.ellipsoid(Vec3::ZERO, r, Quat::IDENTITY, 12, 7));
+        self.part(c, p, Quat::from_rotation_z(angle), |t| {
+            t.ellipsoid(Vec3::ZERO, r, Quat::IDENTITY, 12, 7)
+        });
     }
     fn lens(&mut self, c: u32, p: Vec3, outline: &[Vec2], depth: f32) {
         self.part(c, p, Quat::IDENTITY, |t| t.lens(outline, Vec2::ZERO, depth, 0.75));
@@ -51,7 +53,11 @@ impl Model {
     }
     fn box_rotated(&mut self, c: u32, p: Vec3, size: Vec3, rot: Quat) {
         self.part(c, p, rot, |t| {
-            for (u, v, w) in [(Vec3::X, Vec3::Y, Vec3::Z), (Vec3::Y, Vec3::Z, Vec3::X), (Vec3::Z, Vec3::X, Vec3::Y)] {
+            for (u, v, w) in [
+                (Vec3::X, Vec3::Y, Vec3::Z),
+                (Vec3::Y, Vec3::Z, Vec3::X),
+                (Vec3::Z, Vec3::X, Vec3::Y),
+            ] {
                 for s in [-1., 1.] {
                     let (a, b, k) = (u * size * 0.5 * s, v * size * 0.5, w * size * 0.5 * s);
                     t.tri(k - a - b, k + a - b, k + a + b);
@@ -425,4 +431,62 @@ mod tests {
             assert!(model.colors.iter().flatten().all(|x| x.is_finite()));
         }
     }
+}
+
+// Suspended beacons leave the landing and escape lanes passable. Local +Z
+// faces the viewer, just like the pickups. Dimensions are in course units.
+pub(super) fn beacon(map: usize) -> Model {
+    let mut m = Model::default();
+    match map {
+        0 => {
+            for i in 0..4 {
+                let a = i as f32 * PI * 0.5;
+                let rot = Quat::from_rotation_z(a);
+                let blade = |x, y, z| rot * vec3(x, y, z);
+                m.block(0x6b2b19, blade(0., 143., 0.), vec3(29., 292., 24.), a);
+                m.block(0xe44919, blade(-35., 181., 4.), vec3(73., 194., 18.), a);
+                for h in [109., 177., 245.] {
+                    m.block(if h == 177. { GOLD } else { IVORY }, blade(-36., h, 16.), vec3(72., 30., 9.), a);
+                }
+                m.oval(GOLD, blade(0., 288., 2.), Vec3::splat(20.), 0.);
+            }
+            m.oval(0x642134, Vec3::ZERO, vec3(112., 112., 50.), 0.);
+            m.oval(GOLD, Vec3::Z * 24., vec3(96., 96., 42.), 0.);
+            m.star(RED, Vec3::Z * 71., 78., 8, 8.);
+            m.oval(LIGHT, Vec3::Z * 90., vec3(30., 30., 12.), 0.);
+        }
+        1 => {
+            m.lathe(0x612391, &[(-112., 155.), (-65., 181.), (42., 193.), (94., 148.), (127., 0.)]);
+            for h in [-114., -70.] {
+                m.lathe(GOLD, &[(h, 163.), (h + 12., 181.), (h + 24., 176.)]);
+            }
+            for i in 0..8 {
+                let a = i as f32 * TAU / 8.;
+                let axis = Vec3::new(a.sin(), 0., a.cos());
+                let tip = if i % 2 == 0 { 178. } else { 130. };
+                let rot = Quat::from_rotation_y(a);
+                m.box_rotated(GOLD, axis * 183. + Vec3::Y * (tip / 2. - 20.), vec3(46., tip + 60., 28.), rot);
+                m.oval(LIGHT, axis * 184. + Vec3::Y * tip, Vec3::splat(30.), 0.);
+                m.oval(0x51e8ff, axis * 202. + Vec3::Y * 15., Vec3::splat(23.), 0.);
+            }
+            m.star(IVORY, Vec3::Z * 237., 81., 4, 16.);
+            m.star(BLUE, Vec3::Z * 251., 53., 4, 12.);
+        }
+        _ => {
+            for i in 0..6 {
+                let a = i as f32 * TAU / 6.;
+                let rot = Quat::from_rotation_z(a);
+                m.block(0x3683e8, rot * vec3(0., 140., 0.), vec3(43., 272., 34.), a);
+                m.block(0xb6fbff, rot * vec3(0., 140., 20.), vec3(22., 265., 12.), a);
+                for s in [-1., 1.] {
+                    m.block(0x77eaff, rot * vec3(s * 37., 190., 3.), vec3(26., 115., 24.), a - s * 0.72);
+                }
+                m.star(IVORY, rot * vec3(0., 275., 0.), 31., 4, 18.);
+            }
+            m.star(0x34ddff, Vec3::Z * 15., 152., 6, 48.);
+            m.star(WHITE, Vec3::Z * 58., 95., 6, 24.);
+            m.star(BLUE, Vec3::Z * 78., 66., 6, 18.);
+        }
+    }
+    m
 }

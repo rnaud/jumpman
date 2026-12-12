@@ -767,7 +767,9 @@ pub enum Cause {
 
 #[derive(Clone, Copy, Debug)]
 pub enum Event {
-    Hit { target: usize, by: Option<usize>, dmg: f32 },
+    Hit { target: usize, by: Option<usize>, dmg: f32, absorbed: f32 },
+    Cache { pos: [f32; 3], kind: Kind, stored: bool },
+    Eruption { pos: [f32; 3] },
     Elim { victim: usize, killer: Option<usize>, cause: Cause, place: u32 },
     Pickup { who: usize, kind: Kind },
     ChestOpen { pos: [f32; 3] },
@@ -1070,10 +1072,10 @@ impl Lss {
             return 0.0;
         }
         let mut dmg = raw * if by_bot && !f.is_player { 1.0 } else if by_bot { diff.damage() } else { 1.0 };
-        if f.shield > 0.0 {
-            let soak = f.shield.min(dmg);
-            f.shield -= soak;
-            dmg -= soak;
+        let absorbed = f.shield.min(dmg);
+        if absorbed > 0.0 {
+            f.shield -= absorbed;
+            dmg -= absorbed;
             if f.shield <= 0.0 {
                 f.shield_t = 0;
             }
@@ -1097,7 +1099,7 @@ impl Lss {
         if let Some(b) = by {
             self.fighters[b].dealt += dmg;
         }
-        self.events.push(Event::Hit { target, by, dmg });
+        self.events.push(Event::Hit { target, by, dmg, absorbed });
         dmg
     }
 
@@ -2592,6 +2594,85 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn crowded_ledge_loses_to_a_camp_with_room_to_land() {
+        let (mut l, mut t) = new_match(9, 8);
+        let lip = [1990., 0., 0.];
+        let safe = [-1000., 0., 0.];
+        t.hazard = Some((2000., 2600.));
+        l.camps = vec![lip, safe, [3500., 0., 0.]];
+        for f in &mut l.fighters { f.brain.landing = lip; }
+        l.configure(2, &t);
+        let [hot, quiet] = l.rules.landings.unwrap();
+        assert_ne!(hot, lip);
+        assert_ne!(quiet, lip);
+        assert!(l.rules.trail.is_some());
+    }
+
+    #[test]
+    fn landmark_pulses_warn_respect_height_and_stop_for_the_duel() {
+        for map in 0..3 {
+            let (mut l, t) = new_match(13, 4);
+            l.configure(map, &t);
+            l.fast_forward(10., &t);
+            let (at, left) = l.vent().unwrap();
+            assert_eq!(left, VENT_WARNING);
+            for f in &mut l.fighters {
+                f.pos = at;
+                f.boost_t = 60;
+            }
+            l.fighters[1].grounded = false;
+            l.fighters[2].pos[1] += 360.;
+            l.fighters[3].pos[0] += VENT_RADIUS + 10.;
+            l.arena_tick(&t);
+            assert_eq!(l.player().hp, MAX_HP);
+            l.tick += VENT_WARNING;
+            l.arena_tick(&t);
+            assert_eq!(l.player().hp, MAX_HP - [9.,18.,6.][map]);
+            assert_eq!(l.player().boost_t == 0, map == 2);
+            assert_eq!(l.fighters[1].hp == MAX_HP, map == 0);
+            assert_eq!(l.fighters[2].hp, MAX_HP);
+            assert_eq!(l.fighters[3].hp, MAX_HP);
+            l.cull_to(2);
+            assert!(l.vent().is_none());
+        }
+    }
+
+    #[test]
+    fn secret_needs_ground_contact_awards_one_epic_and_cannot_repeat() {
+        for map in 0..3 {
+            let (mut l,t) = new_match(17,4);
+            l.configure(map, &t);
+            l.fast_forward(16., &t);
+            let tip = l.rules.trail.unwrap()[2];
+            l.fighters[0].pos = tip;
+            l.fighters[0].grounded = false;
+            l.arena_tick(&t);
+            assert!(l.rules.trail.is_some());
+            l.fighters[0].grounded = true;
+            l.arena_tick(&t);
+            l.arena_tick(&t);
+            assert!(l.rules.trail.is_none());
+            assert_eq!(l.events.iter().filter(|e| matches!(e,Event::Cache { stored:true, .. })).count(),1);
+            let kind = [Kind::Quake, Kind::StarBurst, Kind::OneUp][map];
+            assert!(l.player().slots.iter().flatten().chain(l.player().cons.iter()).any(|it| it.kind == kind && it.rarity == Rarity::Epic));
+        }
+    }
+
+    #[test]
+    fn hit_events_report_actual_health_loss_and_absorption() {
+        let (mut l,t) = new_match(40, 2);
+        l.fast_forward(18., &t);
+        l.fighters[1].shield = 25.;
+        for (damage, soaked) in [(0.,20.), (15.,5.)] {
+            l.fighters[1].iframes=0;
+            l.hit(1,Some(0),20.,[1.,0.],4.,4.,[0.;3]);
+            l.hit(1,Some(0),20.,[1.,0.],4.,4.,[0.;3]);
+            assert!(matches!(l.events.pop(),Some(Event::Hit { dmg, absorbed, .. }) if dmg==damage && absorbed==soaked));
+            assert!(l.events.is_empty());
+        }
+    }
+
+    #[test]
     fn hazards_warn_then_hit_then_award_one_prize_and_stop_at_duel() {
         for map in 0..3 {
             let (mut l, t) = new_match(77, 4);
@@ -3523,7 +3604,7 @@ pub(crate) mod tests {
                 }
                 for e in &l.events {
                     match *e {
-                        Event::Hit { target, by, dmg } if dmg > 0.0 && (target == 0 || by == Some(0)) && first.is_none() => first = Some(l.tick),
+                        Event::Hit { target, by, dmg, .. } if dmg > 0.0 && (target == 0 || by == Some(0)) && first.is_none() => first = Some(l.tick),
                         Event::AirdropCall { .. } => drops.push(l.tick),
                         _ => {}
                     }

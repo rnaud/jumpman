@@ -320,6 +320,17 @@ fn run_seed() -> u64 {
     std::env::var("JUMPMAN_LSS_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Score { Course, Closing, Duel, Victory }
+
+fn score_for(core: &Lss) -> Score {
+    if core.winner == Some(0) { Score::Victory }
+    else if core.over || !core.player().alive { Score::Course }
+    else if core.alive == 2 { Score::Duel }
+    else if core.alive <= 5 || core.zv.phase >= PHASES.len() { Score::Closing }
+    else { Score::Course }
+}
+
 pub struct LastStarStandingExperiment {
     core: Option<Lss>,
     terrain: Option<CourseTerrain>,
@@ -365,6 +376,7 @@ pub struct LastStarStandingExperiment {
     intro: bool,
     intro_t: f64,
     duel: bool,
+    score: Score,
     sidelined: Vec<u32>,
     chase: ChaseCam,
     /// Caps this match unlocked (names).
@@ -424,6 +436,7 @@ impl LastStarStandingExperiment {
             intro: false,
             intro_t: 0.0,
             duel: false,
+            score: Score::Course,
             sidelined: Vec::new(),
             chase: ChaseCam::default(),
             unlocked_now: vec![],
@@ -446,8 +459,8 @@ impl LastStarStandingExperiment {
             title: "CHOOSE YOUR DROP".into(),
             goal: format!("Outlast {} rivals. Stay in the safe zone. Escape the red {hazard} ring, then race back for gold!", self.hooks.bots),
             rows: vec![
-                HelpRow::new(&k("ENTER", "GOLD", "A"), 0xbd771a, "HOT DROP", "Epic flower and a crowd. Hold jump to land first."),
-                HelpRow::new(&k("C", "BLUE", "B"), 0x2f6fd0, "QUIET DROP", "More room to loot. Steer as you glide."),
+                HelpRow::new(&k("ENTER", "GOLD", "A"), 0xbd771a, "HOT DROP", &format!("Epic flower at {}. Watch the red ring!", LANDMARKS[self.core().rules.map])),
+                HelpRow::new(&k("C", "BLUE", "B"), 0x2f6fd0, "QUIET DROP", "Follow the little gold stars to a hidden cache."),
                 HelpRow::new(&k("1 2 3", "SLOTS", "D-PAD"), 0x2f8a4a, "FIRE", &k("Hold to fire. E swaps weapons.", "Tap a rival to aim. Hold a slot to fire.", "Hold to fire. Down swaps weapons.")),
                 HelpRow::new(&k("Q", "L", "LB"), 0x8435ad, "DODGE", "Dash through danger. Chain hits for extra knockback."),
             ],
@@ -470,12 +483,21 @@ impl LastStarStandingExperiment {
         host.toast(if quiet { "QUIET DROP" } else { "HOT DROP" }, 1.4);
     }
 
-    fn duel_music(&mut self, host: &mut Host, active: bool) {
-        use crate::audio::SfxCue;
-        if self.duel != active {
-            self.duel = active;
-            host.shell.cues.push(if active { SfxCue::StartMusic(crate::audio::course_music("bowser_3", 1)) } else { SfxCue::ResumeCourseMusic });
-        }
+    fn set_score(&mut self, host: &mut Host, score: Score) {
+        use crate::audio::{course_music, MusicEvent, SfxCue};
+        if self.score == score { return; }
+        self.score = score;
+        self.duel = score == Score::Duel;
+        let cue = match score {
+            Score::Course => SfxCue::ResumeCourseMusic,
+            Score::Closing => SfxCue::StartMusic(course_music("bowser_1", 1)),
+            Score::Duel => SfxCue::StartMusic(course_music("bowser_3", 1)),
+            Score::Victory => {
+                host.shell.cues.push(SfxCue::StopMusic);
+                SfxCue::Music(MusicEvent::Clear)
+            }
+        };
+        host.shell.cues.push(cue);
     }
 
     fn wear_cap(&self, host: &mut Host) {
@@ -488,7 +510,7 @@ impl LastStarStandingExperiment {
     }
 
     fn start_match(&mut self, host: &mut Host) {
-        self.duel_music(host, false);
+        self.set_score(host, Score::Course);
         self.hitstop = 0;
         self.shake.clear();
         self.runs += 1;
@@ -558,7 +580,13 @@ impl LastStarStandingExperiment {
         let mut pos = d3(f0pos);
         let grounded = f0mode == Mode::Ground;
         let mut yaw = if grounded { std::f64::consts::PI } else { f0yaw as f64 };
-        if self.hooks.loot {
+        if self.hooks.loot && std::env::var("JUMPMAN_LSS_LOOT").as_deref() == Ok("trail") {
+            if let (Some([_, start]), Some([_, _, tip])) = (core.rules.landings, core.rules.trail) {
+                core.fighters[0].pos = start;
+                pos = d3(start);
+                yaw = (tip[0] - start[0]).atan2(tip[2] - start[2]) as f64;
+            }
+        } else if self.hooks.loot {
             // Face the chest from solid ground. A fixed offset can land off a cliff.
             if let Some(&[cx, cy, cz]) = core.camps.first() {
                 for (dx, dz) in [(0., 300.), (-300., 0.), (300., 0.), (0., -300.)] {
@@ -765,6 +793,8 @@ impl LastStarStandingExperiment {
         let me_pos = host.sim.mario.pos;
         let name = |i: usize| -> String { core.fighters[i].name.clone() };
         let mut lines: Vec<(String, bool)> = vec![];
+        let mut impacts = Vec::new();
+        let mut ko = None;
         let mut toasts: Vec<(&'static str, f32)> = vec![];
         let mut fx: Vec<(&'static str, [f64; 3])> = vec![];
         // Particle bursts (position, colour, count, speed, size), capped per tick below.
@@ -795,7 +825,8 @@ impl LastStarStandingExperiment {
                     }
                     puffs.push((up(core.fighters[victim].pos, 60.0), if killer == Some(0) { 0xffd24a } else { 0xfff1b8 }, 14, 260.0, 20.0));
                     if killer == Some(0) {
-                        toasts.push(("KNOCKOUT!", 1.4));
+                        ko = Some(name(victim));
+                        impacts.push(Impact::knockout(to_bevy(up(core.fighters[victim].pos, 100.)), self.t as f32));
                     }
                 }
                 Event::Pickup { who, kind } if who == 0 => {
@@ -832,7 +863,24 @@ impl LastStarStandingExperiment {
                     fx.push(("bonk", f64_pos(pos)));
                     puffs.push((up(pos, 10.0), 0xd8c39a, 12, 380.0, 22.0));
                 }
-                Event::Hit { target, by, dmg } if dmg > 0.0 => {
+                Event::Cache { pos, kind, stored } => {
+                    fx.push(("star_sound", f64_pos(pos)));
+                    puffs.insert(0, (up(pos, 80.), 0xffe667, 22, 240., 18.));
+                    lines.push((format!("Secret cache! Epic {}{}", kind.name(), if stored { "" } else { " on ground" }), true));
+                }
+                Event::Eruption { pos } => {
+                    if dist2(core.player().pos, pos) < 2000. {
+                        fx.push((["explosion", "blast_wall", "splash"][core.rules.map], f64_pos(pos)));
+                        puffs.insert(0, (up(pos, 60.), [0xff7731,0xffe383,0x69faff][core.rules.map], 26, 455., 24.));
+                    }
+                }
+                Event::Hit { target, by, dmg, absorbed } => {
+                    if target == 0 || by == Some(0) {
+                        let at = up(core.fighters[target].pos, 100.);
+                        impacts.push(Impact::hit(to_bevy(at), self.t as f32, target == 0, dmg, absorbed));
+                        if dmg <= 0. { fx.push(("coin_bounce", at)); }
+                    }
+                    if dmg <= 0. { continue; }
                     if target == 0 {
                         fx.push(("bonk", me_pos));
                         puffs.push(([me_pos[0], me_pos[1] + 80.0, me_pos[2]], 0xff5a4a, 8, 240.0, 14.0));
@@ -852,9 +900,9 @@ impl LastStarStandingExperiment {
                     }
                 }
                 Event::Winner { who } => {
-                    lines.push((format!("{} is the last star standing!", name(who)), who == 0));
+                    if who != 0 { lines.push((format!("{} is the last star standing!", name(who)), false)); }
                     if who == 0 {
-                        toasts.push(("LAST STAR STANDING!", 3.0));
+                        puffs.insert(0, (up(core.player().pos, 220.), 0xffec63, 36, 420., 19.));
                     }
                 }
                 _ => {}
@@ -875,14 +923,8 @@ impl LastStarStandingExperiment {
         if my_kos > 0 {
             let n = if tick.saturating_sub(self.streak.1) < 6 * TPS { self.streak.0 + my_kos } else { my_kos };
             self.streak = (n, tick);
-            match n {
-                2 => toasts.push(("DOUBLE KNOCKOUT!", 1.6)),
-                3 => toasts.push(("TRIPLE KNOCKOUT!", 1.8)),
-                n if n >= 4 => toasts.push(("UNSTOPPABLE!", 2.0)),
-                _ => {}
-            }
         }
-        if me_alive {
+        if me_alive && !core.over {
             for (size, text) in [(10usize, "TOP 10 - KEEP GOING!"), (5, "FINAL FIVE!"), (2, "FINAL DUEL!")] {
                 if alive <= size && self.announced > size {
                     self.announced = size;
@@ -891,7 +933,7 @@ impl LastStarStandingExperiment {
                 }
             }
         }
-        for (t, s) in toasts {
+        for (t, s) in toasts.into_iter().filter(|_| !core.over) {
             host.toast(t, s);
         }
         self.hitstop = self.hitstop.max(stops);
@@ -904,6 +946,12 @@ impl LastStarStandingExperiment {
             host.particles.burst(pos, crate::fx::particles::BurstOptions { color: color, count: count, speed: speed, life: 0.45, gravity: -500.0, size: size, upward: 180.0, spread: 1.0, ..Default::default() });
         }
         let b = host.bridge_lss();
+        for impact in impacts { b.push_impact(impact); }
+        if let Some(name) = ko {
+            b.knockout = Some((self.t as f32, if self.streak.0 > 1 {
+                format!("{} KOs   IN A ROW", self.streak.0)
+            } else { format!("KO   {name}") }));
+        }
         for (text, mine) in lines {
             b.feed.push(FeedLine { text, age: 0.0, mine });
         }
@@ -959,12 +1007,14 @@ impl LastStarStandingExperiment {
         };
         if over && self.over_at.is_none() {
             self.over_at = Some(self.t);
+            // A fast finish can beat the two-second "FINAL DUEL!" announcement.
+            host.toast.timer = 0.0;
             self.record_result(player_place, player_place == 1);
         }
         let current = host.bridge_lss().card.as_ref().map(|c| c.kind);
         let mut show: Option<CardKind> = None;
         if over {
-            let delay = if player_place == 1 { 1.8 } else { 1.4 };
+            let delay = if player_place == 1 { 2.8 } else { 1.4 };
             if !self.final_card && self.over_at.is_some_and(|t| self.t - t > delay) && matches!(current, None | Some(CardKind::Out)) {
                 show = Some(if player_place == 1 { CardKind::Win } else { CardKind::End });
                 self.final_card = true;
@@ -1038,6 +1088,11 @@ impl LastStarStandingExperiment {
             let distance = 790.0 + (dist2(me, target) as f64 * 0.22).min(400.0);
             (heading + bias as f64 * 0.62, ChaseParams { distance, height: 445.0, look_ahead: 260.0, ..p }, turn.max(0.35))
         } else { (heading, p, turn) };
+        let p = if self.score == Score::Victory {
+            let u = ((self.t - self.over_at.unwrap_or(self.t)) / 1.45).clamp(0.,1.);
+            let k = u*u*(3.-2.*u);
+            ChaseParams { distance: 900. - 320.*k, height: 380. - 150.*k, look_ahead: 320.*(1.-k), ..p }
+        } else { p };
         let feet = host.render_pos();
         let world = host.course_world();
         let pose = self.chase.update(&world, DVec3::new(feet[0], feet[1], feet[2]), heading, dt, &p, turn);
@@ -1061,6 +1116,13 @@ impl LastStarStandingExperiment {
         let b = host.bridge_lss();
         b.time = t;
         b.viewer = bp(focus);
+        b.impacts.retain(|i| t-i.start < 0.82);
+        b.victory = self.over_at.filter(|_| core.winner == Some(0) && !self.final_card).map(|start| (self.t-start) as f32);
+        b.closing = matches!(self.score, Score::Closing | Score::Duel);
+        b.stage = core.rules.map;
+        b.landmark = core.rules.landings.map(|l| bp(l[0]));
+        b.trail = core.rules.trail.map(|route| route.map(bp));
+        b.vent = core.vent().map(|(_,ticks)| ticks as f32 * DT);
         for l in b.feed.iter_mut() {
             l.age += touch_dt;
         }
@@ -1148,6 +1210,11 @@ impl LastStarStandingExperiment {
                 } else {
                     b.markers[0] = Some(p);
                     b.banner = format!("GOLD RUSH   {:.0}m   {}s", d / 100.0, (r.impact + PRIZE - core.tick).div_ceil(TPS));
+                }
+            }
+            if let Some((center, ticks)) = core.vent() {
+                if dist2(me.pos,center) <= VENT_RADIUS + 400. && (me.pos[1]-center[1]).abs() < 360. {
+                    b.banner = format!("{}   {}s   {}", LANDMARKS[r.map], ticks.div_ceil(TPS), ["JUMP!", "DODGE!", "GET CLEAR!"][r.map]);
                 }
             }
             let cd = r.dodge_ready.saturating_sub(core.tick);
@@ -1322,7 +1389,7 @@ impl Experiment for LastStarStandingExperiment {
     }
 
     fn exit(&mut self, host: &mut Host) {
-        self.duel_music(host, false);
+        self.set_score(host, Score::Course);
         for obj in &mut host.sim.mario.objects.objects {
             if self.sidelined.contains(&obj.id) {
                 obj.active = true;
@@ -1342,7 +1409,7 @@ impl Experiment for LastStarStandingExperiment {
     }
 
     fn time_scale(&self) -> f64 {
-        if self.hitstop > 0 || self.intro { 0.0 } else { 1.0 }
+        if self.hitstop > 0 || self.intro || self.score == Score::Victory { 0.0 } else { 1.0 }
     }
 
     fn keydown(&mut self, host: &mut Host, key: KeyCode) -> bool {
@@ -1403,6 +1470,7 @@ impl Experiment for LastStarStandingExperiment {
         if self.core.is_none() {
             return;
         }
+        if self.score == Score::Victory { return; }
         // The how-to-play card holds the whole match, like a hit-stop.
         if self.intro {
             for b in self.bodies.iter_mut().flatten() {
@@ -1520,7 +1588,7 @@ impl Experiment for LastStarStandingExperiment {
         }
         let was_dead = self.dead_at.is_some();
         self.handle_events(host);
-        self.duel_music(host, self.core().alive == 2 && self.core().player().alive && !self.core().over);
+        self.set_score(host, score_for(self.core()));
         if !was_dead && !self.core().fighters[0].alive {
             self.finish_player(host);
         }
@@ -1590,7 +1658,7 @@ impl Experiment for LastStarStandingExperiment {
         // Blink while protected.
         let core = self.core.as_ref().unwrap();
         let me = &core.fighters[0];
-        let blink = me.alive && me.iframes > 0 && me.mode == Mode::Ground && (self.t * 18.0) as i64 % 2 == 0;
+        let blink = !core.over && me.alive && me.iframes > 0 && me.mode == Mode::Ground && (self.t * 18.0) as i64 % 2 == 0;
         if me.alive {
             host.set_player_visible(!blink);
         }
@@ -1654,6 +1722,20 @@ mod tests {
         m
     }
 
+    #[test]
+    fn score_follows_final_circle_duel_and_winner() {
+        let t = super::super::lss_core::tests::Flat { edge: 8000., hazard: None };
+        let a = Arena { cx: 0., cz: 0., r: 5000., top_y: 0., kill_y: -500. };
+        let mut core = Lss::new(Config::new(41, 7, a), &t);
+        assert_eq!(score_for(&core), Score::Course);
+        core.fast_forward(Zone::phase_start(PHASES.len()-1) + 1., &t);
+        assert_eq!(score_for(&core), Score::Closing);
+        core.cull_to(2);
+        assert_eq!(score_for(&core), Score::Duel);
+        core.eliminate(1, Cause::Fight);
+        assert_eq!(score_for(&core), Score::Victory);
+    }
+
     /// Pacing on the real island (Bob-omb Battlefield's collision through `CourseTerrain`, the default field, the
     /// player on the bot brain): eliminations start within the first minute and the match ends in about five.
     #[test]
@@ -1675,6 +1757,7 @@ mod tests {
                 let mut l = Lss::new(cfg, &t);
                 l.configure(index, &t);
                 let [hot, quiet] = l.rules.landings.expect("two drops");
+                assert!(l.rules.trail.is_some(), "no trail on {id} seed {seed}");
                 assert!(dist2(hot, quiet) > 1500.0);
                 l.autopilot = true;
                 let m = vec![None; l.fighters.len()];

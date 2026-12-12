@@ -14,6 +14,7 @@ pub const PRIZE: u32 = 14 * TPS;
 pub struct ArenaRules {
     pub map: usize,
     pub landings: Option<[[f32; 3]; 2]>,
+    pub trail: Option<[[f32; 3]; 3]>,
     pub site: Option<[f32; 3]>,
     pub impact: u32,
     pub prizes: u32,
@@ -28,24 +29,54 @@ pub struct ArenaRules {
 impl Lss {
     pub fn configure(&mut self, map: usize, terrain: &dyn Terrain) {
         self.rules.map = map.min(MAPS.len() - 1);
-        let clear = |p: &&[f32; 3]| {
+        let sky = self.arena.top_y + DROP_HEIGHT;
+        let clear = |p: [f32; 3], limit: f32| {
             terrain
-                .ground(p[0], self.arena.top_y + DROP_HEIGHT, p[2])
-                .is_some_and(|g| g.surf == Surf::Solid && (g.y - p[1]).abs() < 60.)
+                .ground(p[0], sky, p[2])
+                .is_some_and(|g| g.surf == Surf::Solid && (g.y - p[1]).abs() < limit)
         };
-        let crowd = |p: [f32; 3]| self.fighters.iter().skip(1).filter(|f| dist2(f.brain.landing, p) < 1200.).count();
-        let Some(&hot) = self.camps.iter().filter(clear).max_by_key(|&&p| crowd(p)) else {
-            return;
-        };
-        let quiet = self
+        // A solid point on an icy lip is not enough room to land a crowd.
+        // Check the approach from above and both sides of the combat area.
+        let mut camps: Vec<_> = self
             .camps
             .iter()
-            .filter(clear)
-            .filter(|&&p| dist2(p, hot) > 1500.)
-            .min_by_key(|&&p| crowd(p))
             .copied()
-            .unwrap_or(hot);
+            .filter(|&p| clear(p, 60.))
+            .map(|p| {
+                let mut room = 0;
+                for radius in [180., 420.] {
+                    for j in 0..12 {
+                        let a = j as f32 * TAU / 12.;
+                        let q = [p[0] + radius * a.sin(), p[1], p[2] + radius * a.cos()];
+                        if clear(q, radius * 0.5) {
+                            room += 1;
+                        }
+                    }
+                }
+                let crowd = self.fighters.iter().skip(1).filter(|f| dist2(f.brain.landing, p) < 1200.).count();
+                (p, room, crowd)
+            })
+            .collect();
+        let Some(&(hot, _, _)) = camps.iter().max_by_key(|(_, room, crowd)| (*room, *crowd)) else {
+            return;
+        };
+        camps.sort_by_key(|(_, room, crowd)| (std::cmp::Reverse(*room), *crowd));
+        let mut options = camps.iter().filter(|(p, _, _)| dist2(*p, hot) > 1500.);
+        let mut quiet = options.clone().next().map_or(hot, |c| c.0);
+        self.rules.trail = options.find_map(|&(p, _, _)| {
+            let path = find_trail(p, hot, terrain, &self.zv.cur)?;
+            quiet = p;
+            Some(path)
+        });
         self.rules.landings = Some([hot, quiet]);
+        for f in self.fighters.iter_mut().skip(1) {
+            let target = f.brain.landing;
+            if !clear(target, 95.) {
+                if let Some((p, _, _)) = camps.iter().min_by(|a, b| dist2(target, a.0).total_cmp(&dist2(target, b.0))) {
+                    f.brain.landing = *p;
+                }
+            }
+        }
         self.add_pickup(hot, Item::new(Kind::Flower, Rarity::Epic), PickKind::Item);
         for (n, f) in self.fighters.iter_mut().skip(1).take(3).enumerate() {
             let a = n as f32 * TAU / 3.;
@@ -62,7 +93,15 @@ impl Lss {
             let me = &mut self.fighters[0];
             me.pos = [p[0], self.arena.top_y + DROP_HEIGHT, p[2]];
             me.brain.landing = p;
-            me.yaw = heading_to(p, [self.arena.cx, 0., self.arena.cz]);
+            let center = [self.arena.cx, 0., self.arena.cz];
+            me.yaw = heading_to(
+                p,
+                if quiet {
+                    self.rules.trail.map_or(center, |path| path[2])
+                } else {
+                    center
+                },
+            );
         }
     }
 
@@ -132,10 +171,12 @@ impl Lss {
         if self.tick >= self.rules.combo_until {
             self.rules.combo = 0;
         }
+        self.reveal_cache();
         if self.alive <= 2 {
             self.rules.site = None;
             return;
         }
+        self.landmark_tick();
         if self.tick % (36 * TPS) == 20 * TPS {
             // Pick a real, walkable fight location with room to escape into the next circle.
             let center = [self.zv.next.x, 0., self.zv.next.z];
@@ -164,7 +205,15 @@ impl Lss {
                     continue;
                 }
                 let dir = self.knock_dir(p, f.pos);
-                let dmg = self.hit(i, None, [16., 24., 10.][self.rules.map], dir, [24., 12., 7.][self.rules.map], 18., p);
+                let dmg = self.hit(
+                    i,
+                    None,
+                    [16., 24., 10.][self.rules.map],
+                    dir,
+                    [24., 12., 7.][self.rules.map],
+                    18.,
+                    p,
+                );
                 if dmg > 0. && self.rules.map == 2 {
                     for cd in &mut self.fighters[i].cd {
                         *cd = (*cd).max(2 * TPS);
@@ -186,6 +235,90 @@ impl Lss {
             }
             self.rules.site = None;
             self.add_ring(RingKind::Star, p, 330.);
+        }
+    }
+}
+
+pub const LANDMARKS: [&str; 3] = ["Ember Mill", "Storm Crown", "Frost Spire"];
+pub const VENT_RADIUS: f32 = 490.;
+pub const VENT_WARNING: u32 = 3 * TPS;
+
+// A short, reversible detour from the quieter camp. Sample every step, including
+// walls at body height, and prefer long routes away from the contested landing.
+fn find_trail(start: [f32; 3], hot: [f32; 3], terrain: &dyn Terrain, circle: &Circle) -> Option<[[f32; 3]; 3]> {
+    let away = heading_to(hot, start);
+    for stride in [300., 220., 150.] {
+        for i in 0..24 {
+            let a = away + (if i % 2 == 0 { 1. } else { -1. }) * ((i + 1) / 2) as f32 * TAU / 24.;
+            let mut route = [[0.; 3]; 3];
+            let mut y = start[1];
+            for j in 1..=18 {
+                let d = stride * j as f32 / 6.;
+                let (x, z) = (start[0] + d * a.sin(), start[2] + d * a.cos());
+                let Some(g) = terrain.ground(x, y + 55., z) else { break };
+                let body = [x, g.y + 75., z];
+                if g.surf != Surf::Solid || (g.y - y).abs() > 32. || dist2(terrain.wall(body), body) > 1. || !circle.contains(body) {
+                    break;
+                }
+                y = g.y;
+                if j % 6 == 0 {
+                    route[j / 6 - 1] = [x, y, z];
+                }
+                if j == 18 {
+                    return Some(route);
+                }
+            }
+        }
+    }
+    None
+}
+
+impl Lss {
+    fn reveal_cache(&mut self) {
+        let Some([_, _, pos]) = self.rules.trail else { return };
+        let me = self.player();
+        if !me.alive || me.hp <= 0. || !me.grounded || me.mode != Mode::Ground || dist2(pos, me.pos) > 138. || (pos[1] - me.pos[1]).abs() > 85.
+        {
+            return;
+        }
+        let kind = [Kind::Quake, Kind::StarBurst, Kind::OneUp][self.rules.map];
+        let reward = Item::new(kind, Rarity::Epic);
+        let stored = self.give(0, reward);
+        if !stored && self.add_pickup(pos, reward, PickKind::Item).is_none() {
+            return;
+        }
+        self.rules.trail = None;
+        self.add_pickup(pos, Item::new(Kind::Heart, Rarity::Rare), PickKind::Chest { opened: true });
+        self.events.push(Event::Cache { pos, kind, stored });
+    }
+
+    // Stagger the hot camp's pulses between the roaming arena strikes.
+    pub fn vent(&self) -> Option<([f32; 3], u32)> {
+        let center = self.rules.landings?[0];
+        let left = (13 * TPS + 18 * TPS - self.tick % (18 * TPS)) % (18 * TPS);
+        (self.alive > 2 && self.zv.cur.contains(center) && left <= VENT_WARNING).then_some((center, left))
+    }
+
+    fn landmark_tick(&mut self) {
+        let Some((p, 0)) = self.vent() else { return };
+        let map = self.rules.map;
+        self.add_ring([RingKind::Blast, RingKind::Star, RingKind::Shock][map], p, VENT_RADIUS);
+        self.events.push(Event::Eruption { pos: p });
+        for i in 0..self.fighters.len() {
+            let f = &self.fighters[i];
+            if !f.alive
+                || f.mode != Mode::Ground
+                || (f.pos[1] - p[1]).abs() > 260.
+                || dist2(f.pos, p) > VENT_RADIUS
+                || (map == 0 && !f.grounded)
+            {
+                continue;
+            }
+            let dir = self.knock_dir(p, f.pos);
+            let damage = self.hit(i, None, [9., 18., 6.][map], dir, [9., 10., 28.][map], [38., 12., 6.][map], p);
+            if damage > 0. && map == 2 {
+                self.fighters[i].boost_t = 0;
+            }
         }
     }
 }

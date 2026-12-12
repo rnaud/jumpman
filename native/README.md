@@ -234,7 +234,12 @@ Choose **Last Star Standing** from the game menu, then select an arena and a cha
 | Castle Moat | Lightning | Leave the ring or dodge just before impact |
 | Snowfield | Frost | Avoid the strike to keep your item slots ready |
 
-**Hot Drop** starts above an epic Fire Flower with rivals nearby. **Quiet Drop** targets a less crowded camp.
+**Hot Drop** starts above an epic Fire Flower with rivals nearby. Look for the floating landmark.
+Its red ring warns you three seconds before each pulse. Jump over the Ember Mill's eruption,
+dodge the Storm Crown's lightning or escape the Frost Spire's gust before it wipes out your speed boost.
+**Quiet Drop** targets a less crowded camp. Follow the three tiny gold stars on foot to uncover a secret
+cache. You get an epic Quake Charge on Battlefield, Star Burst at Castle Moat or healing mushroom on
+Snowfield. If your inventory cannot take the reward, it stays on the ground.
 Press Enter or A for hot, C or B for quiet, or tap either card button. Steer while gliding and hold jump to dive faster.
 Loot chests, camps and airdrops. Stay inside the shrinking Blight circle. The minimap points toward the next safe area.
 
@@ -249,9 +254,11 @@ Gold brackets show the current target. Dodge grants a brief escape every two sec
 of one another build a combo and increase knockback. Hunters pursue at range, defenders retreat from crowds,
 and opportunists target wounded fighters.
 
-A red ring gives four seconds of warning. After impact, look for the gold beam. The first fighter back to
+Elsewhere, roaming strikes give four seconds of warning. After impact, look for the gold beam. The first fighter back to
 the center gains three seconds of star power and eight seconds of speed. An epic Star Burst also drops there.
 The final two fight without further arena strikes. The camera follows the duel and the minimap tracks the opponent.
+Floating numbers show damage to health. Blue numbers show how much a shield blocked.
+The lighting and music change at the final five or the final circle, whichever comes first.
 
 Earn the Ember cap with a three-hit combo, Comet by claiming a hazard prize, and Royal by winning twice in a row.
 The results card lets you cycle unlocked caps and set bot difficulty. Your choices, best finish, wins, streaks
@@ -260,7 +267,8 @@ and completed challenges persist in `lss.json` alongside the save files.
 For a native test run, use `cargo run --release -- bob --experiment laststar`. The optional
 `JUMPMAN_LSS_MAP` values 0, 1 and 2 follow the table above. Test hooks include `JUMPMAN_LSS_SEED`,
 `_BOTS`, `_DIFF`, `_START` (match seconds), `_PHASE`, `_ALIVE`, `_GOD`, `_KIT`, `_DIE`, `_SPECTATE`,
-`_FIGHT`, `_LOOT`, `_EDGE`, `_TOPDOWN` and `_LOG`. Seeded and assisted matches skip record writes.
+`_FIGHT`, `_LOOT`, `_EDGE`, `_TOPDOWN` and `_LOG`. Use `_LOOT=trail` with `_START=20` to face the quiet
+camp's gold trail. Seeded and assisted matches skip record writes.
 
 ## Relic Descent (experiment)
 An original action-RPG "looter dungeon crawler", native-only. Pick **Relic Descent** from the green experiment buttons
