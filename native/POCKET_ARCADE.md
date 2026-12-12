@@ -7,7 +7,7 @@ Choose a game, pick a character from your imported roster and tap Ready. All fou
 | Avalanche | avalanche | Pick a peak and board. Hold either side to steer. Hold both to tuck, then release to jump. |
 | Dungeon Chain | dungeonchain | Trace from the hero across adjacent tiles. Double back to undo, lift to dash. Tap the charged skill on the left. |
 | Echo Heist | echoheist | Swipe one step or tap to wait. Tap Record on a plate to leave an echo. |
-| Starbreaker | starbreaker | Tap to serve, drag horizontally anywhere to return the ball. Tap an upgrade between waves. |
+| Starbreaker | starbreaker | Drag to aim and release to serve. Slide to steer, swipe up to cast, tap to upgrade. |
 
 ## Avalanche
 
@@ -62,17 +62,31 @@ Between floors, rest for three hearts, take free equipment or spend six gold for
 
 ## Echo Heist
 
-Reach the star in each of nine vaults. Record a route on a lettered plate. Your echo repeats one step per turn and holds the plate at the end of its route. Up to three recordings move together. The number on a gate counts down to opening. Wait for a guard to pass or ride a moving platform by waiting on it.
+Swipe one square at a time. Tap to wait. Press Record on a lettered plate to return to the entrance. Up to three echoes follow your recorded steps in sync. A gate opens when its echo reaches the matching plate. A number on a gate counts down to opening. Reach the star while all plates are active.
 
-Undo rewinds your current route by one turn. Getting caught returns you to the entrance with your recordings intact. Reset or re-enter a vault to start it over. The map tracks cleared vaults and gold medals for the run. The Gallery opens two paths. Clear both wings to unlock the Crown Vault.
+Open Map to switch wings. The Keep starts in the Gallery and branches toward the Crown Vault. Avoid a guard’s next square and never swap places with it. Wait on a lift to ride it. The Rift opens independently and introduces nine rooms with new rules.
 
-Every step and wait counts toward par, including the routes you record. Collecting a time shard adds six turns to the gold target. On desktop use the arrows to move, Space to record, 1 to undo and 2 to reset.
+- Cross a green T pad on a route you record. Your echo powers the bridge marked = only on the turns it stands on T. The turn counter shows your upcoming move. Step onto the bridge when it says GO. Record a wait on T to keep it active for an extra turn.
+- Walk into an O to warp to its partner. Waiting on the exit leaves you there. A key opens the gold lock when you or your echo collect it.
+- Lasers alternate between STOP and GO. Enter on an even turn. Getting caught resets your current route and keeps your recordings.
+
+Undo rewinds one move. At the start it becomes Recall and lets you edit the most recent recording. Reset starts the room over. On desktop the arrows move, Space records, 1 undoes, 2 resets and 3 waits.
+
+Every step and wait counts toward par, including recorded routes. A shard adds six turns to the gold target. The map saves best moves, gold medals and shards across visits. Each vault contributes to the collection score once. Improve the score with faster routes, medals and shards.
+
+Daily 3 selects one vault from each group of six at midnight UTC. Collect the shard in every room and finish all three in as few moves as possible. Daily records are separate from campaign unlocks. Selecting a new vault from the map leaves the daily run.
 
 ## Starbreaker
 
-Aim with the paddle edges and break wooden barriers to open bank shots. Catch gold drops for five seconds of double damage. Avoid red attacks from the three-phase guardians on waves 3, 6 and 9. A streak lasts until a paddle return. On waves 2, 5 and 8, break the star on the third hit or later in a streak to unlock a 12-second bonus room. Clear it in one serve to earn a heart.
+Choose an event before the first serve. Tower has twelve waves. Rush takes you straight to the four guardians. In Blitz, score as much as possible in 90 seconds of active play. Each miss costs four seconds. Records are saved separately per event.
 
-Choose from eight upgrades across nine waves. Ember and Storm combine into Firestorm for stronger secondary hits. Fork and Ghost form Phantom Fork to split more frequently. Frost and Anchor form Ice Wall to convert red attacks into a damage boost. On desktop use the arrows to steer and 1–3 to choose an upgrade.
+Tap for a quick serve or hold and drag horizontally to aim along the dotted line. Release to launch. Slide to move the paddle, using its edges to steer returns. Catch gold drops for five seconds of double damage. Hit bombs to blast nearby targets and break wooden wings to open bank shots. Violet side rails warp the comet to the opposite side. Blue bumpers deflect it. The last three waves combine both.
+
+Guardians mark their attack paths before firing. Watch for a targeted shot in Stampede, crossing shots in Night Pack, a fan in Whiteout and shifting safe lanes in Last Light. Red hits can shrink the paddle. Break the star at a streak of three or more before the next paddle return on waves 2, 5, 8 or 11 to open a 12-second vault. Clear it in one free serve for a heart or ten extra seconds in Blitz.
+
+After eight direct hits, swipe up or tap the skill. Mario splits the comet, Bowser doubles damage, Link saves a miss, Young Link slows play, Banjo widens the paddle and Smash fighters damage armor and briefly double damage.
+
+Draft upgrades between waves. Ember and Storm combine into Firestorm for stronger secondary hits. Fork and Ghost form Phantom Fork to split more frequently. Frost and Anchor form Ice Wall to convert red attacks into a damage boost. On desktop use 1–3 for events or upgrades, the arrows to aim or steer and Space to serve or cast.
 
 ## Native checks
 

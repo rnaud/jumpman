@@ -114,7 +114,7 @@ impl Scene {
         use ExperimentId::*;
         let skies: &[&'static str] = match id {
             Avalanche => &["ccm", "bitfs", "water", "bbh", "clouds"],
-            EchoHeist => &["bbh", "wdw", "bits"],
+            EchoHeist => &["bbh", "wdw", "bits", "clouds", "bitfs", "bidw"],
             Starbreaker => &["bits", "clouds", "bitfs", "wdw"],
             _ => &["bitfs", "bbh", "bidw"],
         };

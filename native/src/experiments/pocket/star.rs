@@ -5,6 +5,48 @@ use super::{
 };
 use crate::experiments::foes::Species;
 
+use crate::characters::Character;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Event {
+    Tower,
+    Rush,
+    Blitz,
+}
+const EVENTS: [Event; 3] = [Event::Tower, Event::Rush, Event::Blitz];
+const MODES: [&str; 3] = ["TOWER", "RUSH", "BLITZ"];
+const SAVE: &str = "starbreaker_events_v1";
+fn tab(n: usize) -> R {
+    R::new(12, 64 + n as i32 * 60, 73, 51)
+}
+const CAST: R = R::new(553, 192, 74, 66);
+const CHARGE: u32 = 8;
+fn talent(c: Character) -> (&'static str, &'static str) {
+    match c {
+        Character::Mario => ("NOVA", "SPLIT INTO THREE"),
+        Character::Bowser => ("BLAZE", "DOUBLE DAMAGE"),
+        Character::Link => ("GUARD", "SAVE NEXT MISS"),
+        Character::YoungLink => ("FOCUS", "SLOW TIME"),
+        Character::Banjo => ("WINGS", "EXTRA WIDE PADDLE"),
+        Character::Smash(_) => ("SMASH", "BREAK ARMOR"),
+    }
+}
+// A dot leaves a channel. Foes, armor, stars and bombs occupy the same
+// 9-column grid. Bosses roam above two shorter rows of escorts.
+const WAVES: [(&str, &[&str]); 12] = [
+    ("FUSE HALL", &[".oao*oao.", "oo.b.b.oo", ".oo...oo."]),
+    ("CROSS FIRE", &["aooo*oooa", ".ab...ba.", "..ooooo..", "...a.a..."]),
+    ("STAMPEDE", &["oa.....ao", "..bo.ob.."]),
+    ("SKY GATES", &["...o*o...", "..ao.oa..", ".ab...ba.", "ao.....oa"]),
+    ("SLIPSTREAM", &["ao..*..oa", "boa...aob", "..oaoao..", "...b.b..."]),
+    ("NIGHT PACK", &[".oa.b.ao.", "o..a.a..o"]),
+    ("FOUNDRY", &["aao.*.oaa", ".ob...bo.", "..ao.oa..", "...obo..."]),
+    ("RICOCHET", &[".aob*boa.", "o..a.a..o", "ao.....oa", "..ao.oa.."]),
+    ("WHITEOUT", &["a..obo..a", ".oa...ao."]),
+    ("ECLIPSE", &["b..a*a..b", "oa.o.o.ao", ".oa.b.ao.", "..aa.aa.."]),
+    ("NIGHTFALL", &["aaoo*ooaa", ".b.a.a.b.", "ao..b..oa", ".oao.oao."]),
+    ("LAST LIGHT", &["aob.a.boa", "..ao.oa.."]),
+];
 const POWERS: [(&str, &str, Rgba); 8] = [
     ("EMBER", "BLAST NEIGHBORS", rgb(0xff9243)),
     ("FORK", "SPLIT THE SHOT", ICE),
@@ -32,6 +74,8 @@ struct Drop {
     x: f32,
     y: f32,
     bad: bool,
+    vy: f32,
+    vx: f32,
 }
 struct Block {
     home: f32,
@@ -44,6 +88,16 @@ struct Block {
     flash: f32,
 }
 pub(super) struct Breaker {
+    event: Event,
+    records: [u32; 3],
+    started: bool,
+    clock: f32,
+    aim: f32,
+    charge: u32,
+    focus: f32,
+    wings: f32,
+    last_hit: f32,
+    volley: u32,
     blocks: Vec<Block>,
     balls: Vec<Ball>,
     wave: usize,
@@ -56,10 +110,11 @@ pub(super) struct Breaker {
     rush: f32,
     hit_count: u32,
     phase: u8,
+    warning_phase: u8,
     tilt: f32,
     lives: i32,
     paddle: f32,
-    anchor: Option<(f32, f32)>,
+    anchor: Option<(f32, f32, f32)>,
     ready: bool,
     choosing: bool,
     combo: u32,
@@ -73,6 +128,20 @@ fn card(j: usize) -> R {
 impl Breaker {
     pub fn new() -> Self {
         let mut g = Self {
+            event: Event::Tower,
+            records: if cfg!(test) {
+                [0; 3]
+            } else {
+                super::store::get(SAVE).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
+            },
+            started: false,
+            clock: 90.,
+            aim: 0.36,
+            charge: 0,
+            focus: 0.,
+            wings: 0.,
+            last_hit: 0.,
+            volley: 0,
             blocks: vec![],
             balls: vec![],
             wave: 1,
@@ -85,6 +154,7 @@ impl Breaker {
             rush: 0.,
             hit_count: 0,
             phase: 1,
+            warning_phase: 1,
             tilt: 0.,
             lives: 4,
             paddle: 320.,
@@ -99,6 +169,63 @@ impl Breaker {
         g.build();
         g
     }
+    fn select(&mut self, event: Event) {
+        self.event = event;
+        self.wave = if event == Event::Rush { 3 } else { 1 };
+        self.build();
+    }
+    fn finish(&mut self, fx: &mut Fx, won: bool) {
+        let j = self.event as usize;
+        if fx.score > self.records[j] {
+            self.records[j] = fx.score;
+            if !cfg!(test) {
+                super::store::set(SAVE, serde_json::json!(self.records));
+            }
+        }
+        fx.summary = format!("{}   /   WAVE {}   /   EVENT BEST {}", MODES[j], self.wave, self.records[j]);
+        fx.end = Some(won);
+    }
+    fn world(&self) -> usize {
+        (self.wave - 1) / 3
+    }
+    fn warps(&self) -> bool {
+        !self.bonus && matches!(self.world(), 1 | 3)
+    }
+    fn bumpers(&self) -> bool {
+        !self.bonus && self.world() >= 2
+    }
+    fn cast(&mut self, fx: &mut Fx) {
+        if self.charge < CHARGE || self.ready {
+            return;
+        }
+        self.charge = 0;
+        match fx.hero {
+            Character::Mario => {
+                if let Some(b) = self.balls.first().copied() {
+                    for vx in [-0.62f32, 0.62] {
+                        if self.balls.len() < 10 {
+                            self.balls.push(Ball { vx, vy: -(1. - vx * vx).sqrt(), ..b });
+                        }
+                    }
+                }
+            }
+            Character::Bowser => self.rush = 8.,
+            Character::Link => self.shield += 1,
+            Character::YoungLink => self.focus = 6.,
+            Character::Banjo => self.wings = 9.,
+            Character::Smash(_) => {
+                for b in &mut self.blocks {
+                    if b.hp > 1 {
+                        b.hp = (b.hp - 2).max(1);
+                        b.flash = 0.18;
+                    }
+                }
+                self.rush = 3.;
+            }
+        }
+        fx.burst(self.paddle as i32, 245, ICE);
+        fx.cue = Some("star_sound");
+    }
     fn build(&mut self) {
         self.blocks.clear();
         self.elapsed = 0.;
@@ -109,36 +236,29 @@ impl Breaker {
         self.shield = self.powers[6];
         self.hit_count = 0;
         let boss = self.wave % 3 == 0;
-        let mut rng = crate::experiments::swarm_core::Rng::new(self.seed.wrapping_add(self.wave as u64));
+        self.tilt = 0.;
+        self.focus = 0.;
+        self.wings = 0.;
+        self.volley = 0;
         if boss {
             self.blocks.push(Block { x: 320., home: 320., y: 71., w: 108., h: 48., hp: self.max_hp(), kind: 3, flash: 0. });
         }
-        for row in 0..if boss { 2 } else { 3 + (self.wave >= 4) as usize } {
-            for col in 0usize..9 {
-                if match self.wave {
-                    1 => row == 2 && col % 2 == 0,
-                    2 => row == 1 && col % 2 != 0,
-                    3 | 6 | 9 => row == 1 && col > 1 && col < 7,
-                    4 => row == col % 4,
-                    7 => row == col.abs_diff(4) % 4,
-                    8 => row > 0 && rng.chance(0.21),
-                    _ => (row + col) % 4 == 0 && !(row == 0 && col == 4),
-                } {
-                    continue;
-                }
-                let kind = if row == 0 && col == 4 && !boss {
-                    2
-                } else if (row + col + self.wave) % 4 == 0 || boss || (self.wave > 3 && rng.chance(0.17)) {
-                    1
-                } else {
-                    0
+        for (row, pattern) in WAVES[self.wave - 1].1.iter().enumerate() {
+            for (col, c) in pattern.bytes().enumerate() {
+                let kind = match c {
+                    b'o' => 0,
+                    b'a' => 1,
+                    b'*' => 2,
+                    b'b' => 5,
+                    _ => continue,
                 };
+                let x = 320. + (col as f32 - 4.) * 48.;
                 self.blocks.push(Block {
-                    home: 320. + (col as f32 - 4.) * 48.,
-                    x: 320. + (col as f32 - 4.) * 48.,
-                    y: if boss { 114. } else { 64. } + row as f32 * 28.,
-                    w: 44.,
-                    h: 23.,
+                    home: x,
+                    x,
+                    y: (if boss { 115. } else { 63. }) + row as f32 * 29.,
+                    w: if kind == 5 { 27. } else { 42. },
+                    h: 24.,
                     hp: if kind == 1 { 2 } else { 1 },
                     kind,
                     flash: 0.,
@@ -146,9 +266,20 @@ impl Breaker {
             }
         }
         // Fracture the wings to create bank shots through the side passages.
-        for side in [-1., 1.] {
-            let x = 320. + side * if self.wave % 2 == 0 { 117. } else { 162. };
-            self.blocks.push(Block { x, home: x, y: 174., w: if boss { 44. } else { 62. }, h: 15., hp: 2, kind: 4, flash: 0. });
+        if !self.bumpers() {
+            for side in [-1., 1.] {
+                let x = 320. + side * if self.wave % 2 == 0 { 117. } else { 162. };
+                self.blocks.push(Block {
+                    x,
+                    home: x,
+                    y: 182.,
+                    w: if boss { 44. } else { 62. },
+                    h: 15.,
+                    hp: 2,
+                    kind: 4,
+                    flash: 0.,
+                });
+            }
         }
         self.serve()
     }
@@ -156,11 +287,14 @@ impl Breaker {
         match self.wave {
             3 => 7,
             6 => 12,
-            _ => 17,
+            9 => 15,
+            _ => 19,
         }
     }
     fn serve(&mut self) {
         self.ready = true;
+        self.aim = 0.36;
+        self.last_hit = self.elapsed;
         self.balls.clear();
         self.drops.clear();
         self.target = 0.;
@@ -170,14 +304,15 @@ impl Breaker {
         self.anchor = None;
     }
     fn launch(&mut self) {
+        self.started = true;
         self.ready = false;
         for j in 0..=self.powers[1].min(3) {
-            let dx = [0.36, -0.52, 0.72, -0.18][j as usize];
+            let dx = [self.aim, -0.52, 0.72, -0.18][j as usize];
             self.balls.push(Ball { x: self.paddle, y: PAD - 6., vx: dx, vy: -(1f32 - dx * dx).sqrt() });
         }
     }
     fn width(&self) -> f32 {
-        42. + self.powers[3] as f32 * 8. - if self.tilt > 0. { 15. } else { 0. }
+        42. + self.powers[3] as f32 * 8. + if self.wings > 0. { 30. } else { 0. } - if self.tilt > 0. { 15. } else { 0. }
     }
     fn choices(&self) -> [usize; 3] {
         let mut rng = crate::experiments::swarm_core::Rng::new(self.seed.wrapping_add(self.wave as u64));
@@ -185,7 +320,7 @@ impl Breaker {
         let mut pool: Vec<_> = (0..8).filter(|&j| self.powers[j] < caps[j]).collect();
         let mut out = [4; 3];
         for (n, slot) in out.iter_mut().enumerate() {
-            if n == 2 && self.lives <= 2 {
+            if n == 2 && self.lives <= 2 && self.event != Event::Blitz {
                 break;
             }
             let i = if n == 0 && self.wave == 1 { 0 } else { rng.below(pool.len() as u32) as usize };
@@ -205,6 +340,47 @@ impl Breaker {
             ""
         }
     }
+    // The targeting reticle and the actual volley use the same paths.
+    // Each tuple is a start x, horizontal speed and landing x.
+    fn attack(&self) -> Vec<(f32, f32, f32)> {
+        let mut shots = vec![];
+        let mut add = |start: f32, end: f32| {
+            let start = start.clamp(LEFT + 10., RIGHT - 10.);
+            let end = end.clamp(LEFT + 10., RIGHT - 10.);
+            if !shots.iter().any(|&(_, _, x): &(f32, f32, f32)| (x - end).abs() < 36.) {
+                shots.push((start, (end - start) * self.drop_speed() / (PAD - 105.), end));
+            }
+        };
+        let x = self.target;
+        match self.wave {
+            3 => add(x, x),
+            6 => {
+                let sign = if self.volley % 2 == 0 { 1. } else { -1. };
+                add(x + sign * 145., x);
+                if self.warning_phase >= 2 {
+                    add(x - sign * 125., x + sign * 90.);
+                }
+            }
+            9 => {
+                add(x, x);
+                for d in [-1., 1.] {
+                    add(x + d * 42., x + d * (72. + 9. * self.warning_phase as f32));
+                }
+            }
+            _ => {
+                let gap = ((self.volley as usize * 3) + self.warning_phase as usize) % 5;
+                for n in 0..5 {
+                    if n != gap && n != (gap + 1) % 5 && (self.warning_phase > 1 || n % 2 == 0) {
+                        add(320., 144. + 88. * n as f32);
+                    }
+                }
+            }
+        }
+        shots
+    }
+    fn drop_speed(&self) -> f32 {
+        113. + 15. * self.warning_phase as f32
+    }
     fn barrage(&mut self, dt: f32, fx: &mut Fx) {
         self.rush = (self.rush - dt).max(0.);
         if let Some(b) = self.blocks.iter().find(|b| b.kind == 3) {
@@ -214,17 +390,15 @@ impl Breaker {
                 fx.burst(b.x as i32, b.y as i32, ROSE);
             }
             if self.target == 0. && self.next_attack - self.elapsed < 0.95 {
+                self.warning_phase = self.phase;
                 self.target = self.paddle;
                 fx.cue = Some("bonk");
             }
             if self.elapsed >= self.next_attack {
-                let spread = if self.wave >= 6 && self.phase > 1 { 1 } else { 0 };
-                for i in -spread..=spread {
-                    let x = self.target + i as f32 * 93.;
-                    if (LEFT..RIGHT).contains(&x) {
-                        self.drops.push(Drop { x, y: 100., bad: true });
-                    }
+                for (x, vx, _) in self.attack() {
+                    self.drops.push(Drop { x, y: 100., vx, vy: self.drop_speed(), bad: true });
                 }
+                self.volley += 1;
                 self.next_attack = self.elapsed + 4.5 - self.phase as f32 * 0.6;
                 self.target = 0.;
             }
@@ -235,7 +409,8 @@ impl Breaker {
         let mut struck = false;
         let reach = self.width() + 5.;
         for d in &mut self.drops {
-            d.y += dt * if d.bad { 113. + 15. * self.phase as f32 } else { 89. };
+            d.x += d.vx * dt;
+            d.y += dt * d.vy;
             if d.y >= PAD - 5. && (self.paddle - d.x).abs() <= reach {
                 if d.bad {
                     struck = true
@@ -267,10 +442,13 @@ impl Breaker {
     fn hit(&mut self, k: usize, fx: &mut Fx) {
         let (x, y) = (self.blocks[k].x, self.blocks[k].y);
         self.combo += 1;
+        self.last_hit = self.elapsed;
+        self.charge = (self.charge + 1).min(CHARGE);
         self.hit_count += 1;
         if !self.bonus && self.hit_count % 5 == 0 {
-            self.drops.push(Drop { x, y, bad: false });
+            self.drops.push(Drop { x, y, vx: 0., vy: 89., bad: false });
         }
+        let mut blasts = vec![];
         let mut bolts = self.powers[2];
         for (j, b) in self.blocks.iter_mut().enumerate() {
             if b.hp <= 0 {
@@ -289,20 +467,59 @@ impl Breaker {
             b.flash = 0.11;
             fx.score += 10 * self.combo.min(12);
             fx.burst(b.x as i32, b.y as i32, if j == k { GOLD } else { VIOLET });
-            if b.hp == 0 && b.kind == 2 {
-                self.vault = self.combo >= 3 && matches!(self.wave, 2 | 5 | 8);
+            if b.hp == 0 && b.kind == 5 {
+                blasts.push((b.x, b.y));
+            }
+            if b.hp == 0 && b.kind == 2 && !self.bonus {
+                self.vault = self.combo >= 3 && matches!(self.wave, 2 | 5 | 8 | 11);
                 fx.score += 500;
             }
         }
+        while let Some((x, y)) = blasts.pop() {
+            for b in &mut self.blocks {
+                if b.hp <= 0 || (b.x - x).hypot(b.y - y) > 73. {
+                    continue;
+                }
+                b.hp -= 1;
+                b.flash = 0.15;
+                fx.score += 75;
+                if b.hp == 0 && b.kind == 5 {
+                    blasts.push((b.x, b.y));
+                }
+                if b.hp == 0 && b.kind == 2 {
+                    fx.score += 500;
+                    self.vault = self.combo >= 3 && matches!(self.wave, 2 | 5 | 8 | 11);
+                }
+                fx.burst(b.x as i32, b.y as i32, ROSE);
+            }
+            fx.cue = Some("bonk");
+        }
     }
     fn step(&mut self, dt: f32, fx: &mut Fx) {
+        if self.event == Event::Blitz {
+            self.clock = (self.clock - dt).max(0.);
+            if self.clock <= 0. {
+                self.finish(fx, true);
+                return;
+            }
+        }
+        self.wings = (self.wings - dt).max(0.);
+        self.focus = (self.focus - dt).max(0.);
+        let dt = if self.focus > 0. { dt * 0.63 } else { dt };
         self.elapsed += dt;
         self.barrage(dt, fx);
         for b in &mut self.blocks {
             b.flash = (b.flash - dt).max(0.);
             if b.kind == 3 {
-                b.x = 320. + (self.elapsed * (1.05 + self.phase as f32 * 0.44)).sin() * 134.;
-                b.y = 71. + if self.phase == 3 { (self.elapsed * 3.).sin() * 7. } else { 0. };
+                let a = self.elapsed * (1.05 + self.phase as f32 * 0.4);
+                let (dx, dy) = match self.wave {
+                    3 => (a.sin(), 0.),
+                    6 => ((a.sin() * 1.9).tanh(), (a * 2.).sin()),
+                    9 => ((a * 0.75).sin(), (a * 1.5).cos()),
+                    _ => ((a.sin() + 0.44 * (a * 2.2).cos()) * 0.75, (a * 2.6).cos()),
+                };
+                b.x = 320. + dx * 139.;
+                b.y = 69. + dy * 8.;
             } else if self.wave >= 2 && !self.bonus {
                 let amp = if b.kind == 4 { 25. } else { 8. };
                 b.x = b.home + amp * (self.elapsed * 1.8 + b.y * 0.1).sin();
@@ -319,6 +536,29 @@ impl Breaker {
             if b.x < LEFT + 5. || b.x > RIGHT - 5. {
                 b.vx = -b.vx;
                 b.x = b.x.clamp(LEFT + 5., RIGHT - 5.);
+                if self.warps() && (155.0..=215.).contains(&b.y) {
+                    b.vx = -b.vx;
+                    b.x = LEFT + RIGHT - b.x;
+                    fx.burst(b.x as i32, b.y as i32, VIOLET);
+                    fx.cue = Some("teleport");
+                }
+            }
+            if self.bumpers() {
+                for x in [198., 442.] {
+                    let (dx, dy) = (b.x - x, b.y - 194.);
+                    let len = dx.hypot(dy);
+                    let dot = b.vx * dx + b.vy * dy;
+                    if len < 22. && dot < 0. {
+                        let nx = dx / len;
+                        let ny = dy / len;
+                        b.vx = (b.vx - 2. * dot / len * nx).clamp(-0.94, 0.94);
+                        b.vy = (1. - b.vx * b.vx).sqrt() * (b.vy - 2. * dot / len * ny).signum();
+                        b.x = x + nx * 22.;
+                        b.y = 194. + ny * 22.;
+                        fx.burst(x as i32, 194, ICE);
+                        fx.cue = Some("coin_bounce");
+                    }
+                }
             }
             if b.y < 39. {
                 b.y = 39.;
@@ -329,6 +569,12 @@ impl Breaker {
                 b.vx = (offset * 0.88).clamp(-0.9, 0.9);
                 if b.vx.abs() < 0.085 {
                     b.vx = old.vx.signum() * 0.085;
+                }
+                // Steer a stalled rally toward the last few targets on a clean return.
+                if self.elapsed - self.last_hit > 4. && self.blocks.len() <= 4 {
+                    if let Some(goal) = self.blocks.iter().min_by_key(|a| (a.x - b.x).abs() as u32) {
+                        b.vx = ((goal.x - b.x) / (goal.x - b.x).hypot(goal.y - b.y)).clamp(-0.94, 0.94);
+                    }
                 }
                 b.vy = -(1. - b.vx * b.vx).sqrt();
                 b.y = PAD - 5.;
@@ -346,17 +592,24 @@ impl Breaker {
                 }
                 let (w, h) = (brick.w / 2. + 5., brick.h / 2. + 5.);
                 if (brick.x - b.x).abs() < w && (brick.y - b.y).abs() < h {
-                    if (brick.x - old.x).abs() >= w {
-                        b.vx = -b.vx
+                    let dx = b.x - brick.x;
+                    let dy = b.y - brick.y;
+                    if w - dx.abs() < h - dy.abs() {
+                        if dx * b.vx >= 0. {
+                            continue;
+                        }
+                        b.vx = -b.vx;
+                        b.x = brick.x + dx.signum() * w;
                     } else {
-                        b.vy = -b.vy
+                        if dy * b.vy >= 0. {
+                            continue;
+                        }
+                        b.vy = -b.vy;
+                        b.y = brick.y + dy.signum() * h;
                     }
-                    b.x = old.x;
-                    b.y = old.y;
                     let pierce = self.powers[5] > 0 && (self.hit_count + 1) % (4 - self.powers[5] as u32) == 0 && brick.hp == 1;
                     if pierce {
-                        b.vx = old.vx;
-                        b.vy = old.vy;
+                        b = old;
                     }
                     self.hit(k, fx);
                     if self.powers[1] > 0 && self.combo % if self.powers[5] > 0 { 2 } else { 3 } == 0 && self.balls.len() < 8 {
@@ -377,7 +630,11 @@ impl Breaker {
         if self.bonus {
             if self.blocks.is_empty() || self.balls.is_empty() || self.elapsed >= 12. {
                 if self.blocks.is_empty() {
-                    self.lives = (self.lives + 1).min(5);
+                    if self.event == Event::Blitz {
+                        self.clock += 10.;
+                    } else {
+                        self.lives = (self.lives + 1).min(5);
+                    }
                     fx.cue = Some("one_up");
                 }
                 self.choosing = true;
@@ -404,16 +661,20 @@ impl Breaker {
                     });
                 }
                 fx.cue = Some("secret");
-            } else if self.wave == 9 {
-                fx.end = Some(true)
+            } else if self.wave == WAVES.len() {
+                self.finish(fx, true);
             } else {
                 self.choosing = true;
             }
         } else if self.balls.is_empty() {
-            self.lives -= 1;
+            if self.event == Event::Blitz {
+                self.clock = (self.clock - 4.).max(0.);
+            } else {
+                self.lives -= 1;
+            }
             fx.burst(self.paddle as i32, 258, ROSE);
-            if self.lives == 0 {
-                fx.end = Some(false)
+            if self.lives == 0 || self.clock <= 0. {
+                self.finish(fx, self.event == Event::Blitz);
             } else {
                 self.serve()
             }
@@ -421,6 +682,12 @@ impl Breaker {
     }
 }
 impl Play for Breaker {
+    fn restart(&mut self) -> bool {
+        let event = self.event;
+        *self = Self::new();
+        self.select(event);
+        true
+    }
     fn cancel(&mut self) {
         self.anchor = None;
     }
@@ -432,7 +699,7 @@ impl Play for Breaker {
                 if id == 4 {
                     self.lives = (self.lives + 2).min(5)
                 }
-                self.wave += 1;
+                self.wave += if self.event == Event::Rush { 3 } else { 1 };
                 self.choosing = false;
                 self.vault = false;
                 self.bonus = false;
@@ -440,23 +707,48 @@ impl Play for Breaker {
             }
             return;
         }
+        if !self.started {
+            if let Some(n) = (0..3).find(|&j| i.hit(tab(j)) || i.choice == Some(j) && !i.accept) {
+                self.select(EVENTS[n]);
+                fx.cue = Some("coin");
+                return;
+            }
+        }
+        if !self.ready && (i.accept || i.hit(CAST)) {
+            self.cast(fx);
+        }
         if i.press {
-            self.anchor = i.origin.or(i.point).map(|p| (p.0, self.paddle));
-        }
-        if let (Some((start, center)), Some((x, _))) = (self.anchor, i.point) {
-            self.paddle = center + (x - start) * 1.65;
-        } else {
-            self.paddle += dt * 420. * (i.right as i32 - i.left as i32) as f32;
-        }
-        if i.lift {
-            self.anchor = None;
-        }
-        self.paddle = self.paddle.clamp(LEFT + self.width(), RIGHT - self.width());
-        if self.ready && (i.press || i.accept || i.left || i.right) {
-            self.launch()
+            self.anchor = i.origin.or(i.point).map(|(x, y)| (x, y, self.paddle));
         }
         if self.ready {
-            return;
+            if let (Some((start, _, _)), Some((x, _))) = (self.anchor, i.point) {
+                if (x - start).abs() > 3. {
+                    self.aim = ((x - start) / 133.).clamp(-0.91, 0.91);
+                }
+            } else {
+                self.aim = (self.aim + dt * 1.45 * (i.right as i32 - i.left as i32) as f32).clamp(-0.91, 0.91);
+            }
+            if i.accept || (i.lift && self.anchor.is_some()) {
+                self.anchor = None;
+                self.launch();
+                fx.cue = Some("coin_bounce");
+            } else {
+                return;
+            }
+        } else {
+            if let (Some((start, y0, center)), Some((x, y))) = (self.anchor, i.point) {
+                self.paddle = center + (x - start) * 1.65;
+                if y0 - y > 43. && self.charge >= CHARGE {
+                    self.cast(fx);
+                    self.anchor = Some((x, y, self.paddle));
+                }
+            } else if i.point.is_none() {
+                self.paddle += dt * 460. * (i.right as i32 - i.left as i32) as f32;
+            }
+            if i.lift {
+                self.anchor = None;
+            }
+            self.paddle = self.paddle.clamp(LEFT + self.width(), RIGHT - self.width());
         }
         let n = (dt * 160.).ceil().max(1.) as u32;
         for _ in 0..n {
@@ -467,202 +759,107 @@ impl Play for Breaker {
         }
     }
     fn paint(&self, f: &mut Fb, fx: &Fx, scene: &mut Scene) {
-        let c = if self.bonus { GOLD } else { [VIOLET, VIOLET, ROSE, ICE, ICE, ROSE, GOLD, VIOLET, ROSE][self.wave - 1] };
-        let sky = if self.bonus { "wdw" } else { ["bits", "clouds", "bitfs"][(self.wave - 1) % 3] };
-        if !scene.sky(f, sky, 0, 320, (fx.time * 7.) as i32) {
-            keep(f, c, fx.time);
-        }
-        rect(f, 0, 273, 640, 47, with_alpha(INK, 180));
-        rect(f, 96, 33, 448, 240, with_alpha(INK, 175));
-        for x in [90, 544] {
-            rect(f, x, 33, 6, 240, mix(INK, c, 0.5));
-            f.vline(x + 3, 33, 240, PAPER);
-            for y in [52, 118, 184, 255] {
-                jewel(f, x + 3, y, 7, c);
-            }
-        }
-        for (index, b) in self.blocks.iter().enumerate() {
-            let (x, y) = (b.x as i32, b.y as i32);
-            let tint = if b.flash > 0. {
-                PAPER
-            } else {
-                match b.kind {
-                    0 => VIOLET,
-                    1 if b.hp == 2 => ICE,
-                    1 => rgb(0x7684ab),
-                    2 => GOLD,
-                    _ => ROSE,
-                }
-            };
-            let r = R::new(x - b.w as i32 / 2, y - b.h as i32 / 2, b.w as i32, b.h as i32);
-            panel(f, r, tint);
-            f.rect(r.inflate(-3), mix(tint, INK, 0.48));
-            match b.kind {
-                0 => {
-                    let model = match (x / 48 + y / 28 + self.wave as i32) % 3 {
-                        0 => scene.foe(index as u32, Species::Grublin, b.x, b.y + 9., 5.6, fx.time),
-                        1 => scene.foe(index as u32, Species::Octorok, b.x, b.y + 9., 6.4, fx.time),
-                        _ => false,
-                    };
-                    if !model && !scene.prop(Prop::Goomba, b.x, b.y, 21., 0.2 * (fx.time * 3. + b.x).sin()) {
-                        imp(f, x, y, 2, tint);
-                    }
-                }
-                1 => {
-                    scene.draw(f, "stone", r.inflate(-3));
-                    scene.prop(Prop::Thwomp, b.x, b.y, 19., 0.);
-                    for i in [-14, 14] {
-                        f.disc((x + i) as f32, y as f32, 2., tint)
-                    }
-                    if b.hp == 1 {
-                        f.line(((x - 5) as f32, (y + 8) as f32), ((x + 5) as f32, (y - 8) as f32), INK)
-                    }
-                }
-                2 => {
-                    if !scene.prop(Prop::Star, b.x, b.y, 22., 0.6 * (fx.time * 3.).sin()) {
-                        star(f, x, y, 10, GOLD)
-                    }
-                }
-                4 => {
-                    scene.draw(f, "crate", r.inflate(-2));
-                    if b.hp == 1 {
-                        for j in -2..=2 {
-                            f.line(((x + j * 9) as f32, (y - 6) as f32), ((x + j * 9 + 6) as f32, (y + 6) as f32), INK);
-                        }
-                    }
-                }
-                _ => {
-                    let species = match self.wave {
-                        3 => Species::Bigbutt,
-                        6 => Species::Wolfos,
-                        _ => Species::Grublin,
-                    };
-                    if !scene.foe(index as u32, species, b.x - 20., b.y + 18., 13., fx.time)
-                        && !scene.prop(Prop::Boo, b.x - 20., b.y, 43., 0.)
-                    {
-                        imp(f, x - 20, y, 4, ROSE);
-                    }
-
-                    label(f, x + 26, y - 7, &b.hp.to_string(), 2, PAPER)
-                }
-            }
-        }
-        if self.shield > 0 {
-            rect(f, 97, 269, 446, 3, ICE);
-        }
-        if self.target > 0. {
-            let x = self.target as i32;
-            rect(f, x - 9, 105, 18, 151, with_alpha(ROSE, 90));
-            label(f, x, 207, "!", 2, GOLD);
-        }
-        for d in &self.drops {
-            let (x, y) = (d.x as i32, d.y as i32);
-            let c = if d.bad { ROSE } else { GOLD };
-            f.disc(d.x, d.y, 10., c);
-            if !scene.draw(f, if d.bad { "red-shell" } else { "star" }, R::new(x - 8, y - 8, 16, 16)) {
-                label(f, x, y - 6, if d.bad { "!" } else { "+" }, 2, INK);
-            }
-        }
-        for b in &self.balls {
-            for j in (0..6).rev() {
-                let t = j as f32 * 3.;
-                f.disc(b.x - b.vx * t, b.y - b.vy * t, 5. - t * 0.24, with_alpha(GOLD, 255 - j * 38))
-            }
-            f.disc(b.x, b.y, 3.7, PAPER);
-        }
-        let x = self.paddle as i32;
-        let w = self.width() as i32;
-        panel(f, R::new(x - w, 258, 2 * w, 10), ICE);
-        rect(f, x - w + 3, 259, w * 2 - 6, 3, PAPER);
-        if !scene.player(self.paddle - 24., 258., 39., 0.48, 0., 0.) {
-            hero(f, x, 274, 2, GOLD);
-        }
-        scene.draw(f, "tile", R::new(x - w + 3, 262, 2 * w - 6, 5));
-        if self.ready {
-            if !scene.draw(f, "star", R::new(x - 9, 240, 18, 18)) {
-                star(f, x, 249, 7, GOLD);
-            }
-            label(
-                f,
-                320,
-                199,
-                if self.bonus {
-                    "SECRET VAULT!"
-                } else if self.wave % 3 == 0 {
-                    "BREAK THE GUARDIAN"
-                } else {
-                    "TAP TO SERVE"
-                },
-                2,
-                GOLD,
-            );
-            hint(
-                f,
-                if self.bonus {
-                    "ONE SERVE   /   CLEAR FOR A HEART"
-                } else if matches!(self.wave, 2 | 5 | 8) {
-                    "HIT THE STAR AT 3X TO OPEN A VAULT"
-                } else {
-                    "SLIDE ANYWHERE   /   RETURN THE COMET"
-                },
-            );
-        } else if self.bonus {
-            label(f, 320, 291, &format!("VAULT   /   {} SECONDS", (12. - self.elapsed).ceil() as i32), 2, GOLD);
-        } else if self.combo > 1 {
-            label(f, 320, 291, &format!("{}X COMBO", self.combo), 2, GOLD)
-        } else if self.vault {
-            label(f, 320, 291, "SECRET DOOR OPEN", 2, GOLD)
-        }
-        if !self.ready && !self.bonus {
-            let status = if self.tilt > 0. {
-                "SHRUNK"
-            } else if self.rush > 0. {
-                "DOUBLE HIT"
-            } else {
-                self.synergy()
-            };
-            if self.combo <= 1 && !self.vault {
-                label(f, 320, 291, if status.is_empty() { "CATCH STARS   /   DODGE RED" } else { status }, 2, ICE);
-            }
-        }
-        if let Some(b) = self.blocks.iter().find(|b| b.kind == 3) {
-            label(f, 590, 114, "PHASE", 1, PAPER);
-            label(f, 590, 130, &self.phase.to_string(), 3, ROSE);
-            rect(f, 564, 162, 52, 6, INK);
-            rect(f, 564, 162, 52 * b.hp / self.max_hp(), 6, ROSE);
-        }
-        bar(f, &format!("STARBREAKER  {}/9", self.wave), fx.score, self.lives);
-        for (j, &n) in self.powers.iter().enumerate() {
-            if n > 0 && !scene.draw(f, ICONS[j], R::new(38, 67 + j as i32 * 24, 24, 24)) {
-                jewel(f, 50, 79 + j as i32 * 24, 9, POWERS[j].2)
-            }
-        }
-        if self.choosing {
-            scene.clear();
-            rect(f, 0, 33, 640, 287, with_alpha(INK, 207));
-            label(f, 320, 69, "PICK A POWER", 3, GOLD);
-            for (j, id) in self.choices().into_iter().enumerate() {
-                let (name, info, color) = POWERS[id];
-                let r = card(j);
-                let x = r.center().0;
-                panel(f, r, color);
-                if !scene.draw(f, ICONS[id], R::new(x - 22, 120, 44, 44)) {
-                    jewel(f, x, 144, 17, color);
-                }
-                label(f, x, 173, name, 2, color);
-                label(f, x, 201, info, 1, PAPER);
-            }
-            label(f, 320, 249, "EMBER + STORM   /   FORK + GHOST   /   FROST + ANCHOR", 1, ICE);
-            hint(f, "PAIR POWERS TO EVOLVE   /   TAP ONE");
-        }
+        self.draw(f, fx, scene)
     }
 }
+
+#[path = "citadel.rs"]
+mod citadel;
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
+    fn held_serve_previews_and_cancel_never_fires() {
+        let mut g = Breaker::new();
+        let mut fx = Fx::default();
+        let press = Input { press: true, point: Some((260., 165.)), ..Default::default() };
+        let drag = Input { point: Some((172., 165.)), ..Default::default() };
+        let lift = Input { lift: true, ..drag };
+        g.tick(0.01, press, &mut fx);
+        g.tick(0.01, drag, &mut fx);
+        assert!(g.balls.is_empty() && g.aim < -0.6);
+        g.cancel();
+        g.tick(0.01, lift, &mut fx);
+        assert!(g.ready);
+        g.tick(0.01, press, &mut fx);
+        g.tick(0.01, lift, &mut fx);
+        assert!(g.balls[0].vx < -0.6);
+        g.charge = CHARGE;
+        g.tick(0.01, press, &mut fx);
+        g.tick(0.01, Input { point: Some((265., 112.)), ..Default::default() }, &mut fx);
+        assert_eq!((g.balls.len(), g.charge), (3, 0));
+    }
+    #[test]
+    fn events_keep_distinct_records_and_blitz_counts_only_live_play() {
+        let mut g = Breaker::new();
+        let mut fx = Fx::default();
+        g.select(Event::Blitz);
+        g.tick(1., Input::default(), &mut fx);
+        assert_eq!(g.clock, 90.);
+        g.launch();
+        g.balls.clear();
+        g.step(0.01, &mut fx);
+        assert!(g.ready && g.clock < 86. && g.lives == 4);
+        g.launch();
+        g.clock = 0.01;
+        fx.score = 675;
+        g.step(0.02, &mut fx);
+        assert_eq!(g.records, [0, 0, 675]);
+        assert_eq!(fx.end, Some(true));
+    }
+    #[test]
+    fn each_guardian_warns_before_firing_its_own_pattern() {
+        let mut g = Breaker::new();
+        for (wave, count) in [(3, 1), (6, 2), (9, 3), (12, 3)] {
+            g.wave = wave;
+            g.build();
+            g.warning_phase = 3;
+            g.target = 320.;
+            let shots = g.attack();
+            assert_eq!(shots.len(), count);
+            assert!(shots.iter().all(|&(x, vx, end)| (x + vx * 153. / g.drop_speed() - end).abs() < 0.01));
+            if wave == 6 {
+                assert!(shots[0].1 * shots[1].1 < 0.);
+            }
+            if wave == 12 {
+                assert!(shots.iter().all(|s| s.0 == 320.));
+            }
+        }
+    }
+    #[test]
+    fn rails_transfer_and_bumpers_deflect_without_repeated_hits() {
+        let mut g = Breaker::new();
+        g.wave = 10;
+        g.build();
+        g.launch();
+        let mut fx = Fx::default();
+        g.balls[0] = Ball { x: 101., y: 185., vx: -0.8, vy: 0.6 };
+        g.step(0.005, &mut fx);
+        assert!(g.balls[0].x > 530. && g.balls[0].vx < 0.);
+        g.balls[0] = Ball { x: 198., y: 216., vx: 0., vy: -1. };
+        g.step(0.005, &mut fx);
+        assert!(g.balls[0].vy > 0.);
+        g.step(0.005, &mut fx);
+        assert!(g.balls[0].y > 216.);
+    }
+    #[test]
+    fn formations_fit_and_bombs_chain_once() {
+        for (_, rows) in WAVES {
+            assert!(rows.iter().all(|row| row.len() == 9));
+        }
+        let mut g = Breaker::new();
+        let bomb = g.blocks.iter().position(|b| b.kind == 5).unwrap();
+        let x = g.blocks[bomb].x;
+        for b in g.blocks.iter_mut().filter(|b| b.kind == 5) {
+            b.x = x + 30.;
+        }
+        g.hit(bomb, &mut Fx::default());
+        assert!(g.blocks.iter().filter(|b| b.kind == 5).all(|b| b.hp == 0));
+        assert!(g.blocks.iter().any(|b| b.hp > 0));
+    }
+    #[test]
     fn streak_opens_a_free_vault_between_waves() {
-        for wave in [2, 5, 8] {
+        for wave in [2, 5, 8, 11] {
             let mut g = Breaker::new();
             let mut fx = Fx::default();
             g.wave = wave;
@@ -712,7 +909,27 @@ mod tests {
     }
     #[test]
     fn all_waves_can_be_cleared_by_steering() {
+        for event in [Event::Tower, Event::Rush] {
+            steer(event);
+        }
+    }
+    #[test]
+    fn unattended_serves_do_not_clear_the_tower() {
         let mut g = Breaker::new();
+        let mut fx = Fx::default();
+        g.seed = 42;
+        for _ in 0..5400 {
+            g.tick(1. / 60., Input { accept: g.ready, choice: g.choosing.then_some(0), ..Default::default() }, &mut fx);
+            if fx.end.is_some() {
+                break;
+            }
+        }
+        assert_eq!(fx.end, Some(false));
+        assert_eq!(g.wave, 1);
+    }
+    fn steer(event: Event) {
+        let mut g = Breaker::new();
+        g.select(event);
         let mut fx = Fx::default();
         g.seed = 42;
         for n in 0..54000 {
