@@ -5,13 +5,65 @@ use super::{
 };
 use crate::experiments::foes::Species;
 
-const MAPS: [[&str; 5]; 5] = [
-    ["..bbrr.k", "r.rrbb..", "srr.b.rr", "bb.vvv.r", "..v....D"],
-    ["r.r#bv.k", "br!b#..v", "s.rv..#v", "##.brrr!", "vvvb#..D"],
-    ["srrb#!rk", "b#.r#rbv", "b!vkvb#v", "rb.#vv.v", "..rb#!.D"],
-    ["kv.!r#k.", "r#v#r#bv", "rbvsvbbv", "!#r#r#!v", "vrbbr.vD"],
-    ["k.r!v#bk", "b#v#b#br", "vsbbb!vv", "r#r#v#r#", "k!rvv.rD"],
+use crate::{characters::Character, experiments::swarm_core::Rng};
+const FIRST: [&str; 5] = ["..bbrr.k", "r.rrbb..", "srr.b.rr", "bb.vvv.r", "..v....D"];
+const DEPTH: usize = 8;
+const SKILL: R = R::new(19, 204, 102, 59);
+const ITEMS: [(&str, &str, &str); 6] = [
+    ("PRISM", "SWAP COLOR ONCE", "triple-green-shell"),
+    ("WARD", "3 KILLS BLOCK HITS", "blue-shell"),
+    ("BOOTS", "+2 MOVES PER FLOOR", "mushroom"),
+    ("FANG", "4 KILLS HEAL 1", "red-shell"),
+    ("ORB", "DOUBLE CHARGE", "thunder-bolt"),
+    ("CROWN", "DOUBLE CHAIN SCORE", "star"),
 ];
+fn skill(c: Character) -> (&'static str, &'static str) {
+    match c {
+        Character::Mario => ("RAINBOW", "ALL COLORS THIS DASH"),
+        Character::Bowser => ("ROAR", "BURN ALL ADJACENT FOES"),
+        Character::Link => ("SHIELD", "BLOCK 2 HITS"),
+        Character::YoungLink => ("REWIND", "GAIN 2 MOVES"),
+        Character::Banjo => ("HONEY", "HEAL 2 HEARTS"),
+        Character::Smash(_) => ("SMASH", "DOUBLE DAMAGE AND SCORE"),
+    }
+}
+// Cut one route across the floor before scattering optional treasure. Each
+// stretch has one element, so every key is reachable without a particular item.
+fn floor_plan(seed: u64, depth: usize) -> ([u8; 40], [usize; 8]) {
+    let mut rng = Rng::new(seed.wrapping_add(3571 * depth as u64));
+    let mut tiles = [b'.'; 40];
+    for t in &mut tiles {
+        *t = match rng.below(14) {
+            0..=2 => b'#',
+            3 => b'!',
+            4 => b'G',
+            5..=6 => b'.',
+            _ => TYPES[rng.below(3) as usize],
+        };
+    }
+    let mut route = [0; 8];
+    let mut y = rng.below(5) as i32;
+    let first = rng.below(3) as usize;
+    let flip = rng.chance(0.5);
+    for (x, n) in route.iter_mut().enumerate() {
+        y = (y + rng.below(3) as i32 - 1).clamp(0, 4);
+        *n = y as usize * 8 + if flip { 7 - x } else { x };
+        tiles[*n] = match x {
+            0 => b's',
+            7 => b'D',
+            3 => b'k',
+            5 if depth >= 3 => b'k',
+            1 | 2 => TYPES[first],
+            _ => TYPES[(first + 1) % 3],
+        };
+    }
+    // A cache and a blast tile off the direct path always offer a detour.
+    for (x, c) in [(2, b'G'), (5, b'!')] {
+        let n = route[x];
+        tiles[if n >= 16 { n - 8 } else { n + 8 }] = c;
+    }
+    (tiles, route)
+}
 const TYPES: [u8; 3] = *b"rbv";
 const HUES: [Rgba; 3] = [ROSE, ICE, VIOLET];
 const STEP: i32 = 48;
@@ -29,10 +81,19 @@ fn near(a: usize, b: usize) -> bool {
     (a / 8).abs_diff(b / 8) <= 1 && (a % 8).abs_diff(b % 8) <= 1
 }
 fn pick(j: usize) -> R {
-    R::new(116 + j as i32 * 212, 124, 196, 83)
+    R::new(50 + j as i32 * 182, 102, 174, 133)
 }
 pub(super) struct Dungeon {
     floor: usize,
+    seed: u64,
+    gear: u8,
+    gold: u32,
+    charge: u32,
+    shield: u32,
+    empowered: bool,
+    boss: i32,
+    element: u8,
+    previous: u8,
     tiles: [u8; 40],
     pos: usize,
     hp: i32,
@@ -52,6 +113,15 @@ impl Dungeon {
     pub fn new() -> Self {
         let mut d = Self {
             floor: 0,
+            seed: super::run_seed(),
+            gear: 0,
+            gold: 0,
+            charge: 0,
+            shield: 0,
+            empowered: false,
+            boss: 0,
+            element: 0,
+            previous: 0,
             tiles: [0; 40],
             pos: 0,
             hp: 5,
@@ -71,24 +141,91 @@ impl Dungeon {
         d
     }
     fn load(&mut self) {
-        self.tiles.copy_from_slice(MAPS[self.floor].concat().as_bytes());
+        if self.floor == 0 {
+            self.tiles.copy_from_slice(FIRST.concat().as_bytes());
+        } else {
+            self.tiles = floor_plan(self.seed, self.floor).0;
+        }
+        self.boss = match self.floor {
+            2 => 3,
+            5 => 4,
+            7 => 4,
+            _ => 0,
+        };
+        self.previous = 0;
+        self.empowered = false;
         self.pos = self.tiles.iter().position(|&c| c == b's').unwrap();
         self.tiles[self.pos] = b'.';
-        self.turns = 10;
+        self.turns = 10 + 2 * self.has(2) as i32;
         self.choice = false;
         self.until = 0.;
         self.combo = 0;
+    }
+    fn has(&self, id: usize) -> bool {
+        self.gear & (1 << id) != 0
+    }
+    fn draft(&self) -> [usize; 2] {
+        let mut rng = Rng::new(self.seed.wrapping_add(self.floor as u64));
+        let mut free: Vec<_> = (0..ITEMS.len()).filter(|&j| !self.has(j)).collect();
+        let mut out = [ITEMS.len(); 2];
+        for v in &mut out {
+            if !free.is_empty() {
+                *v = free.swap_remove(rng.below(free.len() as u32) as usize);
+            }
+        }
+        out
+    }
+    fn use_skill(&mut self, fx: &mut Fx) {
+        let (_, text) = skill(fx.hero);
+        self.message = text;
+        self.until = fx.time + 1.4;
+        if self.charge < 4 || self.empowered {
+            if !self.empowered {
+                self.message = "CLEAR FOES TO CHARGE YOUR SKILL";
+            }
+            return;
+        }
+        self.charge = 0;
+        fx.cue = Some("teleport");
+        match fx.hero {
+            Character::Link => self.shield += 2,
+            Character::YoungLink => self.turns += 2,
+            Character::Banjo => self.hp = (self.hp + 2).min(5),
+            Character::Bowser => {
+                for (j, c) in self.tiles.iter_mut().enumerate() {
+                    if near(j, self.pos) && TYPES.contains(c) {
+                        *c = b'.';
+                        let (x, y) = xy(j);
+                        fx.burst(x, y, ROSE);
+                        self.boss = (self.boss - 1).max(0);
+                        fx.score += 80;
+                    }
+                }
+            }
+            _ => self.empowered = true,
+        }
+    }
+    fn marked(&self, n: usize) -> bool {
+        if self.boss == 0 {
+            return false;
+        }
+        match self.floor {
+            2 => n / 8 == self.turns as usize % 5,
+            5 => n % 8 == self.turns as usize % 8 || n % 8 == (self.turns as usize + 1) % 8,
+            _ => (n % 8 + n / 8 + self.turns as usize) % 3 == 0,
+        }
     }
     fn keys(&self) -> usize {
         self.tiles.iter().filter(|&&t| t == b'k').count()
     }
     fn danger(&self, n: usize) -> bool {
-        self.tiles.iter().enumerate().any(|(j, t)| {
-            TYPES.contains(t)
-                && near(n, j)
-                && !self.path.contains(&j)
-                && !self.path.iter().any(|&m| self.tiles[m] == b'!' && near(m, j))
-        })
+        self.marked(n)
+            || self.tiles.iter().enumerate().any(|(j, t)| {
+                TYPES.contains(t)
+                    && near(n, j)
+                    && !self.path.contains(&j)
+                    && !self.path.iter().any(|&m| self.tiles[m] == b'!' && near(m, j))
+            })
     }
     fn extend(&mut self, n: usize, fx: &mut Fx) {
         let Some(&last) = self.path.last() else { return };
@@ -111,8 +248,13 @@ impl Dungeon {
                 kinds.push(t)
             }
         }
-        if kinds.len() > 1 + self.wild as usize {
+        if kinds.len() > 1 + self.wild as usize && !(self.empowered && fx.hero == Character::Mario) {
             self.message = if self.wild { "PRISM ALLOWS ONE COLOR CHANGE" } else { "ONE FOE COLOR PER DASH" };
+            self.until = fx.time + 1.;
+            return;
+        }
+        if c == b'D' && self.boss > 0 {
+            self.message = "BREAK THE GUARDIAN WITH CHAINS";
             self.until = fx.time + 1.;
             return;
         }
@@ -141,34 +283,70 @@ impl Dungeon {
                 }
             }
             fx.cue = Some("break_box");
+        } else if c == b'G' {
+            self.gold += 4;
+            fx.burst(x, y, GOLD);
         } else if c == b'k' {
             fx.score += 250;
             fx.burst(x, y, GOLD)
         } else if TYPES.contains(&c) {
             self.combo += 1;
+            self.element = c;
             fx.burst(x, y, ICE)
         }
         if !self.path.is_empty() {
             return;
         }
         self.dash = false;
+        let danger = self.danger(n);
         self.turns -= 1;
-        fx.score += self.combo * self.combo * 40;
+        let boost = if self.empowered && matches!(fx.hero, Character::Smash(_)) { 2 } else { 1 };
+        self.empowered = false;
+        self.charge = (self.charge + self.combo * (1 + self.has(4) as u32)).min(4);
+        self.gold += self.combo;
+        if self.combo >= 4 && self.has(3) {
+            self.hp = (self.hp + 1).min(5);
+        }
+        let mut damage = self.combo * boost;
+        if self.element != 0 && self.previous != 0 && self.element != self.previous {
+            let pair = [self.element, self.previous];
+            if pair.contains(&b'r') && pair.contains(&b'b') {
+                self.shield += 1;
+                self.message = "STEAM   /   SHIELD +1";
+            } else if pair.contains(&b'b') {
+                self.turns += 1;
+                self.message = "FROST   /   MOVE +1";
+            } else {
+                damage += 2;
+                fx.score += 300;
+                self.message = "FLARE   /   +2 DAMAGE";
+            }
+            self.until = fx.time + 1.;
+        }
+        self.previous = self.element;
+        self.boss = (self.boss - damage as i32).max(0);
+        fx.score += self.combo * self.combo * 40 * boost * (1 + self.has(5) as u32);
         if c == b'D' {
             fx.score += self.turns as u32 * 100 + 500;
             fx.cue = Some("star_sound");
-            if self.floor + 1 == MAPS.len() {
+            if self.floor + 1 == DEPTH {
                 fx.end = Some(true)
             } else {
                 self.choice = true;
             }
             return;
         }
-        if self.danger(n) && !(self.guard && self.combo >= 3) {
-            self.hp -= 1;
-            fx.burst(x, y, ROSE);
-            self.message = "TOO CLOSE!   /   LOST A HEART";
-            self.until = fx.time + 1.1;
+        if danger && !(self.guard && self.combo >= 3) {
+            if self.shield > 0 {
+                self.shield -= 1;
+                self.message = "BLOCKED";
+                self.until = fx.time + 0.8;
+            } else {
+                self.hp -= 1;
+                fx.burst(x, y, ROSE);
+                self.message = "TOO CLOSE!   /   LOST A HEART";
+                self.until = fx.time + 1.1;
+            }
         }
         if self.hp <= 0 || self.turns == 0 {
             fx.end = Some(false)
@@ -184,19 +362,34 @@ impl Play for Dungeon {
     }
     fn tick(&mut self, dt: f32, i: Input, fx: &mut Fx) {
         if self.choice {
-            if let Some(j) = (0..2).find(|&j| i.hit(pick(j)) || i.choice == Some(j)) {
+            if let Some(j) = (0..3).find(|&j| i.hit(pick(j)) || i.choice == Some(j)) {
                 if j == 0 {
-                    self.hp = (self.hp + 3).min(5)
-                } else if !self.wild {
-                    self.wild = true
-                } else if !self.guard {
-                    self.guard = true
+                    self.hp = (self.hp + 3).min(5);
                 } else {
-                    fx.score += 1000
+                    let id = self.draft()[j - 1];
+                    if j == 2 {
+                        if self.gold < 6 {
+                            return;
+                        }
+                        self.gold -= 6;
+                        self.hp = (self.hp + 1).min(5);
+                    }
+                    if id < ITEMS.len() {
+                        self.gear |= 1 << id;
+                    } else {
+                        fx.score += 1200;
+                    }
+                    self.guard = self.has(1);
+                    self.wild = self.has(0);
                 }
                 self.floor += 1;
-                self.load()
+                self.load();
+                fx.cue = Some("teleport");
             }
+            return;
+        }
+        if i.hit(SKILL) || i.accept {
+            self.use_skill(fx);
             return;
         }
         if self.dash {
@@ -232,6 +425,7 @@ impl Play for Dungeon {
                 self.dash = true;
                 self.path.remove(0);
                 self.combo = 0;
+                self.element = 0;
                 self.timer = 0.;
                 self.until = 0.;
             } else {
@@ -241,7 +435,7 @@ impl Play for Dungeon {
     }
     fn paint(&self, f: &mut Fb, fx: &Fx, scene: &mut Scene) {
         // Stalactites, hanging lamps and a glowing underground river.
-        let lava = [ROSE, VIOLET, ICE, GOLD, ROSE][self.floor];
+        let lava = [ROSE, VIOLET, ICE, GOLD][self.floor % 4];
         gradient(f, 0, 270, INK, mix(INK, lava, 0.52));
         gradient(f, 270, 50, lava, INK);
         for j in 0..42 {
@@ -255,16 +449,29 @@ impl Play for Dungeon {
         if scene.sky(f, ["bitfs", "bbh", "bidw"][self.floor % 3], 0, 320, 170 * self.floor as i32) {
             rect(f, 0, 32, 640, 288, with_alpha(INK, 80));
         }
-        for x in [68, 572] {
-            for j in 0..9 {
-                f.ring(x as f32, (33 + j * 7) as f32, 4., 1.5, rgb(0x797498));
+        if self.boss > 0 {
+            let species = match self.floor {
+                2 => Species::Grublin,
+                5 => Species::Octorok,
+                _ => Species::Snippet,
+            };
+            if !scene.foe(51, species, 572., 100., 15., fx.time) {
+                scene.prop(Prop::Boo, 572., 76., 44., 0.);
             }
-            f.disc(x as f32, 95., 23. + (fx.time * 6.).sin() * 3., with_alpha(GOLD, 46));
-            if !scene.prop(Prop::Star, x as f32, 95., 34., (fx.time * 1.8).sin()) {
-                jewel(f, x, 95, 14, GOLD);
+            label(f, 572, 103, &format!("BOSS  {}", self.boss), 2, ROSE);
+        } else {
+            {
+                let x = 572;
+                for j in 0..9 {
+                    f.ring(x as f32, (33 + j * 7) as f32, 4., 1.5, rgb(0x797498));
+                }
+                f.disc(x as f32, 95., 23. + (fx.time * 6.).sin() * 3., with_alpha(GOLD, 46));
+                if !scene.prop(Prop::Star, x as f32, 95., 34., (fx.time * 1.8).sin()) {
+                    jewel(f, x, 95, 14, GOLD);
+                }
             }
         }
-        bar(f, &format!("DUNGEON CHAIN  {}/5", self.floor + 1), fx.score, self.hp);
+        bar(f, &format!("DUNGEON CHAIN  {}/8", self.floor + 1), fx.score, self.hp);
         panel(f, R::new(124, 35, 392, 248), GOLD);
         for (j, &c) in self.tiles.iter().enumerate() {
             let (x, y) = xy(j);
@@ -282,6 +489,11 @@ impl Play for Dungeon {
                 f.rect(r, with_alpha(mix(INK, tint, 0.55), 206));
             }
             f.hline(x - 22, y - 22, 44, tint);
+            if self.marked(j) {
+                f.frame(r, ROSE);
+                f.frame(r.inflate(-1), ROSE);
+                label(f, x - 15, y - 18, "!", 1, ROSE);
+            }
             if selected {
                 f.frame(r, ICE)
             }
@@ -303,6 +515,12 @@ impl Play for Dungeon {
                 }
             }
             match c {
+                b'G' => {
+                    if !scene.draw(f, "star", r.inflate(-7)) {
+                        jewel(f, x, y, 15, GOLD);
+                    }
+                    label(f, x + 12, y + 8, "+4", 1, GOLD);
+                }
                 b'k' => {
                     f.disc(x as f32, y as f32, 20., with_alpha(GOLD, 104));
                     if scene.draw(f, "boss_key", R::new(x - 18, y - 18, 36, 36))
@@ -339,11 +557,11 @@ impl Play for Dungeon {
                     label(f, x, y - 4, "!", 2, PAPER)
                 }
                 b'D' => {
-                    let tint = if self.keys() == 0 { ICE } else { GOLD };
+                    let tint = if self.keys() == 0 && self.boss == 0 { ICE } else { GOLD };
                     f.disc(x as f32, y as f32 - 5., 16., tint);
                     rect(f, x - 16, y - 7, 32, 24, tint);
                     rect(f, x - 12, y - 6, 24, 23, INK);
-                    label(f, x, y - 3, if self.keys() == 0 { "GO" } else { "X" }, 2, tint)
+                    label(f, x, y - 3, if self.keys() == 0 && self.boss == 0 { "GO" } else { "X" }, 2, tint)
                 }
                 _ => (),
             }
@@ -372,32 +590,75 @@ impl Play for Dungeon {
         if self.combo > 1 {
             label(f, 570, 213, &format!("{}X", self.combo), 2, ICE)
         }
+        let (ability, _) = skill(fx.hero);
+        panel(f, SKILL, if self.charge >= 4 || self.empowered { GOLD } else { ICE });
+        label(f, 70, 214, ability, 2, PAPER);
+        label(
+            f,
+            70,
+            239,
+            &if self.empowered {
+                "ACTIVE".to_string()
+            } else if self.charge >= 4 {
+                "TAP TO USE".into()
+            } else {
+                format!("{} / 4", self.charge)
+            },
+            1,
+            GOLD,
+        );
+        label(f, 570, 243, &format!("{} GOLD", self.gold), 1, GOLD);
+        label(f, 570, 257, &format!("{} WARDS", self.shield), 1, ICE);
+        for j in 0..ITEMS.len() {
+            if self.has(j) {
+                let r = R::new(32 + 26 * (j % 3) as i32, 42 + 26 * (j / 3) as i32, 22, 22);
+                if !scene.draw(f, ITEMS[j].2, r) {
+                    panel(f, r, GOLD);
+                    label(f, r.center().0, r.y + 4, &ITEMS[j].0[..1], 2, PAPER);
+                }
+            }
+        }
+        if self.previous != 0 {
+            label(
+                f,
+                70,
+                98,
+                match self.previous {
+                    b'r' => "FIRE",
+                    b'b' => "ICE",
+                    _ => "STORM",
+                },
+                2,
+                PAPER,
+            );
+        }
         if self.choice {
             scene.clear();
-            rect(f, 0, 33, 640, 287, with_alpha(INK, 219));
-            label(f, 320, 75, "CHOOSE A REWARD", 3, GOLD);
-            button(f, pick(0), "HEAL +3", ROSE);
-            scene.draw(f, "mushroom", R::new(126, 148, 34, 34));
-            let (name, desc) = if !self.wild {
-                ("PRISM", "SWITCH FOE COLOR ONCE PER DASH")
-            } else if !self.guard {
-                ("WARD", "3 FOES IN ONE DASH BLOCKS A HIT")
-            } else {
-                ("TREASURE", "BANK 1000 POINTS")
-            };
-            button(f, pick(1), name, ICE);
-            scene.draw(
-                f,
-                if !self.wild {
-                    "triple-green-shell"
-                } else if !self.guard {
-                    "blue-shell"
+            rect(f, 0, 33, 640, 287, with_alpha(INK, 220));
+            label(f, 320, 58, &format!("CAMP   /   {} GOLD", self.gold), 3, GOLD);
+            let draft = self.draft();
+            for j in 0..3 {
+                let r = pick(j);
+                let x = r.center().0;
+                let (name, desc, key) = if j == 0 {
+                    ("REST", "HEAL 3 HEARTS", "mushroom")
                 } else {
-                    "star"
-                },
-                R::new(338, 148, 34, 34),
-            );
-            label(f, 320, 234, desc, 2, PAPER);
+                    ITEMS.get(draft[j - 1]).copied().unwrap_or(("TREASURE", "1200 POINTS", "star"))
+                };
+                let color = if j == 2 && self.gold < 6 { rgb(0x9486a8) } else { [ROSE, ICE, GOLD][j] };
+                panel(f, r, color);
+                if !scene.draw(f, key, R::new(x - 19, 114, 38, 38)) {
+                    if j == 0 {
+                        label(f, x, 122, "+", 3, ROSE);
+                    } else {
+                        jewel(f, x, 132, 14, color);
+                    }
+                }
+                label(f, x, 161, name, 2, color);
+                label(f, x, 184, desc, 1, PAPER);
+                label(f, x, 208, ["FREE", "FREE", "6 GOLD   +1 HP"][j], 1, color);
+            }
+            hint(f, "PICK ONE   /   EQUIPMENT LASTS ALL RUN");
         } else if fx.time < self.until {
             hint(f, self.message)
         } else if self.path.len() > 1 && !self.dash {
@@ -418,7 +679,18 @@ impl Play for Dungeon {
                 hint(f, "RELEASE TO DASH   /   BACKTRACK TO UNDO")
             }
         } else {
-            hint(f, if self.keys() == 0 { "DOOR OPEN!   /   TRACE TO GO" } else { "DRAG FROM HERO   /   MATCH FOES + GET KEYS" })
+            if self.boss > 0 {
+                hint(f, "CHAIN FOES TO HIT BOSS   /   AVOID RED RIMS");
+                return;
+            }
+            hint(
+                f,
+                if self.keys() == 0 && self.boss == 0 {
+                    "DOOR OPEN!   /   TRACE TO GO"
+                } else {
+                    "DRAG FROM HERO   /   MATCH FOES + GET KEYS"
+                },
+            )
         }
     }
 }
@@ -440,6 +712,47 @@ mod tests {
         }
     }
     #[test]
+    fn random_floors_allow_a_no_gear_clear_and_keep_detours() {
+        for seed in 0..150 {
+            for depth in 1..DEPTH {
+                let mut g = Dungeon::new();
+                g.seed = seed;
+                g.floor = depth;
+                g.load();
+                let (_, p) = floor_plan(seed, depth);
+                assert!(g.tiles.contains(&b'G') && g.tiles.contains(&b'!'));
+                let mut fx = Fx::default();
+                for path in [&p[..4], &p[3..7], &p[6..]] {
+                    draw(&mut g, &mut fx, path);
+                }
+                assert_eq!((g.pos, g.keys(), g.boss), (p[7], 0, 0), "{seed} {depth}");
+                assert!(g.choice || fx.end == Some(true));
+            }
+        }
+    }
+    #[test]
+    fn mixing_elements_and_charged_abilities_have_distinct_effects() {
+        let mut g = Dungeon::new();
+        let mut fx = Fx::default();
+        g.tiles.fill(b'.');
+        g.tiles[17] = b'r';
+        g.tiles[18] = b'b';
+        draw(&mut g, &mut fx, &[16, 17]);
+        draw(&mut g, &mut fx, &[17, 18]);
+        assert_eq!(g.shield, 1);
+        fx.hero = Character::Link;
+        g.charge = 4;
+        g.use_skill(&mut fx);
+        assert_eq!(g.shield, 3);
+        g.use_skill(&mut fx);
+        assert_eq!(g.shield, 3);
+        fx.hero = Character::Banjo;
+        g.hp = 2;
+        g.charge = 4;
+        g.use_skill(&mut fx);
+        assert_eq!(g.hp, 4);
+    }
+    #[test]
     fn mixed_foes_require_prism_and_undo_is_free() {
         let mut g = Dungeon::new();
         let mut fx = Fx::default();
@@ -455,24 +768,20 @@ mod tests {
     fn doors_require_keys_and_every_floor_can_be_cleared() {
         let mut g = Dungeon::new();
         let mut fx = Fx::default();
-        let plans: &[&[&[usize]]] = &[
-            &[&[16, 17, 18, 11, 4, 5, 6, 7], &[7, 15, 23, 31, 39]],
-            &[&[16, 9, 10, 11, 4], &[4, 5, 6, 7], &[7, 15, 23, 31, 39]],
-            &[&[0, 1, 2, 3], &[3, 11, 19], &[19, 20, 21, 14, 7], &[7, 15, 23, 31, 39]],
-            &[&[19, 10, 2, 1, 0], &[0, 1, 2, 3, 4, 12, 20], &[20, 21, 14, 6], &[6, 7, 15, 23, 31, 39]],
-            &[&[17, 8, 0], &[0, 8, 16, 24, 32], &[32, 33, 34, 26, 18], &[18, 19, 20, 21, 14, 7], &[7, 15, 23, 22, 30, 38, 39]],
-        ];
-        for (floor, plan) in plans.iter().enumerate() {
-            for path in *plan {
-                draw(&mut g, &mut fx, path);
-                assert_eq!(g.pos, *path.last().unwrap(), "floor {floor} {path:?}");
-                assert_ne!(fx.end, Some(false))
-            }
-            assert_eq!(g.keys(), 0);
-            if floor < 4 {
-                assert!(g.choice);
-                g.tick(0.02, Input { choice: Some(if floor == 0 { 1 } else { 0 }), ..Default::default() }, &mut fx);
-            }
+        g.pos = 38;
+        draw(&mut g, &mut fx, &[38, 39]);
+        assert_eq!(g.pos, 38);
+        g.load();
+        draw(&mut g, &mut fx, &[16, 17, 18, 11, 4, 5, 6, 7]);
+        draw(&mut g, &mut fx, &[7, 15, 23, 31, 39]);
+        for depth in 1..DEPTH {
+            assert!(g.choice);
+            g.tick(0.01, Input { choice: Some(0), ..Default::default() }, &mut fx);
+            let (_, p) = floor_plan(g.seed, depth);
+            draw(&mut g, &mut fx, &p[..4]);
+            draw(&mut g, &mut fx, &p[3..7]);
+            draw(&mut g, &mut fx, &p[6..]);
+            assert_eq!(g.pos, p[7]);
         }
         assert_eq!(fx.end, Some(true));
     }

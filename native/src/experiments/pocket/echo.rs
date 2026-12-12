@@ -5,17 +5,29 @@ use super::{
 };
 use crate::experiments::foes::Species;
 
+use bevy::{camera::ScalingMode, math::vec3, prelude::*};
 type Pos = (i32, i32);
 // Capitals are record plates, lowercase is the linked gate. A guard alternates
 // between ! and the square to its right. The star is always the goal.
-const ROOMS: [[&str; 5]; 6] = [
+const ROOMS: [[&str; 5]; 9] = [
     ["#########", "#.A######", "#.#######", "#S..a..$#", "#########"],
     ["#....A###", "#.#######", "#S.a...$#", "#########", "#########"],
     ["#####..B#", "#####.###", "#S..a..b$", "#.#######", "#..A#####"],
     ["#A#######", "#.##...B#", "#.##!.###", "#S.a..b.$", "#########"],
     ["####...C#", "#A##b####", "#.##....B", "#S..a####", "###....c$"],
     ["#...A#.B#", "#.##...##", "#S.a.!..#", "##c###b##", "##..$#C##"],
+    ["#..A#####", "#.#######", "#S.a~~.$#", "###.#####", "##+.#####"],
+    ["#A##...B#", "#.##.#..#", "#S.a~~.b$", "##.###.##", "##+###.##"],
+    ["#A##..B##", "#.##.####", "#S.a~~bc$", "##.###.##", "##+###C##"],
 ];
+const NAMES: [&str; 9] =
+    ["GALLERY", "CLOCK HALL", "TWIN LOCK", "WATCHPOST", "CASCADE", "CROSSROADS", "SKY FERRY", "LIFT SHAFT", "CROWN VAULT"];
+const PAR: [usize; 9] = [9, 16, 23, 23, 35, 42, 12, 21, 31];
+const UNDO: R = R::new(12, 188, 90, 48);
+const MAP: R = R::new(12, 60, 90, 44);
+fn door(n: usize) -> R {
+    R::new(80 + (n as i32 % 3) * 162, 63 + (n as i32 / 3) * 62, 154, 54)
+}
 const RECORD: R = R::new(538, 106, 90, 64);
 const RESET: R = R::new(12, 119, 90, 55);
 const WAIT: R = R::new(538, 187, 90, 50);
@@ -31,6 +43,10 @@ fn tile(level: usize, c: u8) -> Option<Pos> {
 }
 pub(super) struct Vault {
     level: usize,
+    cleared: u16,
+    medals: u16,
+    map: bool,
+    treasure: bool,
     route: Vec<Pos>,
     echoes: [Vec<Pos>; 3],
     moves: usize,
@@ -47,6 +63,10 @@ impl Vault {
     fn room(level: usize) -> Self {
         Self {
             level,
+            cleared: 0,
+            medals: 0,
+            map: false,
+            treasure: false,
             route: vec![tile(level, b'S').unwrap()],
             echoes: Default::default(),
             moves: 0,
@@ -55,6 +75,35 @@ impl Vault {
             until: 0.,
             clear: false,
             last_step: -1.,
+        }
+    }
+    fn enter(&mut self, level: usize) {
+        let (cleared, medals) = (self.cleared, self.medals);
+        *self = Self::room(level);
+        self.cleared = cleared;
+        self.medals = medals;
+    }
+    fn unlocked(&self, n: usize) -> bool {
+        let done = |j: usize| self.cleared & (1 << j) != 0;
+        match n {
+            0 => true,
+            1 | 6 => done(0),
+            2 | 3 => done(1),
+            4 | 5 => done(2) && done(3),
+            7 => done(6),
+            8 => done(4) && done(5) && done(7),
+            _ => false,
+        }
+    }
+    fn ferry(&self, t: usize) -> Option<Pos> {
+        tile(self.level, b'~').map(|(x, y)| (x + [0, 0, 1, 1][t % 4], y))
+    }
+    fn step(&self, p: Pos, d: Pos, t: usize) -> Option<Pos> {
+        let dest = if d == (0, 0) && cell(self.level, p) == b'~' { self.ferry(t)? } else { (p.0 + d.0, p.1 + d.1) };
+        match cell(self.level, dest) {
+            b'#' => None,
+            b'~' if self.ferry(t) != Some(dest) => None,
+            _ => Some(dest),
         }
     }
     fn here(&self) -> Pos {
@@ -89,12 +138,18 @@ impl Vault {
     }
     fn walk(&mut self, (dx, dy): Pos, fx: &mut Fx) {
         let (x, y) = self.here();
-        let next = (x + dx, y + dy);
         let t = self.route.len();
-        let c = cell(self.level, next);
         self.until = 0.;
-        if c == b'#' {
-            self.say("WALL   /   TRY ANOTHER WAY", fx);
+        let Some(next) = self.step((x, y), (dx, dy), t) else {
+            self.say(
+                if cell(self.level, (x + dx, y + dy)) == b'~' { "WAIT FOR THE LIFT" } else { "WALL   /   TRY ANOTHER WAY" },
+                fx,
+            );
+            return;
+        };
+        let c = cell(self.level, next);
+        if c == b'$' && (0..3).any(|j| tile(self.level, b'A' + j as u8).is_some() && !self.open(j, t)) {
+            self.say("POWER ALL PLATES FIRST", fx);
             return;
         }
         if (b'a'..=b'c').contains(&c) && !self.open((c - b'a') as usize, t) {
@@ -114,13 +169,27 @@ impl Vault {
         self.route.push(next);
         self.last_step = fx.time;
         fx.cue = Some("footstep");
+        if c == b'+' && !self.treasure {
+            self.treasure = true;
+            self.say("TIME SHARD   /   PAR +6", fx);
+            fx.cue = Some("coin");
+        }
         if c == b'$' {
-            fx.score += 1500 - 20 * self.moves.min(65) as u32;
+            let bit = 1 << self.level;
+            if self.cleared & bit == 0 {
+                fx.score += 1500 - 20 * self.moves.min(65) as u32;
+            }
+            self.cleared |= bit;
+            if self.moves <= PAR[self.level] + 6 * self.treasure as usize && self.medals & bit == 0 {
+                self.medals |= bit;
+                fx.score += 500;
+            }
             self.clear = true;
             let (a, b) = xy(next);
             fx.burst(a, b, GOLD);
             fx.cue = Some("star_sound");
             if self.level + 1 == ROOMS.len() {
+                fx.summary = format!("{} GOLD TIMES   /   9 VAULTS", self.medals.count_ones());
                 fx.end = Some(true)
             }
         }
@@ -131,14 +200,39 @@ impl Play for Vault {
         self.drag = None
     }
     fn tick(&mut self, _: f32, i: Input, fx: &mut Fx) {
-        if self.clear {
+        if self.map {
+            if let Some(n) = (0..9).find(|&n| i.hit(door(n)) && self.unlocked(n)) {
+                self.enter(n);
+                fx.cue = Some("teleport");
+            } else if i.accept {
+                if let Some(n) = (0..9).find(|&n| self.unlocked(n) && self.cleared & (1 << n) == 0) {
+                    self.enter(n);
+                }
+            } else if i.press && !self.clear {
+                self.map = false;
+            }
+            return;
+        }
+        if i.hit(MAP) || self.clear {
             if i.press || i.accept {
-                *self = Self::room(self.level + 1)
+                self.map = true;
+                self.drag = None;
+            }
+            return;
+        }
+        if i.hit(UNDO) || i.choice == Some(0) {
+            if self.route.len() > 1 {
+                self.route.pop();
+                self.treasure = self.route.iter().chain(self.echoes.iter().flatten()).any(|&p| cell(self.level, p) == b'+');
+                self.last_step = -1.;
+                self.moves = self.moves.saturating_sub(1);
+                self.say("REWOUND ONE TURN", fx);
+                fx.cue = Some("teleport");
             }
             return;
         }
         if i.hit(RESET) || i.choice == Some(1) {
-            *self = Self::room(self.level);
+            self.enter(self.level);
             return;
         }
         if i.hit(RECORD) || i.accept {
@@ -172,160 +266,12 @@ impl Play for Vault {
         }
     }
     fn paint(&self, f: &mut Fb, fx: &Fx, scene: &mut Scene) {
-        let t = self.route.len() - 1;
-        let glow = COLORS[self.level % 3];
-        gradient(f, 0, 320, INK, mix(INK, glow, 0.45));
-        if scene.sky(f, ["bbh", "wdw", "bits"][self.level % 3], 0, 320, 160 * self.level as i32) {
-            rect(f, 0, 32, 640, 288, with_alpha(INK, 86));
-        }
-        for x in [56, 584] {
-            for j in 0..7 {
-                let r = 8. + (j as f32 * 12. + fx.time * 9.) % 84.;
-                f.ring(x as f32, 160., r, 1., mix(INK, glow, 0.4));
-            }
-            for j in 0..3 {
-                let col = COLORS[j];
-                if tile(self.level, b'A' + j as u8).is_some() {
-                    let u = x + j as i32 * 25 - 25;
-                    if x == 56 {
-                        jewel(f, u, 81, 11, if self.echoes[j].is_empty() { mix(INK, col, 0.32) } else { col });
-                    }
-                }
-            }
-        }
-        bar(f, &format!("ECHO HEIST  {}/6", self.level + 1), fx.score, 0);
-        label(f, 515, 11, &format!("{} MOVES", self.moves), 1, ICE);
-        panel(f, R::new(109, 40, 422, 239), VIOLET);
-        for i in 0..45 {
-            let p = (i % 9, i / 9);
-            let (x, y) = xy(p);
-            let c = cell(self.level, p);
-            rect(f, x - 22, y - 22, 44, 44, if i % 2 == 0 { rgb(0x43486c) } else { rgb(0x3a4064) });
-            let r = R::new(x - 22, y - 22, 44, 44);
-            if scene.draw(f, "tile", r) {
-                f.rect(r, with_alpha(rgb(0x706e99), 216));
-            }
-            f.hline(x - 21, y - 21, 42, rgb(0x8996be));
-            match c {
-                b'#' => {
-                    if scene.draw(f, "stone", r) {
-                        f.rect(r, with_alpha(INK, 168));
-                        f.hline(x - 21, y - 21, 42, rgb(0x6a658a));
-                        rect(f, x - 22, y + 15, 44, 7, with_alpha(INK, 160));
-                        if i % 8 == 0 {
-                            scene.draw(f, "crate", r.inflate(-3));
-                        }
-                        continue;
-                    }
-                    rect(f, x - 22, y - 22, 44, 44, rgb(0x191936));
-                    for j in 0..3 {
-                        let w = if j == 1 { 12 } else { 27 };
-                        for (left, n) in [(x - 21, w), (x - 20 + w, 41 - w)] {
-                            rect(f, left, y - 23 + j * 12, n, 11, rgb(0x29274c));
-                            f.hline(left, y - 23 + j * 12, n, rgb(0x383862))
-                        }
-                    }
-                    if i % 7 == 0 {
-                        star(f, x, y, 5, GOLD);
-                        f.disc(x as f32, y as f32, 13., with_alpha(GOLD, 35))
-                    }
-                }
-                b'A'..=b'C' | b'a'..=b'c' => {
-                    let j = (c.to_ascii_uppercase() - b'A') as usize;
-                    let tint = COLORS[j];
-                    if c.is_ascii_uppercase() {
-                        f.ring(x as f32, y as f32, 17., 3., tint);
-                    } else if !self.open(j, t) {
-                        for k in -2..=2 {
-                            rect(f, x + k * 9 - 2, y - 21, 5, 42, tint)
-                        }
-                        rect(f, x - 11, y - 10, 22, 21, INK);
-                    } else {
-                        f.hline(x - 20, y + 18, 40, tint);
-                    }
-                    label(f, x, y - 7, &(c.to_ascii_uppercase() as char).to_string(), 2, tint);
-                }
-                b'$' => {
-                    f.disc(x as f32, y as f32, 20., with_alpha(GOLD, 68));
-                    if !scene.prop(Prop::Star, x as f32, y as f32, 36., 0.65 * (fx.time * 2.).sin()) {
-                        star(f, x, y, 17, GOLD);
-                    }
-                    star(f, x + 12, y - 10, 4, PAPER)
-                }
-                _ => (),
-            }
-        }
-        if let Some(p) = self.guard(t + 1) {
-            let (x, y) = xy(p);
-            label(f, x, y - 7, "!", 2, ROSE);
-        }
-        if let Some(p) = self.guard(t) {
-            let (x, y) = xy(p);
-            f.ring(x as f32, y as f32, 20., 2., ROSE);
-            if !scene.foe(
-                1,
-                if self.level % 2 == 0 { Species::Grublin } else { Species::Octorok },
-                x as f32,
-                y as f32 + 15.,
-                11.,
-                fx.time,
-            ) && !scene.prop(Prop::Goomba, x as f32, y as f32, 34., 0.)
-            {
-                imp(f, x, y, 3, ROSE);
-            }
-        }
-        for (j, path) in self.echoes.iter().enumerate() {
-            if path.is_empty() {
-                continue;
-            }
-            for &p in path.iter().take(t) {
-                let (x, y) = xy(p);
-                f.disc(x as f32, y as f32, 2., COLORS[j])
-            }
-            let p = path[t.min(path.len() - 1)];
-            let (x, y) = xy(p);
-            f.disc(x as f32, y as f32, 17., with_alpha(COLORS[j], 118));
-            if !scene.draw(f, "boo", R::new(x - 15, y - 15, 30, 30)) && !scene.prop(Prop::Boo, x as f32, y as f32, 25., 0.) {
-                hero(f, x - 4, y, 2, COLORS[j]);
-            }
-            if !self.open(j, t) {
-                let (a, b) = xy(*path.last().unwrap());
-                label(f, a + 12, b + 8, &(path.len() - 1 - t).to_string(), 1, PAPER)
-            }
-        }
-        let (x, y) = xy(self.here());
-        let u = ((fx.time - self.last_step) * 9.).min(1.);
-        let (a, b) = xy(self.route[t.saturating_sub(1)]);
-        let px = x as f32 + (a - x) as f32 * (1. - u);
-        let py = y as f32 + (b - y) as f32 * (1. - u) - 12. * u * (1. - u);
-        if !scene.player(px, py + 17., 38., 0.42 * (x - a).signum() as f32, 0., if u < 1. { u } else { 0. }) {
-            hero(f, px as i32, py as i32, 3, ROSE);
-        }
-        if !self.clear {
-            scene.foe(2, Species::Grublin, 58., 254., 15., fx.time);
-            scene.foe(3, Species::Octorok, 581., 88., 14., fx.time);
-        }
-        let plate = cell(self.level, self.here());
-        let on = (b'A'..=b'C').contains(&plate) && self.echoes[(plate - b'A') as usize].is_empty();
-        button(f, RESET, "RESET", PAPER);
-        button(f, RECORD, "RECORD", if on { GOLD } else { ICE });
-        button(f, WAIT, "WAIT", PAPER);
-        hint(
-            f,
-            if self.clear {
-                "STAR TAKEN!   /   TAP FOR NEXT VAULT"
-            } else if on {
-                "TAP RECORD TO LEAVE AN ECHO"
-            } else if fx.time < self.until {
-                self.notice
-            } else if self.echoes[0].is_empty() {
-                "SWIPE TO A PLATE   /   RECORD YOUR ROUTE"
-            } else {
-                "OPEN MATCHING GATES   /   REACH THE STAR"
-            },
-        );
+        self.draw(f, fx, scene);
     }
 }
+
+#[path = "vault.rs"]
+mod vault;
 
 #[cfg(test)]
 mod tests {
@@ -352,9 +298,12 @@ mod tests {
                         continue;
                     }
                     for d in [(1, 0), (0, 1), (-1, 0), (0, -1), (0, 0)] {
-                        let next = (p.0 + d.0, p.1 + d.1);
+                        let Some(next) = g.step(p, d, n) else { continue };
                         let c = cell(level, next);
-                        if c == b'#' || ((b'a'..=b'c').contains(&c) && !g.open((c - b'a') as usize, n)) {
+                        if (c == b'$' && goal != b'$')
+                            || c == b'#'
+                            || ((b'a'..=b'c').contains(&c) && !g.open((c - b'a') as usize, n))
+                        {
                             continue;
                         }
                         if g.guard(n) == Some(next) || g.guard(n - 1) == Some(next) && g.guard(n) == Some(p) {
@@ -371,7 +320,21 @@ mod tests {
                 }
             }
             assert!(g.clear);
+            assert_ne!(g.medals & (1 << level), 0, "room {level} must allow gold");
         }
+    }
+    #[test]
+    fn map_connects_both_wings_and_lift_carries_a_waiting_player() {
+        let mut g = Vault::new();
+        assert!(!g.unlocked(8));
+        g.cleared = 1;
+        assert!(g.unlocked(1) && g.unlocked(6));
+        g.cleared = 0xff;
+        assert!(g.unlocked(8));
+        g.enter(6);
+        assert_eq!(g.cleared, 0xff);
+        assert_eq!(g.step((4, 2), (0, 0), 2), Some((5, 2)));
+        assert_eq!(g.step((3, 2), (1, 0), 2), None);
     }
     #[test]
     fn route_replays_one_step_per_move_and_wait_opens_gate() {

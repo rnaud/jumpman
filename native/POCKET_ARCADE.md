@@ -1,31 +1,60 @@
 # Pocket Arcade
 
-Choose a game, pick a character from your imported roster and tap Ready. All four games support landscape play and save your best score locally. A mouse substitutes for a finger on desktop.
+Choose a game, pick a character from your imported roster and tap Ready. All four games support landscape play and save your best score locally. A mouse substitutes for a finger on desktop. Tap the results screen to play again.
 
-| Game | Launch key | Controls |
+| Game | Launch key | Touch controls |
 | --- | --- | --- |
-| Starbreaker | starbreaker | Drag horizontally anywhere to return the ball. Tap an upgrade between waves. |
-| Echo Heist | echoheist | Swipe one step or tap to wait. Record your route on a plate. Your echo retraces it as you move. |
-| Avalanche | avalanche | Hold the left or right side to carve. Hold both to tuck, then release to jump. Desktop uses the arrow keys. |
-| Dungeon Chain | dungeonchain | Trace from the hero across adjacent tiles. Double back to undo, lift to dash. |
+| Avalanche | avalanche | Pick a peak and board. Hold either side to steer. Hold both to tuck, then release to jump. |
+| Dungeon Chain | dungeonchain | Trace from the hero across adjacent tiles. Double back to undo, lift to dash. Tap the charged skill on the left. |
+| Echo Heist | echoheist | Swipe one step or tap to wait. Tap Record on a plate to leave an echo. |
+| Starbreaker | starbreaker | Tap to serve, drag horizontally anywhere to return the ball. Tap an upgrade between waves. |
 
-## How to play
+## Avalanche
 
-**Starbreaker.** Aim with the edge of the paddle. A streak lasts until you return a ball. In waves two and five, hit the gold star on the third hit or later in a streak to uncover a timed bonus room. Clear the room in one serve for a heart. The third and sixth waves have moving guardians. On desktop, you can also steer with the arrow keys and choose powers with 1, 2 or 3.
+Race three rivals down Sunrise Pass (1,200 m), Glacier Bowl (1,500 m) or Nightfall (1,800 m). Watch the snow gap at the bottom. A crash costs speed and ten metres of breathing room. Steer around trees, jump over logs and hold a turn in the air to land a spin or double spin.
 
-**Echo Heist.** Reach the star in each of six vaults. Leave a recording on a lettered plate to unlock its gate on the same turn of your next trip. An echo stays on its plate after replaying the last step. A guard's next position is marked with an exclamation point. Wait to let it pass. Getting caught sends you back to the entrance with your echoes intact. Reset clears the current room's recordings.
+Commit to a side before each fork. The rail offers a safe speed boost. On the express side, clear the log and pass through the second gold arch without crashing to skip 18 metres. The purple board replays your fastest finish on that peak.
 
-**Avalanche.** Finish the 1,200 metre run before the snow catches you. Flags, rail grinds, ramps and ice tunnels add points and increase the gap. Steer in the air for a spin. Logs can be jumped, trees must be avoided and deep snow on the edges slows the board. The ghost on the purple board replays your fastest finish.
+Carver turns quickly. Finish one peak to unlock Jet for faster tucks and a second distinct peak to unlock Cloud for longer jumps. Tap the board name to cycle through your collection. On desktop, 1–3 select a peak and the arrow keys steer and tuck.
 
-**Dungeon Chain.** Collect every key and reach the door within ten moves per floor. Trace horizontally, vertically or diagonally through one color of foe. Blasts clear neighboring foes. A dash ending beside any surviving foe costs a heart. Longer chains score more. Between floors, choose healing or an upgrade. Prism allows one color change per dash. Ward protects a dash that clears at least three foes.
+## Dungeon Chain
+
+Find every key and reach the door in ten moves per floor. After the opening floor, the next seven layouts change each run. Trace horizontally, vertically or diagonally through foes of one color. Blast tiles clear nearby foes. Landing beside a surviving foe or in a guardian's marked attack costs a heart. Chains damage the guardians on floors 3, 6 and 8. Defeat them before entering the door.
+
+Change colors between consecutive attacks to trigger a reaction. Red and blue grant a shield, blue and violet grant a move, and red and violet deal two extra damage and award 300 points. Defeating four enemies charges a character skill.
+
+| Hero | Skill |
+| --- | --- |
+| Mario | Mix all colors in one dash |
+| Bowser | Clear adjacent foes |
+| Link | Block two hits |
+| Young Link | Gain two moves |
+| Banjo | Recover two hearts |
+| Smash fighters | Double damage and chain score for a dash |
+
+Between floors, rest for three hearts, take free equipment or spend six gold for the other offer and a heart. Prism allows one color change per dash, Ward protects chains of three kills, Boots add two moves per floor, Fang heals on four kills, Orb doubles charge and Crown doubles chain points. Equipment lasts until the run ends.
+
+## Echo Heist
+
+Reach the star in each of nine vaults. Record a route on a lettered plate. Your echo repeats one step per turn and holds the plate at the end of its route. Up to three recordings move together. The number on a gate counts down to opening. Wait for a guard to pass or ride a moving platform by waiting on it.
+
+Undo rewinds your current route by one turn. Getting caught returns you to the entrance with your recordings intact. Reset or re-enter a vault to start it over. The map tracks cleared vaults and gold medals for the run. The Gallery opens two paths. Clear both wings to unlock the Crown Vault.
+
+Every step and wait counts toward par, including the routes you record. Collecting a time shard adds six turns to the gold target. On desktop use the arrows to move, Space to record, 1 to undo and 2 to reset.
+
+## Starbreaker
+
+Aim with the paddle edges and break wooden barriers to open bank shots. Catch gold drops for five seconds of double damage. Avoid red attacks from the three-phase guardians on waves 3, 6 and 9. A streak lasts until a paddle return. On waves 2, 5 and 8, break the star on the third hit or later in a streak to unlock a 12-second bonus room. Clear it in one serve to earn a heart.
+
+Choose from eight upgrades across nine waves. Ember and Storm combine into Firestorm for stronger secondary hits. Fork and Ghost form Phantom Fork to split more frequently. Frost and Anchor form Ice Wall to convert red attacks into a damage boost. On desktop use the arrows to steer and 1–3 to choose an upgrade.
 
 ## Native checks
 
-From `native/`, launch a mode with `JUMPMAN_EXPERIMENT=echoheist cargo run --release -- bob` after importing your own game data. Substitute any launch key above. On a desktop, set `JUMPMAN_WINDOW=874x402 JUMPMAN_TOUCH=1` to check the landscape layout. Tap the results screen to restart. The boards use the same animated models as the character picker and share the enemy renderer with Relic Descent and Gem Clash.
+From `native/`, launch a mode with `JUMPMAN_EXPERIMENT=echoheist cargo run --release -- bob` after importing your own game data. Substitute any launch key above. Set `JUMPMAN_WINDOW=874x402 JUMPMAN_TOUCH=1` for the phone layout. Set `JUMPMAN_ARCADE_SEED=42` to reproduce Dungeon Chain floors and Starbreaker drafts.
 
-The game reads the player’s imports at runtime. Super Mario 64 supplies the skyboxes, props and base cast. Mario Kart 64 adds item graphics and Frappe Snowland scenery. Banjo-Kazooie and Ocarina of Time add enemies and playable characters. Installed Smash fighters use the same roster and animation clips as the character picker. Missing optional imports leave the base game playable.
+The game reads the player’s imports at runtime. Super Mario 64 supplies skyboxes, props and the base cast. Mario Kart 64 adds item graphics, floor tiles and Frappe Snowland scenery. Banjo-Kazooie and Ocarina of Time add enemies and playable characters. Imported Smash fighters use the roster and animation clips from the character picker. Check each game with the available imports, then use `JUMPMAN_MISSING_GAMES=oot,mk64,bk,ssb64` with the base character to exercise fallbacks. Never package imported data with the app.
 
-Run `cargo test --release --lib -- pocket:: mode_icons:: shell::retro:: shell::screens::tests::` for gameplay, touch and menu checks. The tests include complete routes, steering, two-finger input, pause, and cancellation.
+Run `cargo test --release --lib -- pocket:: experiments::foes:: mode_icons:: shell::retro:: shell::screens::tests:: shell::tests:: fresh_start_tests::` for race finishes, generated dungeon routes, vault gold targets, full wave clears, touch controls, pause and menu checks.
 
 ## Saved for later
 

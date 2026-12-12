@@ -24,7 +24,7 @@ use bevy::{
 };
 use std::collections::{HashMap, HashSet};
 
-const LAYER: usize = 9;
+pub(super) const LAYER: usize = 9;
 const UNIT: f32 = 0.04;
 fn position(x: f32, y: f32, z: f32) -> Vec3 {
     Vec3::new((x - 320.) * UNIT, (160. - y) * UNIT, z)
@@ -69,11 +69,12 @@ pub(super) struct Scene {
     who: Option<Character>,
     slot: Option<select::Slot>,
     initialized: bool,
-    hero: Option<(Transform, f32)>,
+    pub(super) hero: Option<(Transform, f32)>,
     props: HashMap<Prop, Pool>,
     available: HashSet<Species>,
     foes: Vec<FoeItem>,
-    textures: HashMap<&'static str, Fb>,
+    pub world: super::world::World,
+    pub textures: HashMap<&'static str, Fb>,
 }
 
 fn png(path: &std::path::Path) -> Option<Fb> {
@@ -112,7 +113,7 @@ impl Scene {
         };
         use ExperimentId::*;
         let skies: &[&'static str] = match id {
-            Avalanche => &["ccm"],
+            Avalanche => &["ccm", "clouds", "bits"],
             EchoHeist => &["bbh", "wdw", "bits"],
             Starbreaker => &["bits", "clouds", "bitfs", "wdw"],
             _ => &["bitfs", "bbh", "bidw"],
@@ -121,6 +122,7 @@ impl Scene {
             add(sky, format!("extracted/textures/skyboxes/{sky}.png"));
         }
         if id == Avalanche {
+            add("crate", "extracted/actors/breakable_box/cork_box_surface.rgba16.png".into());
             add("pine", "extracted/actors/tree/snowy_pine_tree.rgba16.png".into());
             // Frappe Snowland's billboard is two adjacent half-width textures.
             if content.has(Game::Mk64) {
@@ -136,6 +138,11 @@ impl Scene {
             add("stone", "extracted/actors/thwomp/thwomp_surface.rgba16.png".into());
             add("crate", "extracted/actors/breakable_box/cork_box_surface.rgba16.png".into());
             add("tile", "../public/mk64/gLRTextureCheckerboardBlueGray.png".into());
+            if id == EchoHeist {
+                for (i, key) in ["flame0", "flame1", "flame2", "flame3"].into_iter().enumerate() {
+                    add(key, format!("extracted/actors/flame/flame_{}.ia16.png", i * 2));
+                }
+            }
             for item in ["red-shell", "triple-green-shell", "thunder-bolt", "blue-shell", "mushroom", "boo", "star"] {
                 add(item, format!("../public/mk64/hud-item-{item}.png"));
             }
@@ -151,6 +158,7 @@ impl Scene {
         }
     }
     pub fn clear(&mut self) {
+        self.world.reset();
         self.hero = None;
         self.foes.clear();
         for pool in self.props.values_mut() {
@@ -195,6 +203,32 @@ impl Scene {
                 .with_scale(Vec3::splat(size)),
             jump,
         ));
+        true
+    }
+    pub fn actor(&mut self, p: Vec3, h: f32, rotation: Quat, jump: f32) {
+        if self.player(0., 0., h / UNIT, 0., 0., jump) {
+            if let Some((t, _)) = &mut self.hero {
+                t.translation = p;
+                t.rotation = rotation;
+            }
+        }
+    }
+    pub fn object(&mut self, kind: Prop, at: Vec3, span: f32, yaw: f32) -> bool {
+        let Some(pool) = self.props.get_mut(&kind) else { return false };
+        let (_, size, offset) = kind.spec();
+        pool.placements.push(
+            Transform::from_translation(at - Vec3::Y * span * offset)
+                .with_rotation(Quat::from_rotation_y(yaw))
+                .with_scale(Vec3::splat(span / size)),
+        );
+        true
+    }
+    pub fn monster(&mut self, id: u32, species: Species, p: Vec3, r: f32, age: f32) -> bool {
+        if !self.foe(id, species, 0., 0., r / UNIT, age) {
+            return false;
+        }
+        let item = self.foes.last_mut().unwrap();
+        item.pos = p + Vec3::Y * (item.pos.y - 160. * UNIT);
         true
     }
     pub fn prop(&mut self, prop: Prop, x: f32, y: f32, span: f32, yaw: f32) -> bool {
@@ -276,6 +310,7 @@ pub(super) fn sync(
         commands.spawn((XpEntity, Models, GlobalZIndex(36), node.clone(), ImageNode::new(target.clone())));
         commands.spawn((
             XpEntity,
+            super::world::Lens,
             Camera3d::default(),
             Camera { order: -4, clear_color: ClearColorConfig::Custom(Color::NONE), ..default() },
             RenderTarget::Image(target.into()),
@@ -372,13 +407,12 @@ mod tests {
             session.scene.available.extend(crate::experiments::foes::SPECIES);
             session.render();
             let (hero, _) = session.scene.hero.expect("board should position the selected rig");
-            assert!(hero.translation.x.abs() < 320. * UNIT && hero.translation.y.abs() < 160. * UNIT);
-            let height = match game {
-                ExperimentId::Avalanche => 64.,
-                ExperimentId::EchoHeist => 38.,
-                _ => 39.,
-            };
-            assert_eq!(hero.scale.x, select::model_scale(Character::Banjo, height * UNIT));
+            assert!(hero.translation.is_finite() && hero.scale.x > 0.);
+            if matches!(game, ExperimentId::EchoHeist | ExperimentId::Avalanche) {
+                assert!(session.scene.world.view.is_some());
+            } else {
+                assert_eq!(hero.scale.x, select::model_scale(Character::Banjo, 39. * UNIT));
+            }
             assert!(!session.scene.foes.is_empty());
             session.fx.end = Some(true);
             session.render();

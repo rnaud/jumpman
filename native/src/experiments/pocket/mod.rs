@@ -6,6 +6,7 @@ mod echo;
 mod scene;
 mod snow;
 mod star;
+mod world;
 use super::{store, Experiment, ExperimentId, ExperimentSlot, Host};
 use crate::{
     safe_area::SafeArea,
@@ -21,6 +22,13 @@ use bevy::{
     window::PrimaryWindow,
 };
 use scene::Scene;
+
+fn run_seed() -> u64 {
+    std::env::var("JUMPMAN_ARCADE_SEED")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64))
+}
 
 #[derive(Default, Clone, Copy)]
 struct Input {
@@ -43,6 +51,8 @@ impl Input {
 struct Fx {
     time: f32,
     score: u32,
+    summary: String,
+    hero: crate::characters::Character,
     end: Option<bool>,
     cue: Option<&'static str>,
     sparks: Vec<(i32, i32, Rgba, f32)>,
@@ -105,6 +115,7 @@ impl Session {
         if self.fx.end.is_some() {
             if (i.press || i.accept) && self.fx.time - self.ended_at > 0.42 {
                 let mut next = Self::new(self.id);
+                next.fx.hero = self.fx.hero;
                 std::mem::swap(&mut next.scene, &mut self.scene);
                 *self = next;
             }
@@ -124,7 +135,7 @@ impl Session {
         let f = &mut self.canvas;
         self.scene.clear();
         self.game.paint(f, &self.fx, &mut self.scene);
-        self.fx.draw(f);
+        self.fx.draw(self.scene.world.hud.as_mut().unwrap_or(f));
         if let Some(won) = self.fx.end {
             self.scene.clear();
             rect(f, 0, 0, 640, 320, with_alpha(INK, 148));
@@ -132,6 +143,9 @@ impl Session {
             label(f, 320, 91, &self.id.title().to_uppercase(), 2, ICE);
             label(f, 320, 121, if won { "VICTORY!" } else { "GAME OVER" }, 4, if won { GOLD } else { ROSE });
             label(f, 320, 169, &format!("SCORE {}   BEST {}", self.fx.score, self.best), 2, PAPER);
+            if !self.fx.summary.is_empty() {
+                label(f, 320, 191, &self.fx.summary, 1, GOLD);
+            }
             label(f, 320, 210, "TAP TO PLAY AGAIN", 2, ICE);
         }
     }
@@ -154,6 +168,7 @@ impl Experiment for Arcade {
         host.hud.clear();
         let mut session = Session::new(self.0);
         session.scene.select(host.character);
+        session.fx.hero = host.character;
         host.commands.insert_resource(session);
         host.spawn((
             GlobalZIndex(34),
@@ -173,8 +188,10 @@ impl Experiment for Arcade {
 pub(super) struct ArcadePlugin;
 impl Plugin for ArcadePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(PreUpdate, overlay.after(bevy::input::InputSystems))
-            .add_systems(Update, (play, scene::sync).chain().after(super::run_frame).before(super::foes_view::sync_foes));
+        app.add_systems(PreUpdate, overlay.after(bevy::input::InputSystems)).add_systems(
+            Update,
+            (play, scene::sync, world::present).chain().after(super::run_frame).before(super::foes_view::sync_foes),
+        );
     }
 }
 fn overlay(session: Option<Res<Session>>, mut tc: ResMut<TouchControls>, mut owned: Local<bool>) {
@@ -322,6 +339,7 @@ mod phone_tests {
             .add_message::<TouchInput>()
             .add_message::<crate::audio::SfxCue>()
             .add_systems(Update, (touch_screen_input_system, overlay, play).chain());
+        app.world_mut().resource_mut::<Session>().scene.select(crate::characters::Character::Mario);
         let win = app.world_mut().spawn((Window { resolution: (874, 402).into(), ..default() }, PrimaryWindow)).id();
         let screen = app.world_mut().spawn((Screen, node, Node::default())).id();
         app.update();
@@ -397,8 +415,9 @@ mod phone_tests {
         for _ in 0..10 {
             app.update()
         }
-        let f = &app.world().resource::<Session>().canvas;
-        // Gold jacket now above its grounded span, below the gates.
-        assert!((135..184).any(|y| (278..364).any(|x| f.get(x, y) == GOLD)));
+        let s = app.world().resource::<Session>();
+        let (_, jump) = s.scene.hero.expect("airborne player");
+        assert!(jump > 0. && jump < 1.);
+        assert!(s.scene.world.view.is_some());
     }
 }
