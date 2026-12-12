@@ -1,6 +1,6 @@
 # Pocket Arcade
 
-Choose a game, pick a character from your imported roster and tap Ready. All four games support landscape play and save your best score locally. A mouse substitutes for a finger on desktop. Tap the results screen to play again.
+Choose a game, pick a character from your imported roster and tap Ready. All six games support landscape play and save your best score locally. A mouse substitutes for a finger on desktop. Tap the results screen to play again.
 
 | Game | Launch key | Touch controls |
 | --- | --- | --- |
@@ -8,6 +8,8 @@ Choose a game, pick a character from your imported roster and tap Ready. All fou
 | Dungeon Chain | dungeonchain | Trace from the hero across adjacent tiles. Double back to undo, lift to dash. Tap the charged skill on the left. |
 | Echo Heist | echoheist | Swipe one step or tap to wait. Tap Record on a plate to leave an echo. |
 | Starbreaker | starbreaker | Drag to aim and release to serve. Slide to steer, swipe up to cast, tap to upgrade. |
+| Treasure Dive | treasuredive | Drag to swim, lift to slow down. Surface to bank loot. |
+| Skyhook | skyhook | Hold to catch a hook and swing. Release in the gold arc, then press again. |
 
 ## Avalanche
 
@@ -103,6 +105,24 @@ After eight direct hits, swipe up or tap the skill. Mario splits the comet, Bows
 
 Draft upgrades between waves. Ember and Storm combine into Firestorm for stronger secondary hits. Fork and Ghost form Phantom Fork to split more frequently. Frost and Anchor form Ice Wall to convert red attacks into a damage boost. On desktop use 1–3 for events or upgrades, the arrows to aim or steer and Space to serve or cast.
 
+## Treasure Dive
+
+Choose one of four sites with the arrows. Drag anywhere in the water to swim. Your thumb sets the direction and speed. If you run out of room, lift and start a new drag. On desktop, use 4 and 5 to change sites and the arrow keys to swim.
+
+Follow the coins through the wide gaps or take the narrow passages for keys and chests. Each coin is worth a pearl. A chest adds five pearls and slows you down. Collect both keys to enter the vault at the bottom left. Blue bubbles refill up to eight seconds of air and mushrooms speed you up for four seconds. Watch the current arrows. Red rings mark hazards that cost five seconds of air.
+
+Turn back with any loot to bank your pearls. For a bigger haul, grab the idol at the bottom, then climb before the guardian catches up. Move out of the red column before it strikes. Running out of air loses everything from that dive. Spend banked pearls on the launch screen to upgrade your tank, fins or wards up to three times each. On desktop, use 1–3 to buy gear.
+
+Mario carries extra air, Bowser loses less speed under load, Link gets a ward, Young Link swims faster, Banjo earns extra pearls and Smash fighters have longer protection after a hit.
+
+## Skyhook
+
+Pick one of four courses and an event. Hold in the sky to begin. Press again during each flight and keep holding to catch the next lit hook. Lift when your rider crosses the gold section of the arc. A perfect release gives a boost and builds your streak. On lightning hooks, the violet end of the arc launches you past an entire tower. Later courses add moving hooks and headwinds. Avoid red rings to protect your streak. Three misses end a run.
+
+Race three rivals, set a Trial time to record your own ghost, or reach the Style target before the finish. Each course remembers race wins, best times and Style scores separately. On desktop use 1–3 for events, 4 and 5 to change courses and Space to swing.
+
+Mario has a wider gold arc, Bowser gains speed on the downswing, Link can reach farther, Young Link gets extra launch speed, Banjo falls more slowly and Smash fighters get extra lift.
+
 ## Native checks
 
 From `native/`, launch a mode with `JUMPMAN_EXPERIMENT=echoheist cargo run --release -- bob` after importing your own game data. Substitute any launch key above. Set `JUMPMAN_WINDOW=874x402 JUMPMAN_TOUCH=1` for the phone layout. Set `JUMPMAN_ARCADE_SEED=42` to reproduce Dungeon Chain floors and Starbreaker drafts.
@@ -113,10 +133,8 @@ Run `cargo test --release --lib -- pocket:: experiments::foes:: mode_icons:: she
 
 ## Saved for later
 
-These are the four unbuilt ideas from the iPhone research. Each should have a playable gesture before adding progression.
+These are the two remaining ideas from the iPhone research. Each should have a playable gesture before adding progression.
 
-- **Skyhook** — Hold to tether to the nearest lit anchor and release to fly along the tangent. Chain moving anchors across floating ruins and choose risky shortcuts for a perfect-release streak. Try 20–90 second runs.
-- **Treasure Dive** — Steer with a drag, conserve oxygen past reefs and wrecks on the descent, then gather loot and outrun the awakened guardian on the way up. Bank rare finds for equipment. Try 1–3 minute dives.
 - **Switchyard** — Tap junctions to route minecarts and tap carts to brake. Keep a miniature village supplied as bridges lift, tunnels hide carts and runaway trains cross the network. Try 2–5 minute shifts.
 - **Pocket Peaks** — A climber runs automatically and reverses at walls. Tap to jump and tap again in the air for a second jump. Give each daily tower a secret route, a complete-coin challenge and a summit finale. Try 1–4 minute climbs.
 

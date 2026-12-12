@@ -195,12 +195,14 @@ pub enum ExperimentId {
     EchoHeist,
     Avalanche,
     DungeonChain,
+    TreasureDive,
+    Skyhook,
 }
 
 /// Every mode: the menu modes in menu order (the GAMES by the fun audits' ranking, then the EXPERIMENTS), then the
 /// modes the audits (`MINIGAMES_FUN*.md`) cut from the menus. Hidden modes still parse, run from their
 /// `JUMPMAN_EXPERIMENT=<key>` hook and keep their tests; only [`MENU_IDS`] reaches a player. See [`ExperimentId::listed`].
-pub const EXPERIMENT_IDS: [ExperimentId; 24] = [
+pub const EXPERIMENT_IDS: [ExperimentId; 26] = [
     // Games
     ExperimentId::Brawl,
     ExperimentId::Swarm,
@@ -212,6 +214,8 @@ pub const EXPERIMENT_IDS: [ExperimentId; 24] = [
     ExperimentId::EchoHeist,
     ExperimentId::Avalanche,
     ExperimentId::DungeonChain,
+    ExperimentId::TreasureDive,
+    ExperimentId::Skyhook,
     ExperimentId::Deck,
     ExperimentId::LastStar,
     ExperimentId::Race,
@@ -234,7 +238,7 @@ pub const EXPERIMENT_IDS: [ExperimentId; 24] = [
 ];
 
 /// How many of [`EXPERIMENT_IDS`] (the leading ones) the menus list.
-pub const MENU_LEN: usize = 16;
+pub const MENU_LEN: usize = 18;
 
 /// The modes a player can pick, in menu order: [`EXPERIMENT_IDS`] without the hidden ones.
 pub const MENU_IDS: [ExperimentId; MENU_LEN] = {
@@ -282,6 +286,8 @@ impl ExperimentId {
             Self::EchoHeist => "echoheist",
             Self::Avalanche => "avalanche",
             Self::DungeonChain => "dungeonchain",
+            Self::TreasureDive => "treasuredive",
+            Self::Skyhook => "skyhook",
         }
     }
     /// The playable characters this mode can draw and drive. A mode that is Mario-only (the kart, the Halls) toasts and
@@ -322,11 +328,13 @@ impl ExperimentId {
             Self::EchoHeist => "Echo Heist",
             Self::Avalanche => "Avalanche",
             Self::DungeonChain => "Dungeon Chain",
+            Self::TreasureDive => "Treasure Dive",
+            Self::Skyhook => "Skyhook",
         }
     }
     pub fn category(self) -> Category {
         match self {
-            Self::Brawl | Self::Relic | Self::LastStar | Self::Kart | Self::Swarm | Self::Deck | Self::Halls | Self::Gate | Self::Party | Self::Race | Self::Runner | Self::Courier | Self::Cannon | Self::Glide | Self::Starbreaker | Self::EchoHeist | Self::Avalanche | Self::DungeonChain => Category::Game,
+            Self::Brawl | Self::Relic | Self::LastStar | Self::Kart | Self::Swarm | Self::Deck | Self::Halls | Self::Gate | Self::Party | Self::Race | Self::Runner | Self::Courier | Self::Cannon | Self::Glide | Self::Starbreaker | Self::EchoHeist | Self::Avalanche | Self::DungeonChain | Self::TreasureDive | Self::Skyhook => Category::Game,
             Self::God | Self::Diorama | Self::Dimensions | Self::Shrink | Self::Planet | Self::Hundred => Category::Experiment,
         }
     }
@@ -369,7 +377,7 @@ pub fn create(id: ExperimentId, world_name: &str) -> Option<Box<dyn Experiment>>
         ExperimentId::Party => Box::new(party::app::PartyExperiment::new()),
         ExperimentId::Courier => Box::new(courier::KartCourierExperiment::new()),
         ExperimentId::Cannon => Box::new(cannon::CannonShotExperiment::new()),
-        ExperimentId::Starbreaker | ExperimentId::EchoHeist | ExperimentId::Avalanche | ExperimentId::DungeonChain => Box::new(pocket::Arcade(id)),
+        ExperimentId::Starbreaker | ExperimentId::EchoHeist | ExperimentId::Avalanche | ExperimentId::DungeonChain | ExperimentId::TreasureDive | ExperimentId::Skyhook => Box::new(pocket::Arcade(id)),
         ExperimentId::Glide => Box::new(glide::WingCapGlideExperiment::new()),
         ExperimentId::Race => Box::new(race::SummitRaceExperiment::new()),
         ExperimentId::Runner => Box::new(runner::EndlessRunnerExperiment::new(std::env::var("JUMPMAN_RUN_SEED").ok().and_then(|s| s.parse().ok()))),
@@ -1453,7 +1461,7 @@ mod fresh_start_tests {
         let games: Vec<_> = ExperimentId::in_category(Category::Game).collect();
         // The fun audits' ranking (MINIGAMES_FUN.md, MINIGAMES_FUN_2.md).
         // Gem Clash and Star Swarm head the list; the rest follow the ranking written up in MINIGAMES_FUN_2.md ("Menu order").
-        assert_eq!(games, vec![X::Brawl, X::Swarm, X::Cannon, X::Gate, X::Glide, X::Starbreaker, X::EchoHeist, X::Avalanche, X::DungeonChain, X::Deck, X::LastStar, X::Race, X::Runner, X::Party, X::Relic, X::Courier]);
+        assert_eq!(games, vec![X::Brawl, X::Swarm, X::Cannon, X::Gate, X::Glide, X::Starbreaker, X::EchoHeist, X::Avalanche, X::DungeonChain, X::TreasureDive, X::Skyhook, X::Deck, X::LastStar, X::Race, X::Runner, X::Party, X::Relic, X::Courier]);
         // The Lab modes left the menus: Mario vs. God, Across Dimensions, A Hundred Marios and Shrink Ray now play as
         // Sunstone Shindig mini-games, so the EXPERIMENTS list is empty.
         let lab: Vec<_> = ExperimentId::in_category(Category::Experiment).collect();

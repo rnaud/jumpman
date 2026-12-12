@@ -2,10 +2,13 @@
 //! The experiment owns its session, including any held gesture, through pause and exit.
 mod art;
 mod chain;
+mod dive;
 mod echo;
+mod hook;
 mod scene;
 mod snow;
 mod star;
+mod voyage;
 mod world;
 use super::{store, Experiment, ExperimentId, ExperimentSlot, Host};
 use crate::{
@@ -38,6 +41,9 @@ struct Input {
     lift: bool,
     left: bool,
     right: bool,
+    up: bool,
+    down: bool,
+    held: bool,
     dir: Option<(i32, i32)>,
     accept: bool,
     choice: Option<usize>,
@@ -100,6 +106,8 @@ impl Session {
             ExperimentId::Starbreaker => Box::new(star::Breaker::new()),
             ExperimentId::EchoHeist => Box::new(echo::Vault::new()),
             ExperimentId::DungeonChain => Box::new(chain::Dungeon::new()),
+            ExperimentId::TreasureDive => Box::new(dive::Dive::new()),
+            ExperimentId::Skyhook => Box::new(hook::Skyhook::new()),
             ExperimentId::Avalanche => Box::new(snow::Run::new()),
             _ => unreachable!(),
         };
@@ -248,6 +256,14 @@ fn play(
     node.top = percent(margin.y);
     let pause = pause_rect(size, area.right, area.top);
     let mut i = Input::default();
+    // A quick lift and re-press can land in the same frame. Start the
+    // replacement drag at its own origin instead of dropping its press.
+    if s.id == ExperimentId::TreasureDive
+        && s.pointer.is_some_and(|id| touches.just_released(id))
+        && touches.iter().any(|t| touches.just_pressed(t.id()) && !pause.contains(t.start_position()))
+    {
+        s.pointer = None;
+    }
     let mut feed = |id: u64, start: Vec2, p: Vec2, down: bool, up: bool| {
         let pos = (p - size * 0.5) / scale + half;
         if down && s.pointer.is_none() {
@@ -262,7 +278,7 @@ fn play(
                 i.lift = true
             }
         }
-        if !up {
+        if !up && s.id != ExperimentId::TreasureDive {
             if pos.x < 320. {
                 i.left = true
             } else {
@@ -288,9 +304,16 @@ fn play(
         s.game.cancel();
         return;
     }
+    if s.id == ExperimentId::Skyhook && i.lift {
+        // Release the rope now and allow a buffered catch on the next frame.
+        s.pointer = touches.iter().find(|t| touches.just_pressed(t.id()) && !pause.contains(t.start_position())).map(|t| t.id());
+    }
     use KeyCode::*;
     i.left |= keys.pressed(ArrowLeft);
     i.right |= keys.pressed(ArrowRight);
+    i.up = keys.pressed(ArrowUp);
+    i.down = keys.pressed(ArrowDown);
+    i.held = keys.pressed(Space);
     i.dir = [(ArrowLeft, (-1, 0)), (ArrowRight, (1, 0)), (ArrowUp, (0, -1)), (ArrowDown, (0, 1))]
         .into_iter()
         .find(|(k, _)| keys.just_pressed(*k))
@@ -368,6 +391,49 @@ mod phone_tests {
         let position = Vec2::new(35., 0.) + Vec2::new(x, y) * (402. / 320.);
         app.world_mut().write_message(TouchInput { phase, position, window, force: None, id });
         app.update();
+    }
+    #[test]
+    fn one_finger_controls_both_voyages_in_the_phone_viewport() {
+        let (mut app, w) = phone(ExperimentId::TreasureDive);
+        touch(&mut app, w, 1, Started, 150., 140.);
+        touch(&mut app, w, 1, Moved, 150., 208.);
+        for _ in 0..10 {
+            app.update();
+        }
+        touch(&mut app, w, 1, Ended, 150., 208.);
+        assert!(app.world().resource::<Session>().fx.score >= 60);
+
+        let (mut app, w) = phone(ExperimentId::Skyhook);
+        touch(&mut app, w, 1, Started, 160., 150.);
+        for _ in 0..18 {
+            app.update();
+        }
+        assert_eq!(app.world().resource::<Session>().fx.score, 0);
+        touch(&mut app, w, 1, Ended, 160., 150.);
+        assert!(app.world().resource::<Session>().fx.score >= 25);
+        assert_eq!(app.world().resource::<Session>().pointer, None);
+    }
+    #[test]
+    fn a_new_drag_can_reverse_into_an_early_return_in_the_release_frame() {
+        let (mut app, w) = phone(ExperimentId::TreasureDive);
+        app.world_mut().resource_mut::<Session>().best = u32::MAX;
+        touch(&mut app, w, 1, Started, 180., 140.);
+        touch(&mut app, w, 1, Moved, 180., 208.);
+        for _ in 0..12 {
+            app.update();
+        }
+        for (id, phase, y) in [(1, Ended, 208.), (2, Started, 180.), (2, Moved, 104.)] {
+            let position = Vec2::new(35., 0.) + Vec2::new(180., y) * (402. / 320.);
+            app.world_mut().write_message(TouchInput { phase, position, window: w, force: None, id });
+        }
+        app.update();
+        assert_eq!(app.world().resource::<Session>().pointer, Some(2));
+        for _ in 0..40 {
+            app.update();
+        }
+        let session = app.world().resource::<Session>();
+        assert_eq!(session.fx.end, Some(true));
+        assert!(session.fx.summary.contains("EARLY RETURN"));
     }
     #[test]
     fn vault_swipes_record_and_replay_without_a_control_pad() {

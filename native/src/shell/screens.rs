@@ -1394,7 +1394,7 @@ mod tests {
 
     #[test]
     fn pocket_games_start_with_the_shared_character_picker() {
-        for id in [ExperimentId::Starbreaker, ExperimentId::EchoHeist, ExperimentId::Avalanche, ExperimentId::DungeonChain] {
+        for id in [ExperimentId::Starbreaker, ExperimentId::EchoHeist, ExperimentId::Avalanche, ExperimentId::DungeonChain, ExperimentId::TreasureDive, ExperimentId::Skyhook] {
             let mut app = flow_app(Screen::Title, "bob");
             send_to(&mut app, UiAction::Experiment(id));
             let ui = app.world().resource::<ShellUi>();

@@ -44,11 +44,27 @@ pub(super) enum Prop {
     Key,
     Bomb,
     Penguin,
+    Chest,
+    Lid,
+    Fish,
+    Mine,
+    Ring,
+    Palm,
+    Coin,
+    Platform,
 }
 impl Prop {
     // Model path, nominal span and vertical origin in the exporter’s units.
     fn spec(self) -> (&'static str, f32, f32) {
         match self {
+            Self::Chest => ("actors/treasure_chest/treasure_chest_base_geo.glb", 1.83, 0.38),
+            Self::Lid => ("actors/treasure_chest/treasure_chest_lid_geo.glb", 1.83, -0.17),
+            Self::Fish => ("actors/cyan_fish/cyan_fish_geo.glb", 2.76, 0.),
+            Self::Mine => ("actors/water_mine/water_mine_geo.glb", 1.2, 0.),
+            Self::Ring => ("actors/water_ring/water_ring_geo.glb", 5.27, 0.),
+            Self::Palm => ("actors/tree/palm_tree_geo.glb", 5.12, 0.5),
+            Self::Coin => ("actors/coin/yellow_coin_no_shadow_geo.glb", 0.64, 0.5),
+            Self::Platform => ("actors/checkerboard_platform/checkerboard_platform_geo.glb", 5.11, 0.),
             Self::Goomba => ("actors/goomba/goomba_geo.glb", 0.85, 0.48),
             Self::Thwomp => ("actors/thwomp/thwomp_geo.glb", 3.3, 0.5),
             Self::Boo => ("actors/boo/boo_geo.glb", 1.6, 0.),
@@ -98,7 +114,12 @@ impl Scene {
     }
     fn load(&mut self, root: &AssetRoot, content: &AvailableContent, id: ExperimentId) {
         use Prop::*;
-        for prop in [Goomba, Thwomp, Boo, Star, Key, Bomb, Penguin] {
+        let extra: &[Prop] = match id {
+            ExperimentId::TreasureDive => &[Chest, Lid, Fish, Mine, Ring, Coin],
+            ExperimentId::Skyhook => &[Palm, Platform, Coin],
+            _ => &[],
+        };
+        for prop in [Goomba, Thwomp, Boo, Star, Key, Bomb, Penguin].into_iter().chain(extra.iter().copied()) {
             if root.exists(prop.spec().0) {
                 self.props.insert(prop, Pool { entities: vec![], placements: vec![] });
             }
@@ -113,6 +134,8 @@ impl Scene {
         };
         use ExperimentId::*;
         let skies: &[&'static str] = match id {
+            TreasureDive => &["water", "wdw", "bbh", "ccm"],
+            Skyhook => &["clouds", "ssl", "bits", "bitfs"],
             Avalanche => &["ccm", "bitfs", "water", "bbh", "clouds"],
             EchoHeist => &["bbh", "wdw", "bits", "clouds", "bitfs", "bidw"],
             Starbreaker => &["bits", "clouds", "bitfs", "wdw"],
@@ -120,6 +143,14 @@ impl Scene {
         };
         for &sky in skies {
             add(sky, format!("extracted/textures/skyboxes/{sky}.png"));
+        }
+        if id == TreasureDive {
+            for (key, part) in [("root", "base"), ("leaf", "lower_center"), ("tip", "tip")] {
+                add(key, format!("extracted/actors/seaweed/seaweed_{part}.rgba16.png"));
+            }
+        }
+        if id == Skyhook {
+            add("grass", "../public/mk64/gLRTextureGrass11.png".into());
         }
         if id == Avalanche {
             add("crate", "extracted/actors/breakable_box/cork_box_surface.rgba16.png".into());
@@ -212,6 +243,16 @@ impl Scene {
         ));
         true
     }
+    // Rotate around the body center. The roster's normal origin is at the feet.
+    pub fn rider(&mut self, point: Vec2, height: f32, yaw: f32, roll: f32, pose: f32) -> bool {
+        if !self.player(point.x, point.y, height, yaw, roll, pose) {
+            return false;
+        }
+        if let Some((tf, _)) = &mut self.hero {
+            tf.translation -= Quat::from_rotation_z(roll) * Vec3::Y * height * UNIT * 0.47;
+        }
+        true
+    }
     pub fn actor(&mut self, p: Vec3, h: f32, rotation: Quat, jump: f32) {
         if self.player(0., 0., h / UNIT, 0., 0., jump) {
             if let Some((t, _)) = &mut self.hero {
@@ -241,11 +282,23 @@ impl Scene {
     pub fn prop(&mut self, prop: Prop, x: f32, y: f32, span: f32, yaw: f32) -> bool {
         let Some(pool) = self.props.get_mut(&prop) else { return false };
         let (_, size, offset) = prop.spec();
-        let (dx, rotation) = if prop == Prop::Key { (-span * 0.21, Quat::from_rotation_z(-0.77)) } else { (0., Quat::IDENTITY) };
+        let (dx, rotation) = if prop == Prop::Lid {
+            (-0.415 * span * yaw.sin(), Quat::IDENTITY)
+        } else if prop == Prop::Platform {
+            (0., Quat::from_rotation_x(0.32))
+        } else if prop == Prop::Key {
+            (-span * 0.21, Quat::from_rotation_z(-0.77))
+        } else {
+            (0., Quat::IDENTITY)
+        };
         pool.placements.push(
-            Transform::from_translation(position(x + dx, y + span * offset, 2.))
-                .with_rotation(rotation * Quat::from_rotation_y(yaw))
-                .with_scale(Vec3::splat(UNIT * span / size)),
+            Transform::from_translation(position(
+                x + dx,
+                y + span * offset,
+                if prop == Prop::Lid { 2. - 0.415 * span * yaw.cos() * UNIT } else { 2. },
+            ))
+            .with_rotation(rotation * Quat::from_rotation_y(yaw))
+            .with_scale(Vec3::splat(UNIT * span / size)),
         );
         true
     }
@@ -407,18 +460,38 @@ mod tests {
     use crate::experiments::pocket::{Input, Session};
 
     #[test]
-    fn all_four_boards_drive_the_selected_model_and_clear_it_at_results() {
-        for game in [ExperimentId::Starbreaker, ExperimentId::DungeonChain, ExperimentId::EchoHeist, ExperimentId::Avalanche] {
+    fn all_boards_drive_the_selected_model_and_clear_it_at_results() {
+        for game in [
+            ExperimentId::Starbreaker,
+            ExperimentId::DungeonChain,
+            ExperimentId::EchoHeist,
+            ExperimentId::Avalanche,
+            ExperimentId::TreasureDive,
+            ExperimentId::Skyhook,
+        ] {
             let mut session = Session::new(game);
             session.scene.who = Some(Character::Banjo);
             session.scene.available.extend(crate::experiments::foes::SPECIES);
+            if matches!(game, ExperimentId::TreasureDive | ExperimentId::Skyhook) {
+                session.advance(0.04, Input { press: true, ..default() });
+            }
             session.render();
             let (hero, _) = session.scene.hero.expect("board should position the selected rig");
             assert!(hero.translation.is_finite() && hero.scale.x > 0.);
             if matches!(game, ExperimentId::EchoHeist | ExperimentId::Avalanche) {
                 assert!(session.scene.world.view.is_some());
             } else {
-                assert_eq!(hero.scale.x, select::model_scale(Character::Banjo, 39. * UNIT));
+                assert_eq!(
+                    hero.scale.x,
+                    select::model_scale(
+                        Character::Banjo,
+                        match game {
+                            ExperimentId::TreasureDive => 46. * UNIT,
+                            ExperimentId::Skyhook => 47. * UNIT,
+                            _ => 39. * UNIT,
+                        }
+                    )
+                );
             }
             assert!(!session.scene.foes.is_empty());
             session.fx.end = Some(true);

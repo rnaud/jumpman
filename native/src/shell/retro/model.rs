@@ -627,6 +627,8 @@ pub fn sign_name(id: ExperimentId) -> String {
         ExperimentId::EchoHeist => "ECHO HEIST",
         ExperimentId::Avalanche => "AVALANCHE",
         ExperimentId::DungeonChain => "DUNGEON CHAIN",
+        ExperimentId::TreasureDive => "TREASURE DIVE",
+        ExperimentId::Skyhook => "SKYHOOK",
         ExperimentId::Glide => "WING CAP GLIDE",
         ExperimentId::Party => "SUNSTONE PARTY",
         ExperimentId::Race => "SUMMIT RACE",

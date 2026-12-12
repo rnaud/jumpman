@@ -289,12 +289,14 @@ pub enum ExperimentId {
     EchoHeist,
     Avalanche,
     DungeonChain,
+    TreasureDive,
+    Skyhook,
 }
 
 impl ExperimentId {
     /// Every mode in `experiments::EXPERIMENT_IDS` order (it mirrors that list): the menu modes (games, then
     /// experiments), then the ones cut from the menus. Menus use [`ExperimentId::for_tab`], which skips the cut ones.
-    pub const ALL: [ExperimentId; 24] = [
+    pub const ALL: [ExperimentId; 26] = [
         ExperimentId::Brawl,
         ExperimentId::Swarm,
         ExperimentId::Cannon,
@@ -304,6 +306,8 @@ impl ExperimentId {
         ExperimentId::EchoHeist,
         ExperimentId::Avalanche,
         ExperimentId::DungeonChain,
+        ExperimentId::TreasureDive,
+        ExperimentId::Skyhook,
         ExperimentId::Deck,
         ExperimentId::LastStar,
         ExperimentId::Race,
@@ -348,6 +352,8 @@ impl ExperimentId {
             ExperimentId::EchoHeist => "echoheist",
             ExperimentId::Avalanche => "avalanche",
             ExperimentId::DungeonChain => "dungeonchain",
+            ExperimentId::TreasureDive => "treasuredive",
+            ExperimentId::Skyhook => "skyhook",
         }
     }
 
@@ -377,6 +383,8 @@ impl ExperimentId {
             ExperimentId::EchoHeist => "Echo Heist",
             ExperimentId::Avalanche => "Avalanche",
             ExperimentId::DungeonChain => "Dungeon Chain",
+            ExperimentId::TreasureDive => "Treasure Dive",
+            ExperimentId::Skyhook => "Skyhook",
         }
     }
 
@@ -404,6 +412,8 @@ impl ExperimentId {
             ExperimentId::Starbreaker => "Drag to aim, release to serve, then steer the paddle. Climb twelve waves, face four bosses or race the clock.",
             ExperimentId::EchoHeist => "Record your route and work with your echoes. Raid eighteen vaults or steal three shards in the daily heist.",
             ExperimentId::Avalanche => "Race five peaks, beat the clock or win a cup. Hold both sides to tuck, release to jump and steer in the air to spin.",
+            ExperimentId::TreasureDive => "Drag to swim. Loot wrecks, find the sunken idol and beat the guardian back to the surface before your air runs out.",
+            ExperimentId::Skyhook => "Hold to swing. Release in the gold arc for a boost. Race rivals through floating ruins or chase your best time.",
             ExperimentId::DungeonChain => "Trace through matching foes and lift to dash. Raid twelve rooms, hunt four guardians or chase the daily stars.",
             ExperimentId::Halls => "A metroidvania in Mario's moves: find wall kicks, ground pound and the power caps, open the gates, free the Heart.",
         }
@@ -435,6 +445,8 @@ impl ExperimentId {
             ExperimentId::Starbreaker => "Return the comet and shatter the citadel",
             ExperimentId::EchoHeist => "Replay your footsteps to rob the vault",
             ExperimentId::Avalanche => "Carve, jump and outrun the snow",
+            ExperimentId::TreasureDive => "Recover the idol and escape the deep",
+            ExperimentId::Skyhook => "Swing across the sky on a single touch",
             ExperimentId::DungeonChain => "Draw a path through a dungeon of monsters",
         }
     }

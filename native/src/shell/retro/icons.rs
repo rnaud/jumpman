@@ -79,7 +79,7 @@ pub fn icon(id: ExperimentId) -> Fb {
             f.rect(IRect::new(22, 20, 5, 5), dark);
             f.disc(30.0, 8.0, 3.0, gold);
         }
-        Starbreaker | EchoHeist | Avalanche | DungeonChain => {
+        Starbreaker | EchoHeist | Avalanche | DungeonChain | TreasureDive | Skyhook => {
             f.blit(&badge(id), 8, -1, 2);
         }
         Cannon => {
